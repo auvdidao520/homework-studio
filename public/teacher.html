@@ -27,7 +27,7 @@
           <button class="secondary" id="refreshConversation">刷新</button>
           <span class="muted" id="conversationStatus" aria-live="polite"></span>
         </div>
-        <details class="chat-context-note"><summary>新会话仅分开聊天记录，模型上下文仍共享</summary>新会话只分开工作台聊天记录；当前连接的 Vika Core 仍共享运行上下文，并非独立模型会话。修改已存旧草稿请进入草稿编辑页；已启用 AI 修订建议时可明确选题并确认生成提案。聊天不能直接改写旧稿。</details>
+        <details class="chat-context-note"><summary>会话说明（共享模型上下文）</summary>新会话只分开工作台聊天记录；当前连接的 Vika Core 仍共享运行上下文，并非独立模型会话。修改已存旧草稿请进入草稿编辑页；已启用 AI 修订建议时可明确选题并确认生成提案。聊天不能直接改写旧稿。</details>
         <div id="messages">
           <div class="welcome" id="welcome">
             <div class="logo">分</div>
@@ -37,10 +37,7 @@
         </div>
         <div class="quick-chips" id="quickChips">
           <button data-fill="根据最近一次作业的错题，生成分层练习。">根据错题生成分层练习</button>
-          <button data-fill="/check ">📊 /check 看讲评与学情</button>
-          <a class="btn secondary" href="/compose.html">查看和编辑草稿</a>
-          <a class="btn secondary" href="/dashboard.html">进入批改看板</a>
-          <button data-fill="这个班最近一次作业，哪些题错得最集中？">💬 问问 Vika</button>
+          <button data-fill="/check ">查看讲评与学情</button>
         </div>
         <div class="composer">
           <button class="attach-btn" id="attachBtn" title="添加本地附件（Vika 暂不读取附件内容）">＋</button>

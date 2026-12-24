@@ -417,7 +417,7 @@ test('S1 教师会话页启动：左栏＋命令补全＋会话视图就绪', as
         && $('sidebar').textContent.includes('出题') && $('hsUserName').textContent === '师一',
     });
     assert.equal($('gate').textContent.trim(), '');
-    assert.ok(doc.querySelectorAll('#quickChips button').length >= 3);
+    assert.deepEqual(doc.querySelectorAll('#quickChips button').map(b=>b.textContent.trim()),['根据错题生成分层练习','查看讲评与学情']);
   } finally { fx.server.close(); }
 });
 

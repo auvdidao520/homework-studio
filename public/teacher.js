@@ -47,7 +47,11 @@ function setComposerBusy(busy) {
 async function listConversations() {
   const {conversations}=await api('/api/conversations');
   const own=conversations.filter(c=>(c.class_id||'')===currentClassId);
-  $('conversationSelect').innerHTML=own.map(c=>`<option value="${esc(c.id)}">${esc(c.preview||c.title||'会话')} · ${esc(new Date(c.created_at).toLocaleString())}</option>`).join('');
+  $('conversationSelect').innerHTML=own.map(c=>{
+    const full=c.preview||c.title||'会话',short=full.length>32?full.slice(0,32)+'…':full;
+    const date=new Date(c.created_at).toLocaleDateString('zh-CN',{month:'numeric',day:'numeric'});
+    return `<option value="${esc(c.id)}" title="${esc(full)}">${esc(date)} · ${esc(short)}</option>`;
+  }).join('');
   if(conversationId)$('conversationSelect').value=conversationId;
   return own;
 }
@@ -115,7 +119,7 @@ async function loadHistory(onlyReplies=false) {
     const { messages, pending, expired=[],jobs=[],connected } = await api(`/api/conversations/${id}/messages`+(onlyReplies?'?replies=1&after='+replyCursor:''));
     if(view!==viewEpoch||id!==conversationId)return;
     if(epoch===sendEpoch) waiting=pending;
-    $('conversationStatus').textContent=jobs.filter(j=>j.state!=='expired').length?jobs.filter(j=>j.state!=='expired').length+' 条等待回复':'当前没有待回复请求';
+    $('conversationStatus').textContent=jobs.filter(j=>j.state!=='expired').length?jobs.filter(j=>j.state!=='expired').length+' 条等待回复':'';
     followMessages=!onlyReplies||nearBottom();
     for (const m of messages) {
       replyCursor=Math.max(replyCursor,m.seq);
@@ -253,8 +257,9 @@ function showArtifact(turn,result,artifact) {
   if(artifact){
     const detail=document.createElement('div');detail.className='artifact-detail';
     const tiers=artifact.papers.map(p=>(p.variant==='base'?'基础卷':p.variant+' 层')+' '+p.count+' 题');
-    detail.textContent=(artifact.sharedCount?'公共题 '+artifact.sharedCount+' 道 · ':'')+tiers.join(' · ')+'；题库共 '+artifact.itemCount+' 条';
+    detail.textContent=(artifact.sharedCount?'公共题 '+artifact.sharedCount+' 道 · ':'')+tiers.join(' · ');
     card.appendChild(detail);
+    const total=document.createElement('div');total.className='artifact-total';total.textContent='题库共 '+artifact.itemCount+' 条';card.appendChild(total);
   }
   if(artifact?.assignmentId)appendLink(card,'/assignments.html?assignmentId='+encodeURIComponent(artifact.assignmentId),'查看已发布作业');else if(artifact?.status==='draft')appendLink(card,'/compose.html?draftId='+encodeURIComponent(result.draftId),'查看草稿并编辑');else if(artifact)appendLink(card,'/assignments.html','查看已发布作业');else{const unavailable=document.createElement('div');unavailable.textContent='当前草稿不可访问或不存在。';card.appendChild(unavailable);}
   turn.response.appendChild(card);

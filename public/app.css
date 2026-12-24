@@ -417,7 +417,13 @@ body:has(#chatView:not([hidden])) .sidebar{overflow-x:hidden}
 #chatView .msg.assistant{font-size:17px;line-height:1.75}
 #chatView .msg.note,#chatView .message-delivery,#chatView .turn-failure{font-size:15px;line-height:1.55;color:#555}
 #chatView .turn-failure{color:#9c3030}
-#chatView .msg.user .message-delivery{color:#fff}
+#chatView .message-delivery{order:1;align-self:flex-start;position:relative}
+#chatView .message-delivery[hidden]{display:none}
+#chatView .message-delivery[data-state="queued"],#chatView .message-delivery[data-state="delivered"]{min-width:30px;height:22px;display:flex;align-items:center}
+#chatView .message-delivery[data-state="queued"] span,#chatView .message-delivery[data-state="delivered"] span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+#chatView .message-delivery[data-state="queued"]::before,#chatView .message-delivery[data-state="delivered"]::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor;box-shadow:9px 0 currentColor,18px 0 currentColor;animation:chat-waiting 1.4s ease-in-out infinite}
+@keyframes chat-waiting{0%,100%{opacity:.35}50%{opacity:1}}
+@media(prefers-reduced-motion:reduce){#chatView .message-delivery::before{animation:none}}
 #chatView .turn-steps,#chatView .msg.tool,#chatView .msg.tool .tool-head{font-size:15px;line-height:1.6;color:#444}
 #chatView .msg.tool.tool-failed .tool-head{color:#9c3030}
 #chatView .msg.tool .tool-diagnostic{font-size:15px;color:#444}

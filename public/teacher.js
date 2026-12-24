@@ -46,12 +46,19 @@ function setComposerBusy(busy) {
 }
 function userBubble(content,id=null) {
   const bubble=addMsg('user',content,id);
-  if(id){const status=document.createElement('div');status.className='message-delivery';bubble.appendChild(status);statusById.set(id,status);}
+  if(id){const status=document.createElement('div');status.className='message-delivery';status.setAttribute('role','status');status.hidden=true;ownerTurn(id).response.appendChild(status);statusById.set(id,status);}
   return bubble;
 }
 function updateJob(id,state,connected=true) {
   const status=statusById.get(id);if(!status)return;
-  status.setAttribute('data-state',state);status.textContent=state==='queued'?(connected?'已排队，等待 Vika 回复。':'已排队；连接器未在线。'):state==='delivered'?'连接器已领取，等待 Vika 回复（未确认执行）。':state==='expired'?'超时：结果未知，不会自动重做。':state==='replied'?'已收到回复。':state==='local'?'仅本地保存；未交给 AI。':'';
+  const pending=state==='queued'||state==='delivered';
+  const label=pending?(connected?'等待回复':'暂时离线，等待连接'):state==='local'?'已本地保存，未发送 AI。':state==='expired'?'等待已停止，结果未知。不会自动重做；刷新可查看迟到回复。':'';
+  status.setAttribute('data-state',state);
+  status.hidden=!label;
+  if(status.textContent!==label){
+    status.textContent='';
+    const text=document.createElement('span');text.textContent=label;status.appendChild(text);
+  }
 }
 
 async function ensureConversation() {
@@ -132,7 +139,6 @@ async function loadHistory(onlyReplies=false,forceFollow=false) {
     for(const e of expired) if(!shownExpired.has(e.id)) {
       shownExpired.add(e.id);
       finishWorkflow(e.id);
-      addMsg('note','未收到回复，结果未知。已停止等待；不会自动重做。刷新页面可查看迟到回执。',e.id);
     }
     scrollBottom();
   } catch { if(view===viewEpoch)$('conversationStatus').textContent='记录同步失败，请刷新重试'; } finally { if(view===viewEpoch)loadingReplies=false; }

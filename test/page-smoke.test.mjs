@@ -1090,3 +1090,29 @@ test('教师实际页面主动选题→模型形状修订提案→人工确认�
     assert.equal(fx.db.prepare('SELECT count(*) n FROM draft_revisions WHERE draft_id=?').get(draftId).n,1);
   }finally{fx.server.close();}
 });
+test('聊天等待指示只显示在当前回复区域，真实领取、超时和迟到回复不会残留',async()=>{
+  const token='waiting-loader-test-token',fx=await fixture(token,true);
+  try{
+    const call=async(path,auth,body)=>{const r=await fetch(fx.base+path,{method:'POST',headers:{authorization:'Bearer '+auth,'content-type':'application/json'},body:JSON.stringify(body)});assert.equal(r.ok,true);return r.json();};
+    const conv=(await call('/api/teacher/conversation',fx.tokT,{classId:fx.cls.id})).conversation.id;
+    const sent=await call('/api/conversations/'+conv+'/messages',fx.tokT,{content:'自然请求'});
+    const {$,sandbox}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>$('messages').querySelector('.message-delivery')?.getAttribute('data-state')==='queued'});
+    const turn=$('messages').querySelector('.chat-turn'),status=turn.querySelector('.message-delivery');
+    assert.equal(turn.querySelector('.msg.user').textContent,'自然请求');
+    assert.equal(status.parent.className,'turn-response');assert.equal(status.getAttribute('role'),'status');assert.equal(status.hidden,false);
+    assert.match(status.textContent,/暂时离线/);
+    const {event}=await call('/api/vika/poll',token,{});
+    assert.equal(event.id,sent.messageId);
+    await vm.runInContext('loadHistory(true)',sandbox);
+    assert.equal(status.getAttribute('data-state'),'delivered');assert.equal(status.hidden,false);
+    assert.equal(status.textContent,'等待回复');
+    fx.db.prepare('UPDATE messages SET created_at=? WHERE id=?').run(new Date(Date.now()-360000).toISOString(),event.id);
+    await vm.runInContext('loadHistory(true)',sandbox);
+    assert.equal(status.getAttribute('data-state'),'expired');assert.equal(status.hidden,false);assert.match(status.textContent,/结果未知/);
+    await call('/api/vika/reply',token,{id:event.id,key:'late',text:'迟到回复'});
+    await vm.runInContext('loadHistory(true)',sandbox);
+    assert.equal(status.getAttribute('data-state'),'replied');assert.equal(status.hidden,true);assert.equal(status.textContent,'');
+    assert.ok(turn.textContent.includes('迟到回复'));assert.equal(turn.querySelector('.msg.user').textContent,'自然请求');
+    clearTimeout(sandbox.hsVikaPoll);sandbox.hsVikaPoll=null;
+  }finally{fx.server.close();}
+});

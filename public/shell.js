@@ -49,7 +49,13 @@ function hsSidebarHtml(active, extraHtml = '') {
       ${b.items.map((i) => `<button class="nav-item ${i.key === active ? 'active' : ''}" data-href="${i.href}"><span class="ic">${i.icon}</span>${i.label}</button>`).join('')}
     </div>`).join('');
   return `
-    <div class="brand"><div class="logo">分</div><div><div class="name">分层作业</div></div></div>
+    <div class="brand"><div class="logo" aria-hidden="true">
+      <svg width="26" height="26" viewBox="0 0 26 26" fill="none" focusable="false">
+        <path d="m3 10 9.2-5a1.7 1.7 0 0 1 1.6 0l9.2 5-9.2 5a1.7 1.7 0 0 1-1.6 0Z" fill="currentColor"/>
+        <path d="m4.2 14.1 8 4.4a1.7 1.7 0 0 0 1.6 0l8-4.4M4.2 17.8l8 4.4a1.7 1.7 0 0 0 1.6 0l8-4.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        <path d="m9 9.9 4.5-2.45" stroke="#0071e3" stroke-width="1.2" stroke-linecap="round"/>
+      </svg>
+    </div><div><div class="name">Homework Studio</div></div></div>
     ${blocks}
     ${extraHtml}
     <div class="bottom">

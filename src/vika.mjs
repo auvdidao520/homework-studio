@@ -5,6 +5,7 @@ import { timingSafeEqual, randomUUID, createHash } from 'node:crypto';
 import { isClassTeacher } from './accounts.mjs';
 import { workflowCall, executeWorkflow, MAX_STEPS } from './vika-workflow.mjs';
 import { ToolError } from './tools/dispatch.mjs';
+import {publishableVariants} from './variants.mjs';
 import { parseDueAt } from './assign.mjs';
 import { TOOL_DEFINITIONS } from './tools/definitions.mjs';
 
@@ -38,18 +39,20 @@ export const DELIVERY_WINDOW_MS = 5 * 60 * 1000;
 function publication(db, teacher, classId, p) {
   if (p?.action !== 'publish') return null;
   if (typeof p.params.draftId!=='string') return null;
-  const draft=db.prepare("SELECT id,title,status,updated_at FROM drafts WHERE id=? AND teacher_id=? AND class_id=?")
+  const draft=db.prepare("SELECT id,title,status,updated_at,quotas FROM drafts WHERE id=? AND teacher_id=? AND class_id=?")
     .get(p.params.draftId ?? '',teacher,classId);
   if (!draft || draft.status!=='draft') return null;
   const items=db.prepare('SELECT * FROM draft_items WHERE draft_id=? ORDER BY ordinal,id').all(draft.id);
   const variants=[...new Set(items.map(i=>i.variant_key))];
+  const valid=publishableVariants(items,JSON.parse(draft.quotas)).map(p=>p.variant);
+  const named=variants.some(k=>k!=='base');
   const classroom=db.prepare('SELECT name FROM classes WHERE id=?').get(classId);
   const members=db.prepare('SELECT m.user_id,u.display_name FROM class_members m JOIN users u ON u.id=m.user_id WHERE m.class_id=? ORDER BY m.user_id').all(classId);
-  if (!variants.length || !members.length) return null;
+  if (!valid.length || !members.length) return null;
   const given=p.params.recipients;
   let targets;
   if (given===undefined) {
-    if (variants.length!==1) return null;
+    if (variants.length!==1 || !valid.includes(variants[0])) return null;
     targets=members.map(m=>({studentId:m.user_id,variantKey:variants[0],support:{}}));
   } else {
     if (!Array.isArray(given)||!given.length) return null;
@@ -57,7 +60,7 @@ function publication(db, teacher, classId, p) {
     const seen=new Set();
     for (const r of given) {
       if (!r || typeof r.studentId!=='string' || seen.has(r.studentId) ||
-          !members.some(m=>m.user_id===r.studentId) || !variants.includes(r.variantKey??'base')) return null;
+          !members.some(m=>m.user_id===r.studentId) || (named&&typeof r.variantKey!=='string') || !valid.includes(r.variantKey??'base')) return null;
       seen.add(r.studentId);
       targets.push({studentId:r.studentId,variantKey:r.variantKey??'base',support:r.support??{}});
     }

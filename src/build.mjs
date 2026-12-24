@@ -7,6 +7,7 @@ import { ToolError } from './tools/dispatch.mjs';
 import { getQuotas } from './config.mjs';
 import { getCurrentCriteria, listGoals } from './criteria.mjs';
 import { isClassTeacher } from './accounts.mjs';
+import {paperItemCounts,variantKeyValid} from './variants.mjs';
 
 const now = () => new Date().toISOString();
 const normPrompt = (s) => String(s).normalize('NFKC').replace(/\s+/g, '').trim();
@@ -63,25 +64,15 @@ export const MAX_HINT_LENGTH = 2000;
 // independent 60-question tiers fit even with no shared base questions.
 export const MAX_DRAFT_ITEMS = 180;
 
-export function paperItemCounts(items) {
-  const counts=new Map();
-  for(const item of items) {
-    const variant=item?.variantKey??'base';
-    counts.set(variant,(counts.get(variant)??0)+1);
-  }
-  const base=counts.get('base')??0;
-  const tiers=[...counts].filter(([key])=>key!=='base');
-  // Base-only papers retain their old behavior. When named tiers exist, base
-  // rows are common to those complete tiers; do not count shared rows twice
-  // toward independent storage, or apply the tier quota to the shared subset.
-  return tiers.length?tiers.map(([variant,count])=>({variant,count:base+count})):
-    [{variant:'base',count:base}];
-}
-
 export function validateItems(items, quotas) {
   const errors = [];
   if (!Array.isArray(items) || items.length === 0) return ['题目列表为空'];
   if(items.length>MAX_DRAFT_ITEMS) return [`草稿存储题量超过上限 ${MAX_DRAFT_ITEMS}`];
+  for(const [i,it] of items.entries()) {
+    if(!it||typeof it!=='object'||(Object.hasOwn(it,'variantKey')&&it.variantKey!==undefined&&!variantKeyValid(it.variantKey)))
+      errors.push(`第 ${i+1} 题变体须为非空字符串`);
+  }
+  if(errors.length) return errors;
   for(const {variant,count} of paperItemCounts(items)) {
     if(count<quotas.minItems) errors.push(`变体 ${variant} 实际题量 ${count} 低于下限 ${quotas.minItems}`);
     if(count>quotas.maxItems) errors.push(`变体 ${variant} 实际题量 ${count} 超过上限 ${quotas.maxItems}`);

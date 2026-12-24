@@ -239,3 +239,49 @@ test('fixed per-paper quotas 8/8 and 60/60 are compatible with two/three tiers a
   assert.throws(()=>dispatcher.dispatch(teacher,'homework_build','save_draft',{title:'One oversized paper',items:items.slice(0,61).map(i=>({...i,variantKey:'base'}))},{classId:cls.id}),/超过上限/);
   db.close();
 });
+
+test('fixed 8/8 draft publishes only complete named papers; real students each see exactly eight items',async(t)=>{
+  const {db,dispatcher,teacher,cls,source,goal,cfg,student}=fixture();
+  const [second]=A.importStudents(db,teacher.id,cls.id,[{username:'second',displayName:'Second',password:'pw'}]);
+  setQuotas(db,cls.id,{total:8,minItems:8,maxItems:8});
+  const review=executeWorkflow(db,dispatcher,teacher,cls.id,[],JSON.parse(call('homework_check','review_summary',{})));
+  const steps=[{status:'done',result_id:'review',result_json:JSON.stringify({ok:true,tool:'homework_check',action:'review_summary',result:review})}];
+  const draft=executeWorkflow(db,dispatcher,teacher,cls.id,steps,JSON.parse(call('homework_build','save_draft',{reviewId:'review',title:'fixed8',items:draftItems(source,goal.id)})));
+  const ctx={classId:cls.id};
+  const publish=recipients=>dispatcher.dispatch(teacher,'homework_assign','publish',{draftId:draft.draftId,recipients},ctx);
+  const bridge=createBridge(db,cfg,{dispatcher});
+  const conv={class_id:cls.id};
+  const preview=recipients=>bridge.publication(teacher,conv,{tool:'homework_assign',action:'publish',params:{draftId:draft.draftId,recipients}});
+  assert.equal(preview([{studentId:student.id,variantKey:'base'}]),null);
+  assert.equal(preview([{studentId:student.id}]),null);
+  assert.throws(()=>publish([{studentId:student.id,variantKey:'base'}]),/完整卷面/);
+  assert.throws(()=>publish([{studentId:student.id}]),/显式/);
+  assert.throws(()=>publish([]),/不能为空|不得为空/);
+  // Changing current class quotas must not change the saved/frozen draft contract.
+  setQuotas(db,cls.id,{total:60,minItems:60,maxItems:60});
+  const recipients=[{studentId:student.id,variantKey:'foundation'},{studentId:second.id,variantKey:'challenge'}];
+  assert.ok(preview(recipients));
+  const assignment=publish(recipients).assignmentId;
+  const server=createAppServer({db});await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  t.after(async()=>{server.closeAllConnections();await new Promise(r=>server.close(r));db.close();});
+  const origin='http://127.0.0.1:'+server.address().port;
+  for(const [username,variant,exclusive] of [['private-user','foundation',[6,7]],['second','challenge',[8,9]]]){
+    const login=await fetch(origin+'/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username,password:'pw'})});
+    const auth=(await login.json()).token;
+    const response=await fetch(origin+'/api/student/assignments/'+assignment,{headers:{authorization:'Bearer '+auth}});
+    assert.equal(response.status,200);const paper=await response.json();
+    assert.equal(paper.variantKey,variant);assert.equal(paper.items.length,8);
+    assert.deepEqual(paper.items.map(i=>Number(i.prompt.split(' ').at(-1))),[0,1,2,3,4,5,...exclusive]);
+  }
+});
+
+test('manual save rejects non-string variants before SQLite TEXT coercion',()=>{
+  const {db,dispatcher,teacher,cls,source,goal}=fixture();
+  const items=draftItems(source,goal.id);
+  for(const variantKey of [1,null,'','  ']){
+    const invalid=items.map((item,i)=>({...item,...(i===7?{variantKey}:i===8?{variantKey:'1'}:{})}));
+    assert.throws(()=>dispatcher.dispatch(teacher,'homework_build','save_draft',{title:'invalid',items:invalid},{classId:cls.id}),/非空字符串/);
+  }
+  assert.equal(db.prepare("SELECT count(*) n FROM drafts WHERE status='draft'").get().n,0);
+  db.close();
+});

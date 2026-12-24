@@ -587,15 +587,19 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           const repliesOnly = url.searchParams.get('replies') === '1';
           const cursor = Number(url.searchParams.get('after') || 0);
           if (!Number.isSafeInteger(cursor) || cursor<0) return sendJson(res,400,{error:'无效游标'});
-          const rows = db.prepare(`SELECT m.*,m.rowid AS seq,j.applied
+          const rows = db.prepare(`SELECT m.*,m.rowid AS seq,j.applied,j.id AS reply_job_id,
+              s.job_id AS tool_job_id,s.ordinal AS tool_ordinal,w.reply_id AS tool_job_reply_id
             FROM messages m LEFT JOIN vika_jobs j ON j.reply_id=m.id
             LEFT JOIN vika_tool_steps s ON s.result_message_id=m.id
+            LEFT JOIN vika_jobs w ON w.id=s.job_id
             WHERE m.conversation_id=? AND m.rowid>? ${repliesOnly ? "AND (m.role='assistant' OR s.result_message_id IS NOT NULL)" : ''}
             ORDER BY m.rowid`).all(conv.id,cursor);
           return sendJson(res, 200, {
             ...bridge.delivery(conv), messages: rows.map((m) => ({
               id: m.id, seq:m.seq, role: m.role, content: m.content,
               attachments: JSON.parse(m.attachments || '[]'), createdAt: m.created_at,
+              ...(m.tool_job_id ? {workflow:{jobId:m.tool_job_id,ordinal:m.tool_ordinal,completed:!!m.tool_job_reply_id}}
+                : m.reply_job_id ? {workflow:{jobId:m.reply_job_id,completed:true}} : {}),
               ...(m.role==='assistant' ? {proposal:proposal(m.content),publication:bridge.publication(user,conv,proposal(m.content)),applied:!!m.applied && m.applied!=='pending'} : {}),
             })),
           });

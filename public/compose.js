@@ -207,7 +207,9 @@ async function openDraft(id) {
   invalidatePublication();
   editingDraft=null;
   const {draft,items:rows,publishableVariants}=await hsApi(`/api/teacher/drafts/${id}`);
-  if(epoch!==detailEpoch||draft.class_id!==classId) return;
+  if(epoch!==detailEpoch) return;
+  if(draft.class_id!==classId) throw new Error('此草稿不在当前班级，请切换班级后重新打开。');
+  if(draft.status!=='draft') throw new Error('此草稿已发布，请在作业页查看。');
   const {students}=await hsApi(`/api/teacher/classes/${draft.class_id}/students`);
   if(epoch!==detailEpoch||draft.class_id!==classId) return;
   editingDraft=draft;
@@ -439,6 +441,11 @@ async function boot() {
   classId = shell.classId || classId;
   $('wrap').hidden = false;
   renderCompose();
+  const draftId=new URLSearchParams(location.search||'').get('draftId');
+  if(draftId) {
+    if(!/^[\w-]+$/.test(draftId)) hsToast('草稿链接无效。');
+    else await openDraft(draftId).catch(e=>hsToast('打开草稿失败：'+e.message));
+  }
 }
 
 boot();

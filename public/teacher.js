@@ -8,6 +8,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
 let conversationId = null;
 let replyCursor=0, waiting=false, loadingReplies=false, sendEpoch=0;
 const shownExpired=new Set();
+const workflowErrors=new Map();
 let currentClassId = localStorage.getItem('hs_current_class') || '';
 
 async function api(path, options = {}) {
@@ -68,6 +69,7 @@ async function loadHistory(onlyReplies=false) {
     for (const m of messages) {
       replyCursor=Math.max(replyCursor,m.seq);
       if (m.role === 'assistant') {
+        if(m.workflow?.jobId) finishWorkflow(m.workflow.jobId);
         if (!m.proposal) { addMsg('note',m.content); continue; }
         const bubble=addMsg('note',(m.applied?'已执行：':'Vika 建议（尚未执行）：')+m.proposal.tool+'.'+m.proposal.action+'\n'+JSON.stringify(m.proposal.params,null,2));
         if(m.applied) continue;
@@ -93,7 +95,7 @@ async function loadHistory(onlyReplies=false) {
         };
         bubble.appendChild(button);
       } else if (m.role === 'tool') {
-        try { const t=JSON.parse(m.content);addToolResult(TOOL_LABEL[t.tool]||t.tool,t.result); } catch { /* 损坏记录 */ }
+        try { const t=JSON.parse(m.content);addToolResult(TOOL_LABEL[t.tool]||t.tool,t.result,{workflow:m.workflow,tool:t.tool,action:t.action}); } catch { /* 损坏记录 */ }
       } else if(onlyReplies) continue;
       else if (m.role === 'user') {
         if (m.content) addMsg('user', m.content);
@@ -102,6 +104,7 @@ async function loadHistory(onlyReplies=false) {
     }
     for(const e of expired) if(!shownExpired.has(e.id)) {
       shownExpired.add(e.id);
+      finishWorkflow(e.id);
       addMsg('note','请求「'+e.content.slice(0,80)+'」未收到回复，结果未知。已停止等待；不会自动重做。刷新会话可查看迟到回执。');
     }
   } catch { /* 下次轮询可重试 */ } finally { loadingReplies=false; }
@@ -120,42 +123,77 @@ function addMsg(cls, text) {
 const TOOL_LABEL = { homework_check: '/check 检查批改', homework_build: '/build 构建分层作业', homework_assign: '/assign 分发作业' };
 
 // 工具结果结构化渲染：已知形状给摘要，未知形状给格式化 JSON。
-function addToolResult(command, result) {
+function finishWorkflow(jobId) {
+  for(const [key,cards] of workflowErrors) {
+    if(!key.startsWith(jobId+'\u0000')) continue;
+    for(const card of cards) setErrorState(card,'final');
+    workflowErrors.delete(key);
+  }
+}
+function setErrorState(card,state) {
+  card.div.className='msg tool '+(state==='repaired'?'tool-repaired':state==='final'?'tool-failed':'tool-retry');
+  card.head.textContent=state==='repaired'?'已修正的步骤 · '+card.command:state==='final'?'操作未成功 · '+card.command:'校验未通过 · 正在处理';
+  card.summary.textContent=state==='repaired'?'这次校验未通过，但同一请求的后续操作已成功。':state==='final'?(card.message||'本次操作没有成功，请查看详情后重试。'):'工具没有执行，正在等待同一请求后续结果。';
+  card.details.open=false;
+}
+function appendLink(body,href,label) {
+  const row=document.createElement('div');
+  row.className='tool-link';
+  const a=document.createElement('a'); a.setAttribute('href',href); a.textContent=label+' →';
+  row.appendChild(a); body.appendChild(row);
+}
+function appendDiagnostic(body,result,label='查看技术详情') {
+  const details=document.createElement('details'); details.className='tool-diagnostic';
+  const summary=document.createElement('summary'); summary.textContent=label;
+  details.appendChild(summary);
+  const pre=document.createElement('pre'); pre.textContent=JSON.stringify(result,null,2); details.appendChild(pre);
+  body.appendChild(details); return details;
+}
+function addToolResult(command, result, meta={}) {
   $('welcome')?.remove();
-  const div = document.createElement('div');
-  div.className = 'msg tool';
-  const head = document.createElement('div');
-  head.className = 'tool-head';
-  head.textContent = `工具结果 · ${command}`;
-  div.appendChild(head);
-  const body = document.createElement('div');
-  const lines = [];
-  if (result && typeof result === 'object') {
-    if ('recipientCount' in result) {
-      lines.push(`应交 ${result.recipientCount} 人 · 已交 ${result.submittedCount} 人`);
-      if (Array.isArray(result.items)) lines.push(`共 ${result.items.length} 题，逐题讲评与错因分组在看板里看全。`);
-      if (Array.isArray(result.priorityReview) && result.priorityReview.length) {
-        lines.push(`优先核对 ${result.priorityReview.length} 份（暂无法判断）。`);
-      }
-    } else if (result.draftId) {
-      lines.push(`草稿已保存（${String(result.draftId).slice(0, 8)}…），尚未发布。用 /assign 发布。`);
-    } else if (result.assignmentId) {
-      lines.push(`已发布（作业 ${String(result.assignmentId).slice(0, 8)}…），题目与判据版本已冻结。`);
-    } else if (Array.isArray(result.students)) {
-      lines.push(`共 ${result.students.length} 名学生的数据已取回，详情在看板与作业页。`);
-    }
-  }
-  if (lines.length) {
-    body.innerHTML = lines.map((l) => `<div>${esc(l)}</div>`).join('')
-      + '<div style="margin-top:8px"><a href="/dashboard.html">打开检查批改看板 →</a></div>';
+  const div=document.createElement('div'); div.className='msg tool';
+  const head=document.createElement('div'); head.className='tool-head'; head.textContent='工具结果 · '+command; div.appendChild(head);
+  const body=document.createElement('div');
+  const jobId=meta.workflow?.jobId;
+  const key=jobId&&meta.tool&&meta.action?jobId+'\u0000'+meta.tool+'\u0000'+meta.action:null;
+  const failed=result&&typeof result==='object'&&!!result.error;
+  if(failed) {
+    const summary=document.createElement('div'); body.appendChild(summary);
+    const details=appendDiagnostic(body,result);
+    const card={div,head,summary,details,command,message:typeof result.message==='string'?result.message:''};
+    setErrorState(card,jobId&&!meta.workflow.completed?'retry':'final');
+    if(key){const list=workflowErrors.get(key)||[];list.push(card);workflowErrors.set(key,list);}
   } else {
-    const pre = document.createElement('pre');
-    pre.textContent = JSON.stringify(result, null, 2);
-    body.appendChild(pre);
+    // Only an authentic successful result from the same workflow and operation repairs prior errors.
+    if(key&&result&&typeof result==='object'&&workflowErrors.has(key)){
+      for(const card of workflowErrors.get(key))setErrorState(card,'repaired');
+      workflowErrors.delete(key);
+    }
+    const lines=[];
+    let link=null;
+    if(result&&typeof result==='object'){
+      if(result.draftId){
+        lines.push('草稿已保存（'+String(result.draftId).slice(0,8)+'）；尚未发布。');
+        if(Number.isSafeInteger(result.itemCount))lines.push('共保存 '+result.itemCount+' 道题（含各层共享及专属题目）。');
+        link=['/compose.html?draftId='+encodeURIComponent(result.draftId),'查看草稿并编辑'];
+      }else if('recipientCount' in result){
+        lines.push('应交 '+result.recipientCount+' 人 · 已交 '+(result.submittedCount??0)+' 人');
+        if(Array.isArray(result.items))lines.push('共 '+result.items.length+' 题，逐题讲评建议请在看板里查看。');
+        if(Array.isArray(result.priorityReview)&&result.priorityReview.length)lines.push('优先核对 '+result.priorityReview.length+' 份（待判断或无法判断）。');
+        link=['/dashboard.html','打开检查批改看板'];
+      }else if(result.assignmentId){
+        lines.push('已发布：作业 '+String(result.assignmentId).slice(0,8)+'，题目与评价版本已冻结。');
+        link=['/assignments.html','查看已发布作业'];
+      }else if(Array.isArray(result.students)){
+        lines.push('共 '+result.students.length+' 位学生，作答情况请在看板或作业页查看。');
+        link=['/dashboard.html','打开检查批改看板'];
+      }
+    }
+    if(lines.length){for(const text of lines){const row=document.createElement('div');row.textContent=text;body.appendChild(row);}if(link)appendLink(body,...link);}
+    else appendDiagnostic(body,result,'查看工具结果详情');
   }
-  div.appendChild(body);
-  $('messages').appendChild(div);
-  div.scrollIntoView({ block: 'end' });
+  div.appendChild(body);$('messages').appendChild(div);div.scrollIntoView({block:'end'});
+  return div;
 }
 
 async function send() {

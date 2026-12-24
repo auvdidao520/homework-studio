@@ -326,3 +326,10 @@ body.drawer-open .drawer-veil { opacity: 1; pointer-events: auto; }
   .topbar .muted { display: none; }
   .page { padding: 20px 16px 56px; }
 }
+
+.msg.tool .tool-diagnostic { margin-top: 6px; color: var(--muted); }
+.msg.tool .tool-diagnostic summary { cursor: pointer; }
+.msg.tool .tool-link { margin-top: 8px; }
+.msg.tool.tool-repaired .tool-head { color: var(--muted); }
+.msg.tool.tool-failed .tool-head { color: #a73535; }
+.msg.tool.tool-retry .tool-head { color: #946410; }

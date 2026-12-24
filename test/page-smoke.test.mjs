@@ -615,12 +615,16 @@ test('教师实际会话脚本：自动讲评结果和已存草稿可见，不�
       ready:({$})=>!$('chatView').hidden && $('cmdList').innerHTML.includes('/check')});
     const post=async(path,body)=>(await fetch(fx.base+'/api/vika/'+path,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)})).json();
     const call=(tool,action,params)=>JSON.stringify({type:'homework.tool_call',version:1,tool,action,params});
-    $('input').value='看看错题并出两份分层作业';await $('sendBtn').onclick();
+    const quick=[...$('quickChips').querySelectorAll('button')].find(b=>b.textContent.includes('根据错题生成分层练习'));
+    assert.ok(quick);quick.onclick();assert.match($('input').value,/最近一次作业/);await $('sendBtn').onclick();
     let e=(await post('poll',{})).event;
+    assert.equal(e.automation,true);assert.match(e.text,/最近一次作业.*分层|最近一次作业.*三层/);const firstJob=e.id;
     await post('reply',{id:e.id,key:'check',text:call('homework_check','review_summary',{})});
     e=(await post('poll',{})).event;
     const r=JSON.parse(e.text);assert.ok(r.ok);
     const items=Array.from({length:10},(_,i)=>({prompt:'新题'+i,itemType:'解答',difficulty:'基础',sourceItemId:item.id,variantKey:i<6?'base':i<8?'support':'challenge'}));
+    await post('reply',{id:e.id,key:'invalid-save',text:call('homework_build','save_draft',{reviewId:'wrong-review-id',title:'Invalid draft',items})});
+    e=(await post('poll',{})).event;assert.equal(JSON.parse(e.text).ok,false);
     await post('reply',{id:e.id,key:'save',text:call('homework_build','save_draft',{reviewId:r.resultId,title:'自动分层草稿',items})});
     e=(await post('poll',{})).event;
     const saved=JSON.parse(e.text);assert.ok(saved.ok);
@@ -630,6 +634,32 @@ test('教师实际会话脚本：自动讲评结果和已存草稿可见，不�
     assert.match($('messages').textContent,/草稿已保存/);
     assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE id=?").get(saved.result.draftId).status,'draft');
     assert.equal(fx.db.prepare("SELECT count(*) n FROM assignments WHERE draft_id=?").get(saved.result.draftId).n,0);
+    const repaired=[...$('messages').querySelectorAll('.msg')].find(x=>x.className.includes('tool-repaired'));
+    assert.ok(repaired);assert.match(repaired.textContent,/已修正/);
+    assert.equal(repaired.querySelector('details').open,false);
+    const href='/compose.html?draftId='+saved.result.draftId;
+    const link=[...$('messages').querySelectorAll('a')].find(a=>a.getAttribute('href')===href);
+    assert.ok(link);assert.match(link.textContent,/查看草稿并编辑/);
+    const compose=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),search:'?draftId='+saved.result.draftId,
+      ready:({$})=>$('detailTitle')?.textContent.includes('自动分层草稿')});
+    assert.equal(compose.$('detailCard').style.display,'');
+    assert.ok(compose.$('recipientList').querySelectorAll('[data-recipient]').length>0);
+    const history=await (await fetch(fx.base+'/api/conversations/'+fx.db.prepare('SELECT conversation_id FROM messages WHERE id=?').get(firstJob).conversation_id+'/messages',{headers:{authorization:'Bearer '+fx.tokT}})).json();
+    const workflowTools=history.messages.filter(m=>m.role==='tool');
+    assert.ok(workflowTools.every(m=>m.workflow?.jobId===firstJob));
+    assert.deepEqual(workflowTools.map(m=>m.workflow.ordinal),[1,2,3]);
+    // Another request ending in a failure must stay visibly failed, not inherit prior success.
+    $('input').value='再生成巩固练习';await $('sendBtn').onclick();
+    e=(await post('poll',{})).event;assert.notEqual(e.id,firstJob);
+    const nextJob=e.id;
+    await post('reply',{id:e.id,key:'second-error',text:call('homework_build','save_draft',{reviewId:'unknown',title:'Invalid draft',items})});
+    e=(await post('poll',{})).event;assert.equal(JSON.parse(e.text).ok,false);
+    await post('reply',{id:e.id,key:'second-end',text:'本次生成失败，未保存草稿。'});
+    for(let i=0;i<100&&!$('messages').querySelectorAll('.msg').some(x=>x.className.includes('tool-failed'));i++) await sleep(60);
+    const failed=[...$('messages').querySelectorAll('.msg')].filter(x=>x.className.includes('tool-failed'));
+    assert.equal(failed.length,1);assert.match(failed[0].textContent,/操作未成功/);
+    assert.equal($('messages').querySelectorAll('.msg').filter(x=>x.className.includes('tool-repaired')).length,1);
+
   } finally {fx.server.close();}
 });
 

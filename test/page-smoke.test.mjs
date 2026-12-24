@@ -442,7 +442,7 @@ test('S3 看板启动：统计卡＋进度＋逐题列表就绪', async () => {
     const roster=$('studentReviewList').querySelectorAll('[data-review-student]');
     assert.equal(roster.length,1,'未交学生也必须有详情入口');
     await roster[0].onclick();
-    assert.ok($('drawerBody').textContent.includes('未作答'));
+    assert.ok($('drawerBody').textContent.includes('当前轮未作答'));
   } finally { fx.server.close(); }
 });
 
@@ -784,5 +784,29 @@ test('教师真实草稿编辑：修改题面和参考答案、删除新增题�
     assert.ok(!JSON.stringify(paper.data).includes('仅教师可见的参考答案'));
     assert.equal((await request(path,'GET',undefined,fx.tokS)).status,403);
     assert.equal((await request(path,'PUT',{expectedRevision:2,title:'发布后不可改',items:normalized})).status,409);
+  }finally{fx.server.close();}
+});
+test('批改异步完成后不覆盖已切换的另一名学生详情',async()=>{
+  const fx=await fixture();
+  try{
+    const teacher=fx.db.prepare("SELECT id FROM users WHERE role='teacher'").get();
+    const first=fx.db.prepare("SELECT id FROM users WHERE role='student'").get();
+    const second=A.importStudents(fx.db,teacher.id,fx.cls.id,[{username:'s2',displayName:'学生乙',password:'pw'}])[0];
+    const assignment=fx.db.prepare('SELECT id FROM assignments LIMIT 1').get();
+    fx.db.prepare("INSERT INTO assignment_recipients(id,assignment_id,student_id,variant_key,support) VALUES(?,?,?,?,?)").run('extra-recipient',assignment.id,second.id,'base','{}');
+    const item=fx.db.prepare('SELECT id FROM assignment_items WHERE assignment_id=? ORDER BY ordinal LIMIT 1').get(assignment.id);
+    submitAnswers(fx.db,first.id,assignment.id,{[item.id]:'甲的待判作答'});
+    const {$,sandbox}=await runPage(fx,{page:'dashboard',scripts:TEACHER_SCRIPTS('dashboard'),ready:({$})=>$('studentReviewList').textContent.includes('学生乙')});
+    await $('studentReviewList').querySelector('[data-review-student="'+first.id+'"]').onclick();
+    const button=[...$('drawerBody').querySelectorAll('button')].find(b=>b.textContent==='手判');
+    let release;
+    const gate=new Promise(r=>release=r),original=sandbox.fetch;
+    sandbox.fetch=async(url,opts)=>{if(String(url).includes('/api/teacher/judge'))await gate;return original(url,opts);};
+    const judging=button.onclick();
+    await $('studentReviewList').querySelector('[data-review-student="'+second.id+'"]').onclick();
+    assert.equal($('drawerName').textContent,'学生乙');
+    release();await judging;await sleep(50);
+    assert.equal($('drawerName').textContent,'学生乙');
+    assert.equal(fx.db.prepare("SELECT count(*) n FROM judgments WHERE source='teacher'").get().n,1);
   }finally{fx.server.close();}
 });

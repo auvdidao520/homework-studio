@@ -44,9 +44,9 @@ function statCard(k, v, d = '') {
   return `<div class="stat"><div class="k">${k}</div><div class="v num">${v}</div>${d ? `<div class="d">${d}</div>` : ''}</div>`;
 }
 
-async function load(assignmentId) {
+async function load(assignmentId,{preserveDrawer=false}={}) {
   const epoch=++loadEpoch, intendedClass=classId;
-  ++drawerEpoch;
+  if(!preserveDrawer)++drawerEpoch;
   const data = await hsApi(`/api/teacher/dashboard?classId=${classId}&assignmentId=${assignmentId}`);
   if(epoch!==loadEpoch||intendedClass!==classId) return;
   currentAssignment = assignmentId;
@@ -191,6 +191,18 @@ async function load(assignmentId) {
   wrap.replaceChildren(table);
 }
 
+function appendPastRounds(card,rounds,current) {
+  const previous=rounds.filter(r=>r.submissionId!==current?.submissionId);
+  if(!previous.length)return;
+  const details=document.createElement('details');
+  const summary=document.createElement('summary');summary.textContent='历史轮次（'+previous.length+'，仅供查看）';details.appendChild(summary);
+  for(const r of previous){
+    const line=document.createElement('div');line.className='muted';
+    line.textContent=(r.kind==='revision'?'订正':'首次提交')+' · '+new Date(r.receivedAt).toLocaleString()+' · '+(r.judgment?VERDICT_TEXT[r.judgment.verdict]:'待判断')+'\n'+(r.text||'（空白）');
+    line.style.whiteSpace='pre-wrap';details.appendChild(line);
+  }
+  card.appendChild(details);
+}
 async function openStudent(studentId) {
   const epoch=++drawerEpoch, intendedClass=classId, intendedAssignment=currentAssignment;
   const name = nameByStudent.get(studentId) || '学生';
@@ -211,10 +223,10 @@ async function openStudent(studentId) {
       const card = document.createElement('div');
       card.className = 'card';
       card.style.padding = '14px 16px';
-      const last = item.rounds.at(-1);
+      const last = item.currentRound;
       let html = `<div style="font-weight:600">第 ${item.ordinal} 题</div><div class="muted" style="margin:2px 0 8px">${hsEsc(item.prompt)}</div>`;
       if(item.referenceAnswer)html+=`<div class="muted" style="margin:4px 0 10px">教师参考答案：${hsEsc(item.referenceAnswer)}</div>`;
-      if (!last) html += '<span class="muted">未作答</span>';
+      if (!last) html += '<span class="muted">当前轮未作答</span>';
       else {
         html += `<div class="answer-text" style="background:#fafafc;border:1px solid var(--line);border-radius:10px;padding:10px 12px;white-space:pre-wrap"></div>`;
         card.innerHTML = html;
@@ -253,18 +265,20 @@ async function openStudent(studentId) {
               await hsApi(path, { method: 'POST', body: JSON.stringify(body) });
               hsToast(isFirstJudge ? '已手判' : '已改判');
               if(classId===intendedClass&&currentAssignment===intendedAssignment) {
-                await load(intendedAssignment);
-                if(classId===intendedClass&&currentAssignment===intendedAssignment) openStudent(studentId);
+                await load(intendedAssignment,{preserveDrawer:true});
+                if(epoch===drawerEpoch&&classId===intendedClass&&currentAssignment===intendedAssignment) openStudent(studentId);
               }
             } catch (e) { hsToast(`${isFirstJudge ? '手判' : '改判'}失败：${e.message}`); btn.disabled = false; }
           };
           row.append(sel, inp, btn);
           card.appendChild(row);
         }
+        appendPastRounds(card,item.rounds,last);
         body.appendChild(card);
         continue;
       }
       card.innerHTML = html;
+      appendPastRounds(card,item.rounds,last);
       body.appendChild(card);
     }
   } catch (e) { if(epoch!==drawerEpoch)return; $('drawerBody').innerHTML = `<span class="error">${hsEsc(e.message)}</span>`; }
@@ -285,7 +299,7 @@ $('exportBtn').onclick = async () => {
     URL.revokeObjectURL(a.href);
   } catch (e) { hsToast(`导出失败：${e.message}`); }
 };
-$('drawerClose').onclick = () => document.body.classList.remove('drawer-open');
-$('drawerVeil').onclick = () => document.body.classList.remove('drawer-open');
+$('drawerClose').onclick = () => {++drawerEpoch;document.body.classList.remove('drawer-open');};
+$('drawerVeil').onclick = () => {++drawerEpoch;document.body.classList.remove('drawer-open');};
 
 boot();

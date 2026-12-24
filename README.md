@@ -64,7 +64,7 @@ node scripts/import-question-bank.mjs data/homework-studio.sqlite
 
 - 教师端：teacher.html（会话）、compose.html（出题）、dashboard.html（检查批改看板）、
   assignments.html（作业）、notifications.html（通知）、classes.html（班级管理）、criteria.html（判据管理）、
-  quotas.html（配额配置）、account.html（账号）
+  quotas.html（旧链接兼容，班级默认配额位于出题页高级设置）、account.html（账号）
 - 学生端：student.html（登录、作答、回执、结果与订正）；根路径 `/` 也指向学生端
 - 旧平台页面（index.html、classroom.html、pilot.html）已于 I-15 移入 `archive/`
 

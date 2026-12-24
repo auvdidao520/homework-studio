@@ -6,7 +6,7 @@ const $ = (id) => document.getElementById(id);
 let classId = hsClassId();
 let items = [];
 let goals = [];
-let quotas = null;
+let quotas = null, quotaEditor = null;
 let editingDraft = null;
 let draftRows=[],draftGoals=[],draftDirty=false,savingContent=false,aiRevisionEnabled=false;
 let detailEpoch=0, selectionEpoch=0, previewState=null, publishing=false, previewing=false;
@@ -127,7 +127,6 @@ async function loadContext() {
   const unit = $('unitIn').value.trim();
   if (!unit) return; // 未填单元时不调接口：服务端要求 unit 必填，空着调只会报参错
   const data = await hsApi(`/api/teacher/build-context?classId=${encodeURIComponent(classId)}&unit=${encodeURIComponent(unit)}`);
-  quotas = data.quotas;
   goals = data.goals ?? [];
   renderItems();
 }
@@ -407,6 +406,10 @@ function renderCompose() {
             </div>
           </div>
         </div>
+        <details class="card quota-settings" id="quotaSettings" style="margin-top:14px">
+          <summary>高级设置 · 班级默认出题配额</summary>
+          <div id="quotaRoot"></div>
+        </details>
         <div class="card" style="margin-top:14px">
           <h3 style="margin-top:0;font-size:16px">草稿</h3>
           <div id="draftList"></div>
@@ -550,18 +553,21 @@ function renderCompose() {
     for (const id of ['bankUnit', 'bankDiff']) $(id).onchange = loadBank;
     $('bankQ').oninput = loadBank;
     renderItems();
+    quotaEditor=hsMountQuotaForm($('quotaRoot'),{getClassId:()=>classId,onChanged:q=>{quotas=q;$('countLine').textContent='已选 '+items.length+' 题（至少 '+q.minItems+' 题）';}});
+    quotaEditor.load();
     loadBank();
     loadContext();
     loadDrafts();
 }
 
 async function boot() {
-  const shell = await hsInitShell('compose', { onClassChange: (id) => { if(classId!==id){if(draftDirty||savingContent){localStorage.setItem('hs_current_class',classId);$('hsClassSelect').value=classId;hsToast('请先保存或放弃草稿修改，再切换班级');return;}if($('detailCard'))closeDetail();classId=id;} loadContext(); loadDrafts(); } });
+  const shell = await hsInitShell('compose', { onClassChange: (id) => { if(classId!==id){if(draftDirty||savingContent){localStorage.setItem('hs_current_class',classId);$('hsClassSelect').value=classId;hsToast('请先保存或放弃草稿修改，再切换班级');return;}if($('detailCard'))closeDetail();classId=id;} quotaEditor?.load(); loadContext(); loadDrafts(); } });
   if (!shell.loggedIn) { hsRenderLogin($('gate'), boot); return; }
   $('gate').innerHTML = '';
-  classId = shell.classId || classId;
+  classId = shell.classId || '';
   $('wrap').hidden = false;
   renderCompose();
+  if(new URLSearchParams(location.search||'').get('settings')==='quota') $('quotaSettings').open=true;
   const draftId=new URLSearchParams(location.search||'').get('draftId');
   if(draftId) {
     if(!/^[\w-]+$/.test(draftId)) hsToast('草稿链接无效。');

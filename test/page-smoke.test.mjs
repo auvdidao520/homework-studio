@@ -406,7 +406,7 @@ async function runPage(fx, spec) {
   return { doc, $, sandbox };
 }
 
-const TEACHER_SCRIPTS = (page) => ['/shell.js', `/${page}.js`];
+const TEACHER_SCRIPTS = (page) => ['/shell.js', ...(['compose','quotas'].includes(page)?['/quota-form.js']:[]), `/${page}.js`];
 
 test('S1 教师会话页启动：左栏＋命令补全＋会话视图就绪', async () => {
   const fx = await fixture();
@@ -537,19 +537,31 @@ test('S9 未登录教师页启动：登录卡渲染，不是一片空白', async
   } finally { fx.server.close(); }
 });
 
-test('S11 配额页启动：共享壳＋当前配额表单就绪', async () => {
-  const fx = await fixture();
-  try {
-    const { doc, $ } = await runPage(fx, {
-      page: 'quotas', scripts: TEACHER_SCRIPTS('quotas'),
-      ready: ({ doc, $ }) => $('totalIn').value === '8' && $('diffBase').value === '4'
-        && $('sidebar').textContent.includes('配额配置'),
-    });
-    assert.ok($('saveBtn'), '配额页应有保存入口');
-    assert.ok($('minIn') && $('maxIn') && $('diffMid') && $('diffHard'), '配额页应有上下限与三档难度输入');
-  } finally { fx.server.close(); }
+test('S11 出题页高级设置：同一表单保存班级默认，不改冻结稿，旧页面兼容', async () => {
+  const fx=await fixture();
+  try{
+    const teacher=fx.db.prepare("SELECT * FROM users WHERE role='teacher'").get();
+    const d=createDispatcher({db:fx.db,handlers:[buildHandlers(),assignHandlers(),gradingHandlers(),checkHandlers()]});
+    const items=Array.from({length:8},(_,i)=>({prompt:'冻结题 '+i,itemType:'解答',difficulty:'基础'}));
+    const saved=d.dispatch(teacher,'homework_build','save_draft',{title:'冻结稿',unit:'一元一次方程',items},{classId:fx.cls.id});
+    const before=fx.db.prepare('SELECT quotas FROM drafts WHERE id=?').get(saved.draftId).quotas;
+    const published=fx.db.prepare('SELECT quotas FROM drafts WHERE status=?').get('published').quotas;
+    const {$}=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),ready:({$})=>$('totalIn')?.value==='8'&&$('diffBase').value==='4'});
+    assert.equal($('sidebar').querySelector('[data-href="/quotas.html"]'),null);
+    assert.equal(Boolean($('quotaSettings').open),false);$('quotaSettings').open=true;
+    assert.ok($('saveBtn')&&!$('saveBtn').disabled);
+    $('totalIn').value='10';$('minIn').value='9';$('maxIn').value='12';$('diffBase').value='5';$('diffMid').value='3';$('diffHard').value='2';
+    await $('saveBtn').onclick();
+    assert.match($('quotaSaved').textContent,/已保存/);assert.match($('countLine').textContent,/至少 9 题/);
+    assert.equal(fx.db.prepare('SELECT quotas FROM drafts WHERE id=?').get(saved.draftId).quotas,before);
+    assert.equal(fx.db.prepare('SELECT quotas FROM drafts WHERE status=?').get('published').quotas,published);
+    const newer=d.dispatch(teacher,'homework_build','save_draft',{title:'新草稿',unit:'一元一次方程',items:[...items,{...items[0],prompt:'新增题'}]},{classId:fx.cls.id});
+    assert.equal(JSON.parse(fx.db.prepare('SELECT quotas FROM drafts WHERE id=?').get(newer.draftId).quotas).minItems,9);
+    const legacy=await runPage(fx,{page:'quotas',scripts:TEACHER_SCRIPTS('quotas'),ready:({$})=>$('totalIn')?.value==='10'});
+    assert.equal(legacy.$('sidebar').querySelector('[data-href="/quotas.html"]'),null);
+    assert.equal(legacy.$('minIn').value,'9');assert.equal(legacy.$('diffHard').value,'2');
+  }finally{fx.server.close();}
 });
-
 test('S12 通知页启动：共享壳＋通知列表就绪（I-36）', async () => {
   const fx = await fixture();
   try {

@@ -460,3 +460,10 @@ body:has(#chatView:not([hidden])) .sidebar{overflow-x:hidden}
 /* Single persistent chat: no dropdown/new/refresh controls. */
 #chatView .chat-session-bar:not(:has(#conversationStatus:not(:empty))){display:none}
 #chatView .chat-context-note>summary{width:fit-content}
+/* Shared class defaults editor, collapsed by default in compose. */
+.quota-settings>summary{cursor:pointer;font-size:16px;font-weight:600;line-height:1.5}
+.quota-settings p,#quotaRoot p{font-size:15px;color:var(--sub);margin:12px 0}
+.quota-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:12px}
+.quota-fields label{font-size:14px}
+.quota-fields input{padding:7px 10px;min-height:40px}
+.quota-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0 4px}

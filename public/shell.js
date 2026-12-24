@@ -41,7 +41,6 @@ const HS_NAV = [
   { block: '管理', items: [
     { key: 'classes', href: '/classes.html', icon: '👥', label: '班级管理' },
     { key: 'criteria', href: '/criteria.html', icon: '🎯', label: '判据管理' },
-    { key: 'quotas', href: '/quotas.html', icon: '⚖️', label: '配额配置' },
   ] },
 ];
 

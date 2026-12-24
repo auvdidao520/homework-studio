@@ -8,6 +8,7 @@ let items = [];
 let goals = [];
 let quotas = null;
 let editingDraft = null;
+let detailEpoch=0, selectionEpoch=0, previewState=null, publishing=false, previewing=false;
 
 const sel = (options, value) => options.map((o) =>
   `<option value="${hsEsc(o)}" ${o === value ? 'selected' : ''}>${hsEsc(o)}</option>`).join('');
@@ -139,7 +140,7 @@ async function loadDrafts() {
       </div>
       ${d.status === 'draft' ? `<div style="margin-top:8px"><button class="secondary" data-open="${d.id}">打开</button> <button class="secondary" data-del="${d.id}">删除</button></div>` : ''}
     </div>`).join('') || '<p class="muted">暂无草稿。</p>';
-  $('draftList').querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => openDraft(b.dataset.open); });
+  $('draftList').querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => openDraft(b.dataset.open).catch(e=>hsToast('打开草稿失败：'+e.message)); });
   // 草稿删除（I-32）：两步确认（首击改文案，再击执行），已发布草稿无删除入口
   $('draftList').querySelectorAll('[data-del]').forEach((b) => {
     b.onclick = async () => {
@@ -157,14 +158,67 @@ async function loadDrafts() {
   });
 }
 
+function cancelTicket(snapshot) {
+  if(!snapshot) return Promise.resolve();
+  return hsApi(`/api/teacher/drafts/${snapshot.draftId}/cancel-publish`,{
+    method:'POST',body:JSON.stringify({confirmation:snapshot.confirmation})}).catch(()=>{});
+}
+function invalidatePublication() {
+  selectionEpoch++;
+  const old=previewState;
+  previewState=null;
+  $('publishPreview').hidden=true;
+  $('confirmPublish').disabled=true;
+  return cancelTicket(old);
+}
+
+function closeDetail() {
+  detailEpoch++;
+  invalidatePublication();
+  editingDraft=null;
+  $('detailCard').style.display='none';
+  $('editorCard').style.display='';
+}
+
+function selectedRecipients() {
+  return [...$('recipientList').querySelectorAll('[data-recipient]')].filter(row=>row.querySelector('[data-selected]').checked)
+    .map(row=>({studentId:row.dataset.recipient,variantKey:row.querySelector('[data-variant]').value,
+      support:{hints:row.querySelector('[data-hints]').checked}}));
+}
+
+function renderRecipients(students,variants) {
+  const options=variants.map(v=>({key:v.variant,count:v.count}));
+  $('recipientList').innerHTML=students.map(st=>`<div class="qrow" data-recipient="${hsEsc(st.id)}" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+    <label><input type="checkbox" data-selected style="width:auto"> ${hsEsc(st.display_name)}（${hsEsc(st.username)}）</label>
+    <label>卷面 <select data-variant>${options.length!==1?'<option value="">请选择完整变体</option>':''}${options.map(o=>`<option value="${hsEsc(o.key)}">${hsEsc(o.key)} · ${o.count} 题</option>`).join('')}</select></label>
+    <label><input type="checkbox" data-hints style="width:auto" checked> 提示支持</label>
+  </div>`).join('')||'<p class="muted">本班尚无学生，无法发布。</p>';
+  for(const row of $('recipientList').querySelectorAll('[data-recipient]')) {
+    row.querySelector('[data-variant]').value=options.length===1?options[0].key:'';
+    for(const control of row.querySelectorAll('input,select')) control.onchange=invalidatePublication;
+  }
+  $('selectAllRecipients').onclick=()=>{for(const row of $('recipientList').querySelectorAll('[data-recipient]')) row.querySelector('[data-selected]').checked=true;invalidatePublication();};
+  $('clearRecipients').onclick=()=>{for(const row of $('recipientList').querySelectorAll('[data-recipient]')) row.querySelector('[data-selected]').checked=false;invalidatePublication();};
+}
+
 async function openDraft(id) {
-  const { draft, items: rows } = await hsApi(`/api/teacher/drafts/${id}`);
-  editingDraft = draft;
+  if(publishing) return;
+  const epoch=++detailEpoch;
+  invalidatePublication();
+  editingDraft=null;
+  const {draft,items:rows,publishableVariants}=await hsApi(`/api/teacher/drafts/${id}`);
+  if(epoch!==detailEpoch||draft.class_id!==classId) return;
+  const {students}=await hsApi(`/api/teacher/classes/${draft.class_id}/students`);
+  if(epoch!==detailEpoch||draft.class_id!==classId) return;
+  editingDraft=draft;
+  $('dueIn').value='';
+  renderRecipients(students,publishableVariants);
   $('editorCard').style.display = 'none';
   $('detailCard').style.display = '';
   $('detailTitle').textContent = draft.title;
   $('detailItems').innerHTML = rows.map((it) => `<div class="qrow" data-item="${it.id}">
       <div>${hsEsc(it.prompt)}</div>
+      <span class="chip plain">变体：${hsEsc(it.variant_key)}</span>
       ${it.hint ? `<div class="muted" style="margin-top:4px">提示：${hsEsc(it.hint)}</div>` : ''}
       <div class="qmeta">
         <select data-f="itemType">${sel(TYPES, it.final_classification.itemType)}</select>
@@ -175,6 +229,7 @@ async function openDraft(id) {
   $('detailItems').querySelectorAll('.qrow').forEach((row) => {
     row.querySelector('[data-act="revise"]').onclick = async () => {
       try {
+        invalidatePublication();
         await hsApi(`/api/teacher/drafts/${id}/revise`, {
           method: 'POST',
           body: JSON.stringify({
@@ -185,6 +240,7 @@ async function openDraft(id) {
             },
           }),
         });
+        invalidatePublication();
         hsToast('分类已保存');
       } catch (e) { hsToast(`保存失败：${e.message}`); }
     };
@@ -214,9 +270,23 @@ function renderCompose() {
           <div style="display:flex;gap:8px;margin-top:6px;align-items:center;flex-wrap:wrap">
             <label>截止时间 <input type="datetime-local" id="dueIn" style="width:200px"></label>
           </div>
+          <h4 style="margin-top:14px">分配学生与卷面</h4>
+          <p class="muted">逐位选择收件人及变体；base 为共享题。提示支持关闭时不向该生展示题目提示。未选学生不会收到。</p>
+          <div style="display:flex;gap:8px;margin:6px 0">
+            <button class="secondary" id="selectAllRecipients">全选学生</button>
+            <button class="secondary" id="clearRecipients">清空选择</button>
+          </div>
+          <div id="recipientList"></div>
           <div style="display:flex;gap:8px;margin-top:6px">
-            <button id="publishBtn">发布</button>
+            <button id="publishBtn">预览发布</button>
             <button class="secondary" id="backBtn">返回</button>
+          </div>
+          <div class="card" id="publishPreview" hidden style="margin-top:12px">
+            <h4>请确认实际发布范围</h4><div id="publicationSummary"></div>
+            <div style="display:flex;gap:8px;margin-top:8px">
+              <button id="confirmPublish" disabled>确认发布</button>
+              <button class="secondary" id="cancelPublish">取消</button>
+            </div>
           </div>
         </div>
         <div class="card" style="margin-top:14px">
@@ -297,23 +367,62 @@ function renderCompose() {
         loadDrafts();
       } catch (e) { $('saveMsg').textContent = `存草稿失败：${e.message}`; }
     };
-    $('backBtn').onclick = () => {
-      editingDraft = null;
-      $('detailCard').style.display = 'none';
-      $('editorCard').style.display = '';
+    $('backBtn').onclick=()=>{if(!publishing) closeDetail();};
+    $('dueIn').onchange=invalidatePublication;
+    $('dueIn').oninput=invalidatePublication;
+    $('cancelPublish').onclick=()=>{if(!publishing) return invalidatePublication();};
+    $('publishBtn').onclick=async()=>{
+      if(!editingDraft||publishing||previewing) return;
+      invalidatePublication();
+      const draftId=editingDraft.id, epoch=selectionEpoch;
+      const recipients=selectedRecipients();
+      if(!recipients.length||recipients.some(r=>!r.variantKey)){hsToast('请明确选择学生与每人的变体');return;}
+      const dueVal=$('dueIn').value;
+      if(dueVal&&!Number.isFinite(Date.parse(dueVal))){hsToast('截止时间无效');return;}
+      const dueAt=dueVal?new Date(dueVal).toISOString():undefined;
+      const body={dueAt,recipients};
+      $('publishBtn').disabled=true;previewing=true;
+      try{
+        const {preview}=await hsApi(`/api/teacher/drafts/${draftId}/preview-publish`,{method:'POST',body:JSON.stringify(body)});
+        if(epoch!==selectionEpoch||editingDraft?.id!==draftId){await cancelTicket({draftId,confirmation:preview.confirmation});return;}
+        previewState={draftId,body,confirmation:preview.confirmation};
+        $('publicationSummary').textContent=preview.draftTitle+' · '+preview.className+' · '+preview.recipients.length+' 人 · '+(preview.dueAt?'截止 '+new Date(preview.dueAt).toLocaleString():'无截止时间');
+        for(const r of preview.recipients) {
+          const line=document.createElement('div');
+          line.textContent=r.displayName+'（'+r.username+'） · '+r.variantKey+' · '+r.itemCount+' 题 · '+(r.support.hints?'提示支持':'无提示支持');
+          $('publicationSummary').appendChild(line);
+        }
+        $('confirmPublish').textContent='确认发布给 '+preview.recipients.length+' 人';
+        $('confirmPublish').disabled=false;
+        $('publishPreview').hidden=false;
+      }catch(e){hsToast('预览失败：'+e.message);}
+      finally{previewing=false;$('publishBtn').disabled=false;}
     };
-    $('publishBtn').onclick = async () => {
-      if (!editingDraft) return;
-      try {
-        const dueVal = $('dueIn').value;
-        const dueAt = dueVal ? new Date(dueVal).toISOString() : undefined;
-        await hsApi(`/api/teacher/drafts/${editingDraft.id}/publish`, {
-          method: 'POST', body: JSON.stringify(dueAt ? { dueAt } : {}),
-        });
+    $('confirmPublish').onclick=async()=>{
+      const snapshot=previewState;
+      if(!snapshot||publishing||editingDraft?.id!==snapshot.draftId) return;
+      publishing=true;
+      $('confirmPublish').disabled=true;
+      try{
+        await hsApi(`/api/teacher/drafts/${snapshot.draftId}/publish-confirmed`,{
+          method:'POST',body:JSON.stringify({...snapshot.body,confirmation:snapshot.confirmation})});
         hsToast('已发布，可在作业页查看');
-        $('backBtn').click();
-        loadDrafts();
-      } catch (e) { hsToast(`发布失败：${e.message}`); }
+        if(editingDraft?.id===snapshot.draftId){previewState=null;closeDetail();}
+        await loadDrafts().catch(()=>{});
+      }catch(e){
+        invalidatePublication();
+        // A lost HTTP response does not prove publication failed. Check the
+        // real draft state before asking the teacher to retry.
+        try{
+          const {draft}=await hsApi(`/api/teacher/drafts/${snapshot.draftId}`);
+          if(draft.status==='published'){
+            hsToast('已核实草稿已发布，请在作业页查看');
+            if(editingDraft?.id===snapshot.draftId) closeDetail();
+            await loadDrafts().catch(()=>{});
+          }else hsToast('未发布：'+e.message+'，请重新预览');
+        }catch{hsToast('发布结果待确认，请在作业页检查后再操作');}
+      }
+      finally{publishing=false;}
     };
     for (const id of ['bankUnit', 'bankDiff']) $(id).onchange = loadBank;
     $('bankQ').oninput = loadBank;
@@ -324,7 +433,7 @@ function renderCompose() {
 }
 
 async function boot() {
-  const shell = await hsInitShell('compose', { onClassChange: (id) => { classId = id; loadContext(); loadDrafts(); } });
+  const shell = await hsInitShell('compose', { onClassChange: (id) => { if(classId!==id){if($('detailCard'))closeDetail();classId=id;} loadContext(); loadDrafts(); } });
   if (!shell.loggedIn) { hsRenderLogin($('gate'), boot); return; }
   $('gate').innerHTML = '';
   classId = shell.classId || classId;

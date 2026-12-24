@@ -1,6 +1,8 @@
 // 平台唯一服务端（I-12 起）：node:http，无框架。
 // 本 Issue 落地学生端 API 与页面；教师会话页在 I-13 扩展同一服务。
 import { bridgeConfig, createBridge, proposal } from './vika.mjs';
+import {publicationPreview,publicationRecipients,guiPublicationParams,createPublicationTickets} from './publication.mjs';
+import {publishableVariants} from './variants.mjs';
 import { createServer } from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
 import { join, extname } from 'node:path';
@@ -76,6 +78,7 @@ function studentAssignmentDetail(db, studentId, assignmentId) {
       };
     }),
   }));
+  const support=JSON.parse(recipient.support);
   return {
     assignment: {
       id: assignment.id, title: assignment.title, unit: assignment.unit,
@@ -83,10 +86,10 @@ function studentAssignmentDetail(db, studentId, assignmentId) {
       dueAt: assignment.due_at ?? null, expired: assignmentExpired(assignment),
     },
     variantKey: recipient.variant_key,
-    support: JSON.parse(recipient.support),
+    support,
     items: items.map((i) => ({
       id: i.id, ordinal: i.ordinal, prompt: i.prompt,
-      itemType: i.item_type, difficulty: i.difficulty, hint: i.hint ?? '',
+      itemType: i.item_type, difficulty: i.difficulty, hint: support?.hints===false?'':(i.hint ?? ''),
     })),
     rounds,
   };
@@ -128,6 +131,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
     handlers: [buildHandlers(), assignHandlers(), gradingHandlers(), checkHandlers()],
   });
   const bridge = createBridge(db,vika,{dispatcher});
+  const publicationTickets=createPublicationTickets();
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const path = url.pathname;
@@ -315,12 +319,12 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           }, { classId: body.classId });
           return sendJson(res, 200, data);
         }
-        const draftMatch = /^\/api\/teacher\/drafts\/([\w-]+)(?:\/(revise|publish))?$/.exec(path);
+        const draftMatch = /^\/api\/teacher\/drafts\/([\w-]+)(?:\/(revise|publish|preview-publish|publish-confirmed|cancel-publish))?$/.exec(path);
         if (draftMatch) {
           const [, draftId, action] = draftMatch;
           const draft = db.prepare('SELECT * FROM drafts WHERE id = ?').get(draftId);
           if (!draft) return sendJson(res, 404, { error: '草稿不存在' });
-          if (draft.teacher_id !== user.id) return sendJson(res, 403, { error: '无权访问他人草稿' });
+          if (draft.teacher_id !== user.id || !A.isClassTeacher(db,draft.class_id,user.id)) return sendJson(res, 403, { error: '无权访问他人草稿或班级' });
           if (req.method === 'GET' && !action) {
             const items = db.prepare('SELECT * FROM draft_items WHERE draft_id = ? ORDER BY ordinal').all(draftId)
               .map((it) => ({
@@ -328,7 +332,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
                 original_classification: JSON.parse(it.original_classification),
                 final_classification: JSON.parse(it.final_classification),
               }));
-            return sendJson(res, 200, { draft, items });
+            return sendJson(res, 200, {draft,items,publishableVariants:publishableVariants(items,JSON.parse(draft.quotas))});
           }
           if (req.method === 'POST' && action === 'revise') {
             const body = await readJson(req);
@@ -337,8 +341,28 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
             }, { classId: draft.class_id });
             return sendJson(res, 200, data);
           }
+          if(req.method==='POST'&&action==='cancel-publish'){
+            const body=await readJson(req);
+            publicationTickets.cancel(user.id,draftId,body?.confirmation);
+            return sendJson(res,200,{ok:true});
+          }
+          if (req.method === 'POST' && (action === 'preview-publish'||action === 'publish-confirmed')) {
+            const body=await readJson(req);
+            const params=guiPublicationParams(draftId,body);
+            if(!params) return sendJson(res,400,{error:'请明确选择学生、变体及提示支持，收件人不能为空'});
+            const preview=publicationPreview(db,user.id,draft.class_id,params);
+            if(action==='preview-publish') return preview
+              ? sendJson(res,200,{preview:publicationTickets.issue(user.id,draftId,preview)}) : sendJson(res,400,{error:'草稿、班级名单、变体或截止时间无效'});
+            if(!publicationTickets.consume(user.id,draftId,body.confirmation,preview))
+              return sendJson(res,409,{error:'发布范围已变更或未确认，请重新预览'});
+            const data=dispatcher.dispatch(user,'homework_assign','publish',
+              {draftId,recipients:publicationRecipients(preview),dueAt:preview.dueAt??undefined},{classId:draft.class_id});
+            return sendJson(res,200,data);
+          }
           if (req.method === 'POST' && action === 'publish') {
             const body = await readJson(req);
+            if(!body||typeof body!=='object'||Array.isArray(body)) return sendJson(res,400,{error:'无效发布参数'});
+            if(Object.hasOwn(body,'recipients')) return sendJson(res,400,{error:'指定名单须先预览并确认'});
             const data = dispatcher.dispatch(user, 'homework_assign', 'publish', { draftId, dueAt: body.dueAt }, { classId: draft.class_id });
             return sendJson(res, 200, data);
           }

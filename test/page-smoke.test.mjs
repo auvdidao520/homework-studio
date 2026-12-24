@@ -632,3 +632,47 @@ test('教师实际会话脚本：自动讲评结果和已存草稿可见，不�
     assert.equal(fx.db.prepare("SELECT count(*) n FROM assignments WHERE draft_id=?").get(saved.result.draftId).n,0);
   } finally {fx.server.close();}
 });
+
+test('教师真实出题页：选择 A/B/C 学生，预览、取消、修改和确认，未选学生不发布',async()=>{
+  const fx=await fixture();
+  try {
+    const teacher=fx.db.prepare("SELECT id,role FROM users WHERE role='teacher'").get();
+    A.importStudents(fx.db,teacher.id,fx.cls.id,[{username:'s2',displayName:'学生乙',password:'pw'},{username:'s3',displayName:'学生丙',password:'pw'},{username:'s4',displayName:'学生丁',password:'pw'}]);
+    const d=createDispatcher({db:fx.db,handlers:[buildHandlers(),assignHandlers()]});
+    const items=Array.from({length:12},(_,i)=>({prompt:'分层题'+i,itemType:'解答',difficulty:'基础',hint:'提示'+i,variantKey:i<6?'base':i<8?'A':i<10?'B':'C'}));
+    const draftId=d.dispatch(teacher,'homework_build','save_draft',{title:'逐生分配',items},{classId:fx.cls.id}).draftId;
+    const {doc,$}=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),
+      ready:({$})=>!!$('draftList')?.querySelector('[data-open="'+draftId+'"]')});
+    await $('draftList').querySelector('[data-open="'+draftId+'"]').onclick();
+    const rows=[...$('recipientList').querySelectorAll('[data-recipient]')];
+    assert.equal(rows.length,4);
+    assert.ok(rows.every(r=>!r.querySelector('[data-selected]').checked));
+    assert.ok(rows.every(r=>!r.querySelector('[data-variant]').innerHTML.includes('value="base"')));
+    const count=()=>fx.db.prepare('SELECT count(*) n FROM assignments WHERE draft_id=?').get(draftId).n;
+    // Empty and missing variant cannot open a confirm view.
+    await $('publishBtn').onclick();assert.ok($('publishPreview').hidden);assert.equal(count(),0);
+    rows[0].querySelector('[data-selected]').checked=true;
+    await $('publishBtn').onclick();assert.ok($('publishPreview').hidden);assert.equal(count(),0);
+    for(let i=0;i<3;i++){
+      rows[i].querySelector('[data-selected]').checked=true;
+      rows[i].querySelector('[data-variant]').value=['A','B','C'][i];
+      rows[i].querySelector('[data-hints]').checked=i!==1;
+    }
+    await $('publishBtn').onclick();assert.equal(count(),0);
+    assert.equal($('publishPreview').hidden,false);assert.match($('publicationSummary').textContent,/逐生分配.*3 人/);
+    assert.match($('publicationSummary').textContent,/B · 8 题 · 无提示支持/);
+    await $('cancelPublish').onclick();
+    await $('confirmPublish').onclick();assert.equal(count(),0);
+    await $('publishBtn').onclick();
+    rows[0].querySelector('[data-variant]').value='C';
+    await rows[0].querySelector('[data-variant]').onchange();
+    assert.ok($('publishPreview').hidden);await $('confirmPublish').onclick();assert.equal(count(),0);
+    rows[0].querySelector('[data-variant]').value='A';
+    await $('publishBtn').onclick();await $('confirmPublish').onclick();
+    assert.equal(count(),1);
+    const recipients=fx.db.prepare('SELECT student_id,variant_key,support FROM assignment_recipients WHERE assignment_id=(SELECT id FROM assignments WHERE draft_id=?) ORDER BY variant_key').all(draftId);
+    assert.deepEqual(recipients.map(r=>r.variant_key),['A','B','C']);
+    assert.deepEqual(recipients.map(r=>JSON.parse(r.support).hints),[true,false,true]);
+    assert.ok(!recipients.some(r=>r.student_id===rows[3].dataset.recipient));
+  } finally {fx.server.close();}
+});

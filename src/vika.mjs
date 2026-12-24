@@ -1,12 +1,11 @@
 // Private HTTP transport for the protocol 0.2 connector. A deployment binds
 // one restricted educational Core to ONE teacher and class; never trust IDs
 // supplied by a runtime or the browser to select a principal.
-import { timingSafeEqual, randomUUID, createHash } from 'node:crypto';
+import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { isClassTeacher } from './accounts.mjs';
 import { workflowCall, executeWorkflow, MAX_STEPS } from './vika-workflow.mjs';
 import { ToolError } from './tools/dispatch.mjs';
-import {publishableVariants} from './variants.mjs';
-import { parseDueAt } from './assign.mjs';
+import {publicationPreview,publicationRecipients} from './publication.mjs';
 import { TOOL_DEFINITIONS } from './tools/definitions.mjs';
 
 export function bridgeConfig(env) {
@@ -33,46 +32,6 @@ export function proposal(text) {
 }
 
 export const DELIVERY_WINDOW_MS = 5 * 60 * 1000;
-
-// Resolve the same publish scope as assign.publish; pass a nonempty explicit list
-// back to that handler so a changed roster cannot silently broaden the operation.
-function publication(db, teacher, classId, p) {
-  if (p?.action !== 'publish') return null;
-  if (typeof p.params.draftId!=='string') return null;
-  const draft=db.prepare("SELECT id,title,status,updated_at,quotas FROM drafts WHERE id=? AND teacher_id=? AND class_id=?")
-    .get(p.params.draftId ?? '',teacher,classId);
-  if (!draft || draft.status!=='draft') return null;
-  const items=db.prepare('SELECT * FROM draft_items WHERE draft_id=? ORDER BY ordinal,id').all(draft.id);
-  const variants=[...new Set(items.map(i=>i.variant_key))];
-  const valid=publishableVariants(items,JSON.parse(draft.quotas)).map(p=>p.variant);
-  const named=variants.some(k=>k!=='base');
-  const classroom=db.prepare('SELECT name FROM classes WHERE id=?').get(classId);
-  const members=db.prepare('SELECT m.user_id,u.display_name FROM class_members m JOIN users u ON u.id=m.user_id WHERE m.class_id=? ORDER BY m.user_id').all(classId);
-  if (!valid.length || !members.length) return null;
-  const given=p.params.recipients;
-  let targets;
-  if (given===undefined) {
-    if (variants.length!==1 || !valid.includes(variants[0])) return null;
-    targets=members.map(m=>({studentId:m.user_id,variantKey:variants[0],support:{}}));
-  } else {
-    if (!Array.isArray(given)||!given.length) return null;
-    targets=[];
-    const seen=new Set();
-    for (const r of given) {
-      if (!r || typeof r.studentId!=='string' || seen.has(r.studentId) ||
-          !members.some(m=>m.user_id===r.studentId) || (named&&typeof r.variantKey!=='string') || !valid.includes(r.variantKey??'base')) return null;
-      seen.add(r.studentId);
-      targets.push({studentId:r.studentId,variantKey:r.variantKey??'base',support:r.support??{}});
-    }
-  }
-  let dueAt;
-  try { dueAt=parseDueAt(p.params.dueAt); } catch { return null; }
-  const plan={draftId:draft.id,draftTitle:draft.title,className:classroom.name,dueAt,
-    recipients:targets.map(r=>({...r,displayName:members.find(m=>m.user_id===r.studentId).display_name})),
-    allClass:given===undefined};
-  const confirmation=createHash('sha256').update(JSON.stringify({teacher,classId,draft,items,plan})).digest('hex');
-  return {...plan,confirmation};
-}
 
 export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
   let lastPoll = 0;
@@ -111,7 +70,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       };
     },
     publication(user,conv,p) {
-      return scope(user.id,conv.class_id) ? publication(db,user.id,conv.class_id,p) : null;
+      return p?.action==='publish'&&scope(user.id,conv.class_id) ? publicationPreview(db,user.id,conv.class_id,p.params) : null;
     },
     handle(path, data) {
       if (!cfg || !scope(cfg.teacher,cfg.classroom)) return [403,{error:'未绑定有效教学身份'}];
@@ -212,9 +171,9 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       if (p.params.assignmentId && !db.prepare('SELECT 1 FROM assignments WHERE id=? AND class_id=?').get(p.params.assignmentId,conv.class_id)) return [403,{error:'作业不属于本班'}];
       let params=p.params;
       if (p.action==='publish') {
-        const preview=publication(db,user.id,conv.class_id,p);
+        const preview=publicationPreview(db,user.id,conv.class_id,p.params);
         if (!preview || preview.confirmation!==confirmation) return [409,{error:'发布范围已变更或无效，请刷新会话并重新确认'}];
-        params={...params,recipients:preview.recipients.map(({displayName,...r})=>r)};
+        params={...params,recipients:publicationRecipients(preview)};
       }
       // The business handlers own their SQLite transactions. Reserve first;
       // after an interrupted commit never execute an ambiguous mutation twice.

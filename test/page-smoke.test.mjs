@@ -235,6 +235,10 @@ class El {
   getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; }
   hasAttribute(k) { return this.attributes.has(k); }
   removeAttribute(k) { this.attributes.delete(k); if (k === 'hidden') this.hidden = false; }
+  insertBefore(child,ref) {
+    const i=this.children.indexOf(ref);if(i<0)throw Error('invalid reference');
+    if(child.parent)child.remove();child.parent=this;this.children.splice(i,0,child);return child;
+  }
   appendChild(node) {
     if (typeof node === 'string') node = new TextNode(node);
     if (node.parent) node.parent.children = node.parent.children.filter((x) => x !== node);
@@ -663,6 +667,13 @@ test('教师实际会话脚本：自动讲评结果和已存草稿可见，不�
     const href='/compose.html?draftId='+saved.result.draftId;
     const link=[...$('messages').querySelectorAll('a')].find(a=>a.getAttribute('href')===href);
     assert.ok(link);assert.match(link.textContent,/查看草稿并编辑/);
+    const turn=$('messages').querySelector('.chat-turn'),artifact=turn.querySelector('.draft-artifact');
+    assert.ok(artifact);assert.match(artifact.textContent,/自动分层草稿/);
+    assert.match(artifact.textContent,/support 层 8 题/);assert.match(artifact.textContent,/challenge 层 8 题/);
+    assert.match(artifact.textContent,/公共题 6 道/);
+    assert.equal(artifact.textContent.includes(saved.result.draftId),false);
+    assert.ok(turn.querySelector('.turn-steps'));assert.equal(turn.querySelector('.turn-steps').open,false);
+    assert.match(turn.querySelector('.msg.assistant').textContent,/已根据错题保存草稿/);
     const compose=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),search:'?draftId='+saved.result.draftId,
       ready:({$})=>$('detailTitle')?.textContent.includes('自动分层草稿')});
     assert.equal(compose.$('detailCard').style.display,'');

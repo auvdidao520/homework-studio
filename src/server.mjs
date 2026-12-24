@@ -131,6 +131,17 @@ export function parseSlashCommand(content) {
   }
 }
 
+function draftArtifact(db,user,conv,result){
+  if(!result||typeof result.draftId!=='string'||!conv.class_id)return undefined;
+  const draft=db.prepare('SELECT id,title,status,quotas FROM drafts WHERE id=? AND teacher_id=? AND class_id=?').get(result.draftId,user.id,conv.class_id);
+  if(!draft)return undefined;
+  const rows=db.prepare('SELECT variant_key FROM draft_items WHERE draft_id=?').all(draft.id);
+  return {draftId:draft.id,title:draft.title,status:draft.status,itemCount:rows.length,sharedCount:rows.filter(r=>r.variant_key==='base').length,papers:publishableVariants(rows,JSON.parse(draft.quotas))};
+}
+function storedArtifact(db,user,conv,m){
+  try{return draftArtifact(db,user,conv,m.role==='tool'?JSON.parse(m.content).result:m.applied&&m.applied!=='pending'?JSON.parse(m.applied):null);}
+  catch{return undefined;}
+}
 export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeConfig(process.env), loginThrottle = createLoginThrottle(LOGIN_THROTTLE) }) {
   const dispatcher = createDispatcher({
     db,
@@ -622,7 +633,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           if(conv.class_id&&!A.isClassTeacher(db,conv.class_id,user.id))return sendJson(res,403,{error:'无权访问该班级会话'});
           const body=await readJson(req);
           const [status,data] = bridge.confirm(user,conv,confirmMatch[2],dispatcher,body.confirmation);
-          return sendJson(res,status,data);
+          return sendJson(res,status,{...data,artifact:draftArtifact(db,user,conv,data.toolResult)});
         }
         const msgMatch = /^\/api\/conversations\/([\w-]+)\/messages$/.exec(path);
         if (req.method === 'GET' && msgMatch) {
@@ -643,7 +654,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           return sendJson(res, 200, {
             ...bridge.delivery(conv), messages: rows.map((m) => ({
               id: m.id, seq:m.seq, role: m.role, content: m.content,
-              attachments: JSON.parse(m.attachments || '[]'), createdAt: m.created_at,
+              artifact:storedArtifact(db,user,conv,m), attachments: JSON.parse(m.attachments || '[]'), createdAt: m.created_at,
               ...(m.role==='user'&&!m.root_job_id&&m.content.trim()&&!m.content.trim().startsWith('/')?{delivery:'local'}:{}),
               ...(m.tool_job_id ? {workflow:{jobId:m.tool_job_id,ordinal:m.tool_ordinal,completed:!!m.tool_job_reply_id}}
                 : m.reply_job_id ? {workflow:{jobId:m.reply_job_id,completed:true}} : {}),
@@ -684,7 +695,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
                 '[]', new Date().toISOString());
           }
           // 自然语言消息只落库：意图判断与执行归 Vika 运行时（未联调时不假装执行）
-          return sendJson(res, 200, { ok: true, toolResult, routed: toolResult ? 'tool' : 'stored',messageId:id });
+          return sendJson(res, 200, { ok: true, toolResult, artifact:draftArtifact(db,user,conv,toolResult), routed: toolResult ? 'tool' : 'stored',messageId:id });
         }
         const attMatch = /^\/api\/conversations\/([\w-]+)\/attachments$/.exec(path);
         if (req.method === 'POST' && attMatch) {

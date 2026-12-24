@@ -10,6 +10,7 @@ let viewEpoch=0,sending=false,attaching=false,switching=false,composing=false;
 const statusById=new Map(),draftInputs=new Map();
 const historyKey=()=> 'hs_conversation:'+currentClassId;
 const workflowErrors=new Map();
+const turns=new Map();let currentTurn=null;
 let currentClassId = localStorage.getItem('hs_current_class') || '';
 
 async function api(path, options = {}) {
@@ -57,8 +58,8 @@ async function createConversation() {
 async function activateConversation(id) {
   if(conversationId)draftInputs.set(conversationId,$('input').value);
   viewEpoch++;clearTimeout(window.hsVikaPoll);window.hsVikaPoll=null;
-  conversationId=id;localStorage.setItem(historyKey(),id);replyCursor=0;waiting=false;loadingReplies=false;shownExpired.clear();workflowErrors.clear();statusById.clear();
-  $('conversationSelect').value=id;$('messages').innerHTML='<div class="welcome" id="welcome"><h2>从一次作业开始</h2></div>';
+  conversationId=id;localStorage.setItem(historyKey(),id);replyCursor=0;waiting=false;loadingReplies=false;shownExpired.clear();workflowErrors.clear();statusById.clear();turns.clear();currentTurn=null;
+  $('conversationSelect').value=id;$('messages').innerHTML='<div class="welcome" id="welcome"><h2>今天想处理什么作业？</h2></div>';
   $('input').value=draftInputs.get(id)||'';$('sendStatus').textContent='';
   await loadHistory();scheduleReplies();
 }
@@ -76,13 +77,13 @@ $('conversationSelect').onchange=()=>switchConversation($('conversationSelect').
 $('refreshConversation').onclick=async()=>{if(!sending&&!attaching&&!switching&&conversationId){switching=true;setComposerBusy(true);try{await activateConversation(conversationId);}finally{switching=false;setComposerBusy(false);}}};
 
 function userBubble(content,id=null) {
-  const bubble=addMsg('user',content);
+  const bubble=addMsg('user',content,id);
   if(id){const status=document.createElement('div');status.className='message-delivery';bubble.appendChild(status);statusById.set(id,status);}
   return bubble;
 }
 function updateJob(id,state,connected=true) {
   const status=statusById.get(id);if(!status)return;
-  status.textContent=state==='queued'?(connected?'已排队，等待 Vika 回复。':'已排队；连接器未在线。'):state==='delivered'?'连接器已领取，等待 Vika 回复（未确认执行）。':state==='expired'?'超时：结果未知，不会自动重做。':state==='replied'?'已收到回复。':state==='local'?'仅本地保存；未交给 AI。':'';
+  status.setAttribute('data-state',state);status.textContent=state==='queued'?(connected?'已排队，等待 Vika 回复。':'已排队；连接器未在线。'):state==='delivered'?'连接器已领取，等待 Vika 回复（未确认执行）。':state==='expired'?'超时：结果未知，不会自动重做。':state==='replied'?'已收到回复。':state==='local'?'仅本地保存；未交给 AI。':'';
 }
 
 async function ensureConversation() {
@@ -119,9 +120,14 @@ async function loadHistory(onlyReplies=false) {
       replyCursor=Math.max(replyCursor,m.seq);
       if (m.role === 'assistant') {
         if(m.workflow?.jobId){finishWorkflow(m.workflow.jobId);updateJob(m.workflow.jobId,'replied');}
-        if (!m.proposal) { const bubble=addMsg('note',m.content);if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);continue; }
-        const bubble=addMsg('note',(m.applied?'已执行：':'Vika 建议（尚未执行）：')+m.proposal.tool+'.'+m.proposal.action+'\n'+JSON.stringify(m.proposal.params,null,2));
-        if(m.applied) continue;
+        if (!m.proposal) { const bubble=addMsg('assistant',m.content,m.workflow?.jobId);if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);continue; }
+        const action=m.proposal.action==='publish'?'发布作业':m.proposal.action==='save_draft'?'保存作业草稿':m.proposal.tool+'.'+m.proposal.action;
+        const bubble=addMsg('assistant',m.applied?'已执行：'+action:'建议'+action+'，等待你的确认。',m.workflow?.jobId);
+        if(m.proposal.action==='save_draft'){
+          const info=document.createElement('div');info.textContent='草稿：'+(m.proposal.params.title||'未命名')+'；'+(m.proposal.params.items?.length??0)+' 条题库题目。';bubble.appendChild(info);
+        }
+        appendDiagnostic(bubble,m.proposal.params,'查看操作参数');
+        if(m.applied){if(m.artifact?.draftId)showArtifact(ownerTurn(m.workflow?.jobId),{draftId:m.artifact.draftId},m.artifact);continue;}
         const button=document.createElement('button');
         if(m.proposal.action==='publish') {
           if(!m.publication) {
@@ -139,23 +145,24 @@ async function loadHistory(onlyReplies=false) {
         button.onclick=async()=>{
           button.disabled=true;
           try { const r=await api('/api/conversations/'+id+'/confirm/'+m.id,{method:'POST',body:JSON.stringify({confirmation:m.publication?.confirmation})});
-            if(view===viewEpoch)addToolResult(TOOL_LABEL[m.proposal.tool],r.toolResult);
-          } catch(e) { if(view===viewEpoch){addMsg('note',e.message);button.disabled=false;} }
+            if(view===viewEpoch)addToolResult(TOOL_LABEL[m.proposal.tool],r.toolResult,{workflow:m.workflow,artifact:r.artifact});
+          } catch(e) { if(view===viewEpoch){addMsg('note',e.message,m.workflow?.jobId);button.disabled=false;} }
         };
         bubble.appendChild(button);
       } else if (m.role === 'tool') {
-        try { const t=JSON.parse(m.content);addToolResult(TOOL_LABEL[t.tool]||t.tool,t.result,{workflow:m.workflow,tool:t.tool,action:t.action}); } catch { /* 损坏记录 */ }
+        try { const t=JSON.parse(m.content);addToolResult(TOOL_LABEL[t.tool]||t.tool,t.result,{workflow:m.workflow,tool:t.tool,action:t.action,artifact:m.artifact}); } catch { /* 损坏记录 */ }
       } else if(onlyReplies) continue;
       else if (m.role === 'user') {
         if (m.content){const bubble=userBubble(m.content,m.id);if(m.delivery==='local')updateJob(m.id,'local');if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);}
-        for (const a of m.attachments || []) addMsg('user', `📎 附件：${a.name}（${a.size} 字节，仅本地保存；AI 未读取）`);
+        if(!m.content&&m.attachments?.length)currentTurn=newTurn(m.id);
+        for (const a of m.attachments || []) addMsg('attachment', `📎 附件：${a.name}（${a.size} 字节，仅本地保存；AI 未读取）`);
       }
     }
     for(const j of jobs)updateJob(j.id,j.state,connected);
     for(const e of expired) if(!shownExpired.has(e.id)) {
       shownExpired.add(e.id);
       finishWorkflow(e.id);
-      addMsg('note','请求「'+e.content.slice(0,80)+'」未收到回复，结果未知。已停止等待；不会自动重做。刷新会话可查看迟到回执。');
+      addMsg('note','未收到回复，结果未知。已停止等待；不会自动重做。刷新会话可查看迟到回执。',e.id);
     }
   } catch { if(view===viewEpoch)$('conversationStatus').textContent='记录同步失败，请刷新重试'; } finally { if(view===viewEpoch)loadingReplies=false; }
 }
@@ -166,16 +173,76 @@ function attachRevisionLink(bubble,p) {
   a.textContent=p.state==='pending'?'查看并确认修订建议 →':p.state==='queued'?'查看或取消修订请求 →':'查看修订提案状态 →';
   row.appendChild(a);bubble.appendChild(row);
 }
-function addMsg(cls, text) {
+function newTurn(id=null) {
   $('welcome')?.remove();
-  const div = document.createElement('div');
-  div.className = `msg ${cls}`;
-  div.textContent = text;
-  $('messages').appendChild(div);
-  div.scrollIntoView({ block: 'end' });
-  return div;
+  const root=document.createElement('section');root.className='chat-turn';
+  const response=document.createElement('div');response.className='turn-response';
+  root.appendChild(response);$('messages').appendChild(root);
+  const turn={root,response,steps:null,stepCount:0,artifacts:new Set()};
+  if(id)turns.set(id,turn);
+  return turn;
 }
-
+function ownerTurn(id) {
+  if(id){if(!turns.has(id))return newTurn(id);return turns.get(id);}
+  return currentTurn||newTurn();
+}
+function renderAssistant(div,text){
+  // Render a deliberately small Markdown subset; escape all model output first.
+  // Raw HTML, images, external URLs and script are never interpreted.
+  const safe=esc(text),inline=s=>s.replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>').replace(/`([^`\n]+)`/g,'<code>$1</code>');
+  const segments=safe.split(/(```[^]*?```)/g);
+  div.innerHTML=segments.map(segment=>{
+    if(segment.startsWith('```')&&segment.endsWith('```')){
+      const body=segment.slice(3,-3).replace(/^[^\n]*\n/,'');
+      return '<pre><code>'+body+'</code></pre>';
+    }
+    return segment.split('\n').map(line=>{
+      const head=/^(#{1,4})\s+(.+)$/.exec(line);
+      return head?'<div class="chat-heading">'+inline(head[2])+'</div>':inline(line);
+    }).join('\n');
+  }).join('');
+}
+function addMsg(cls,text,id=null) {
+  const div=document.createElement('div');div.className='msg '+cls;if(cls==='assistant')renderAssistant(div,text);else div.textContent=text;
+  if(cls==='user'||cls==='attachment'){
+    const turn=cls==='user'?newTurn(id):ownerTurn(id);
+    currentTurn=turn;
+    turn.root.insertBefore(div,turn.response);
+  }else ownerTurn(id).response.appendChild(div);
+  div.scrollIntoView({block:'end'});return div;
+}
+function addStep(turn,div) {
+  if(!turn.steps){
+    const details=document.createElement('details');details.className='turn-steps';details.open=false;
+    const summary=document.createElement('summary');details.appendChild(summary);
+    const body=document.createElement('div');details.appendChild(body);turn.response.appendChild(details);
+    turn.steps={details,summary,body};
+  }
+  turn.steps.body.appendChild(div);turn.stepCount++;
+  updateStepSummary(turn);
+}
+function updateStepSummary(turn){
+  if(!turn.steps)return;
+  const children=Array.from(turn.steps.body.children);
+  const failed=children.filter(c=>c.className.includes('tool-failed')).length;
+  const retry=children.filter(c=>c.className.includes('tool-retry')).length;
+  turn.steps.summary.textContent='执行步骤 · '+turn.stepCount+(failed?' · '+failed+' 项未成功':retry?' · 正在核对结果':'');
+}
+function showArtifact(turn,result,artifact) {
+  if(!result?.draftId||turn.artifacts.has(result.draftId))return;
+  turn.artifacts.add(result.draftId);
+  const card=document.createElement('div');card.className='draft-artifact';
+  const label=document.createElement('div');label.className='artifact-label';label.textContent=!artifact?'历史草稿记录':artifact.status==='published'?'已发布的作业':'草稿已保存';card.appendChild(label);
+  const title=document.createElement('strong');title.textContent=artifact?.title||'作业草稿';card.appendChild(title);
+  if(artifact){
+    const detail=document.createElement('div');detail.className='artifact-detail';
+    const tiers=artifact.papers.map(p=>(p.variant==='base'?'基础卷':p.variant+' 层')+' '+p.count+' 题');
+    detail.textContent=(artifact.sharedCount?'公共题 '+artifact.sharedCount+' 道 · ':'')+tiers.join(' · ')+'；题库共 '+artifact.itemCount+' 条';
+    card.appendChild(detail);
+  }
+  if(artifact)appendLink(card,'/compose.html?draftId='+encodeURIComponent(result.draftId),'查看草稿并编辑');else{const unavailable=document.createElement('div');unavailable.textContent='当前草稿不可访问或不存在。';card.appendChild(unavailable);}
+  turn.response.appendChild(card);
+}
 const TOOL_LABEL = { homework_check: '/check 检查批改', homework_build: '/build 构建分层作业', homework_assign: '/assign 分发作业' };
 
 // 工具结果结构化渲染：已知形状给摘要，未知形状给格式化 JSON。
@@ -190,7 +257,7 @@ function setErrorState(card,state) {
   card.div.className='msg tool '+(state==='repaired'?'tool-repaired':state==='final'?'tool-failed':'tool-retry');
   card.head.textContent=state==='repaired'?'已修正的步骤 · '+card.command:state==='final'?'操作未成功 · '+card.command:'校验未通过 · 正在处理';
   card.summary.textContent=state==='repaired'?'这次校验未通过，但同一请求的后续操作已成功。':state==='final'?(card.message||'本次操作没有成功，请查看详情后重试。'):'工具没有执行，正在等待同一请求后续结果。';
-  card.details.open=false;
+  card.details.open=false; if(card.turn)updateStepSummary(card.turn);
 }
 function appendLink(body,href,label) {
   const row=document.createElement('div');
@@ -210,13 +277,13 @@ function addToolResult(command, result, meta={}) {
   const div=document.createElement('div'); div.className='msg tool';
   const head=document.createElement('div'); head.className='tool-head'; head.textContent='工具结果 · '+command; div.appendChild(head);
   const body=document.createElement('div');
-  const jobId=meta.workflow?.jobId;
+  const jobId=meta.workflow?.jobId;const turn=ownerTurn(jobId||meta.messageId);
   const key=jobId&&meta.tool&&meta.action?jobId+'\u0000'+meta.tool+'\u0000'+meta.action:null;
   const failed=result&&typeof result==='object'&&!!result.error;
   if(failed) {
     const summary=document.createElement('div'); body.appendChild(summary);
     const details=appendDiagnostic(body,result);
-    const card={div,head,summary,details,command,message:typeof result.message==='string'?result.message:''};
+    const card={div,head,summary,details,command,turn,message:typeof result.message==='string'?result.message:''};
     setErrorState(card,jobId&&!meta.workflow.completed?'retry':'final');
     if(key){const list=workflowErrors.get(key)||[];list.push(card);workflowErrors.set(key,list);}
   } else {
@@ -229,9 +296,9 @@ function addToolResult(command, result, meta={}) {
     let link=null;
     if(result&&typeof result==='object'){
       if(result.draftId){
-        lines.push('草稿已保存（'+String(result.draftId).slice(0,8)+'）；尚未发布。');
-        if(Number.isSafeInteger(result.itemCount))lines.push('共保存 '+result.itemCount+' 道题（含各层共享及专属题目）。');
-        link=['/compose.html?draftId='+encodeURIComponent(result.draftId),'查看草稿并编辑'];
+        lines.push('草稿已保存；是否发布请在草稿页查看。');
+        if(Number.isSafeInteger(result.itemCount))lines.push('本次共保存 '+result.itemCount+' 条题库题目（含公共题与各层专属题）。');
+        
       }else if('recipientCount' in result){
         lines.push('应交 '+result.recipientCount+' 人 · 已交 '+(result.submittedCount??0)+' 人');
         if(Array.isArray(result.items))lines.push('共 '+result.items.length+' 题，逐题讲评建议请在看板里查看。');
@@ -248,7 +315,7 @@ function addToolResult(command, result, meta={}) {
     if(lines.length){for(const text of lines){const row=document.createElement('div');row.textContent=text;body.appendChild(row);}if(link)appendLink(body,...link);}
     else appendDiagnostic(body,result,'查看工具结果详情');
   }
-  div.appendChild(body);$('messages').appendChild(div);div.scrollIntoView({block:'end'});
+  div.appendChild(body);addStep(turn,div);if(!failed)showArtifact(turn,result,meta.artifact);turn.root.scrollIntoView({block:'end'});
   return div;
 }
 
@@ -273,7 +340,7 @@ async function send() {
     if (data.routed==='queued') { sendEpoch++; waiting=true; scheduleReplies(); }
     if (data.toolResult) {
       const cmd = content.trim().split(/\s+/)[0];
-      addToolResult(cmd, data.toolResult);
+      addToolResult(cmd,data.toolResult,{messageId:data.messageId,artifact:data.artifact});
     } else if(data.routed!=='queued') {
       addMsg('note','仅保存：本班未配置教学连接器。可使用本地页面工具。');
     }

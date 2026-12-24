@@ -22,21 +22,21 @@
     <section id="chatView" hidden style="display:flex;flex-direction:column;flex:1;min-height:0">
       <div class="chat-wrap">
         <div class="chat-session-bar">
-          <label>会话记录（按班级） <select id="conversationSelect" aria-label="选择历史会话"></select></label>
+          <label><select id="conversationSelect" aria-label="选择历史会话"></select></label>
           <button class="secondary" id="newConversation">＋ 新会话</button>
-          <button class="secondary" id="refreshConversation">刷新记录</button>
+          <button class="secondary" id="refreshConversation">刷新</button>
           <span class="muted" id="conversationStatus" aria-live="polite"></span>
         </div>
         <details class="chat-context-note"><summary>新会话仅分开聊天记录，模型上下文仍共享</summary>新会话只分开工作台聊天记录；当前连接的 Vika Core 仍共享运行上下文，并非独立模型会话。修改已存旧草稿请进入草稿编辑页；已启用 AI 修订建议时可明确选题并确认生成提案。聊天不能直接改写旧稿。</details>
         <div id="messages">
           <div class="welcome" id="welcome">
             <div class="logo">分</div>
-            <h2>从一次作业开始</h2>
+            <h2>今天想处理什么作业？</h2>
             
           </div>
         </div>
         <div class="quick-chips" id="quickChips">
-          <button data-fill="根据最近一次作业的错题，生成A、B、C三层巩固练习并保存草稿，不发布。">根据错题生成分层练习</button>
+          <button data-fill="根据最近一次作业的错题，生成分层练习。">根据错题生成分层练习</button>
           <button data-fill="/check ">📊 /check 看讲评与学情</button>
           <a class="btn secondary" href="/compose.html">查看和编辑草稿</a>
           <a class="btn secondary" href="/dashboard.html">进入批改看板</a>

@@ -51,18 +51,19 @@ function hsSidebarHtml(active, extraHtml = '') {
       ${b.items.map((i) => `<button class="nav-item ${i.key === active ? 'active' : ''}" data-href="${i.href}"><span class="ic">${i.icon}</span>${i.label}</button>`).join('')}
     </div>`).join('');
   return `
-    <div class="brand"><div class="logo">分</div><div><div class="name">分层作业</div><div class="tag">homework-studio</div></div></div>
-    <div class="nav-block"><h3>上下文</h3>
-      <label style="padding:0 8px">当前班级（召回范围）
-        <select id="hsClassSelect" style="margin-top:6px"></select>
+    <div class="brand"><div class="logo">分</div><div><div class="name">分层作业</div></div></div>
+    ${active==='chat'?'':`
+    <div class="nav-block class-switcher">
+      <label>当前班级
+        <select id="hsClassSelect"></select>
       </label>
-    </div>
+    </div>`}
     ${blocks}
     ${extraHtml}
     <div class="bottom">
       <div class="user-card" id="hsUserCard" title="账号">
         <div class="avatar" id="hsAvatar">师</div>
-        <div class="grow"><div class="nm" id="hsUserName">教师</div><div class="faint" id="hsUserMeta">已登录</div></div>
+        <div class="grow"><div class="nm" id="hsUserName">教师</div></div>
         <button class="ghost small" id="hsLogout">退出</button>
       </div>
     </div>
@@ -161,8 +162,6 @@ async function hsInitShell(active, { onClassChange, extraHtml = '' } = {}) {
     if (nameEl) nameEl.textContent = user.displayName || user.username;
     const av = document.getElementById('hsAvatar');
     if (av) av.textContent = (user.displayName || user.username || '师').slice(0, 1);
-    const meta = document.getElementById('hsUserMeta');
-    if (meta) meta.textContent = `@${user.username} · 教师`;
     // 通知未读数（I-36）：挂到左栏「通知」入口上；取不到不挡壳。
     try {
       const { unreadCount } = await hsApi('/api/notifications');
@@ -177,7 +176,7 @@ async function hsInitShell(active, { onClassChange, extraHtml = '' } = {}) {
       }
     } catch { /* 通知数取不到不挡壳 */ }
     const sel = document.getElementById('hsClassSelect');
-    let current = hsClassId();
+    let current = active==='chat'?(classes.length===1?classes[0].id:''):hsClassId();
     if (sel) {
       sel.innerHTML = classes.map((c) => `<option value="${c.id}">${hsEsc(c.name)}</option>`).join('')
         || '<option value="">（暂无班级）</option>';

@@ -11,7 +11,7 @@ const statusById=new Map(),seenMessages=new Set();
 
 const workflowErrors=new Map();
 const turns=new Map();let currentTurn=null,followMessages=true;
-let currentClassId = localStorage.getItem('hs_current_class') || '';
+let currentClassId = '';
 
 async function api(path, options = {}) {
   const res = await fetch(path, {
@@ -24,13 +24,16 @@ async function api(path, options = {}) {
 }
 
 async function boot() {
-  const shell = await hsInitShell('chat', {
-    onClassChange: (id) => { if(currentClassId!==id){ if(sending||attaching){localStorage.setItem('hs_current_class',currentClassId);$('hsClassSelect').value=currentClassId;return;} currentClassId=id;location.reload(); } },
-  });
+  const shell = await hsInitShell('chat');
   if (!shell.loggedIn) { hsRenderLogin($('gate'), boot); return; }
   $('gate').innerHTML = '';
   $('chatView').hidden = false;
-  currentClassId = shell.classId || currentClassId;
+  currentClassId = shell.classId || '';
+  if(shell.classes.length!==1){
+    setComposerBusy(true);
+    $('conversationStatus').textContent=shell.classes.length?'请在出题或批改页面选择班级办理。':'请先创建班级。';
+    return;
+  }
   const { commands } = await api('/api/teacher/commands');
   $('cmdList').innerHTML = commands.map((c) => `<option value="${esc(c.command)} ">${esc(c.description)}</option>`).join('');
   setComposerBusy(true);
@@ -313,7 +316,7 @@ function addToolResult(command, result, meta={}) {
 async function send() {
   const submittedInput=$('input').value;
   const content=submittedInput.trim();
-  if (!content||sending||attaching) return;
+  if (!currentClassId||!content||sending||attaching) return;
   sending=true;setComposerBusy(true);
   $('sendStatus').textContent = '正在提交…';
   try {
@@ -352,7 +355,7 @@ document.querySelectorAll('#quickChips button').forEach((b) => {
 $('attachBtn').onclick = () => $('attach').click();
 $('attach').onchange = async (e) => {
   const file = e.target.files[0];
-  if (!file||sending||attaching) return;
+  if (!currentClassId||!file||sending||attaching) return;
   attaching=true;setComposerBusy(true);
   try {
   if(file.size>8*1024*1024)throw new Error('附件不能超过 8 MiB');

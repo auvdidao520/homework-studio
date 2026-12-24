@@ -844,15 +844,16 @@ test('教师单一持续会话，旧会话完整回显并保留实际请求、�
     const post=async(path,body)=>(await fetch(fx.base+'/api/vika/'+path,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)})).json();
     const original=(await api('/api/conversations',{classId:fx.cls.id,title:'旧会话一'})).conversation.id;
     const fresh=(await api('/api/conversations',{classId:fx.cls.id,title:'旧会话二'})).conversation.id;
-    const teacher=fx.db.prepare("SELECT id FROM users WHERE role='teacher'").get(),other=A.createClass(fx.db,teacher.id,'另一班');
-    const otherId=(await api('/api/conversations',{classId:other.id,title:'其他班会话'})).conversation.id;
-    await api('/api/conversations/'+otherId+'/messages',{content:'另一班机密'});
     await api('/api/conversations/'+original+'/messages',{content:'原来第一条请求'});
     let e=(await post('poll',{})).event;assert.equal(e.conversationId,original);
     await post('reply',{id:e.id,key:'first',text:'原来第一条回复'});
     await api('/api/conversations/'+fresh+'/messages',{content:'原来第二个聊天的请求'});
     const pending=(await post('poll',{})).event;assert.equal(pending.conversationId,fresh);
     const {$}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>$('messages').textContent.includes('原来第二个聊天的请求')});
+    const teacher=fx.db.prepare("SELECT id FROM users WHERE role='teacher'").get(),other=A.createClass(fx.db,teacher.id,'另一班');
+    const otherId=(await api('/api/conversations',{classId:other.id,title:'其他班会话'})).conversation.id;
+    await api('/api/conversations/'+otherId+'/messages',{content:'另一班机密'});
+    assert.equal($('hsClassSelect'),null);
     assert.equal($('newConversation'),null);assert.equal($('conversationSelect'),null);assert.equal($('refreshConversation'),null);
     assert.ok($('messages').textContent.includes('原来第一条回复'));
     assert.ok(!$('messages').textContent.includes('另一班机密'));
@@ -1114,5 +1115,22 @@ test('聊天等待指示只显示在当前回复区域，真实领取、超时�
     assert.equal(status.getAttribute('data-state'),'replied');assert.equal(status.hidden,true);assert.equal(status.textContent,'');
     assert.ok(turn.textContent.includes('迟到回复'));assert.equal(turn.querySelector('.msg.user').textContent,'自然请求');
     clearTimeout(sandbox.hsVikaPoll);sandbox.hsVikaPoll=null;
+  }finally{fx.server.close();}
+});
+
+test('单班聊天无上下文下拉；多班不自动绑定和发送，业务页仍有班级选择',async()=>{
+  const fx=await fixture('chat-no-context-fixture',true);
+  try{
+    const single=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>!$('sendBtn').disabled&&fx.db.prepare('SELECT count(*) n FROM conversations').get().n===1});
+    assert.equal(single.$('hsClassSelect'),null);
+    const teacher=fx.db.prepare("SELECT id FROM users WHERE role='teacher'").get();
+    A.createClass(fx.db,teacher.id,'另一个班');
+    const multiple=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>$('conversationStatus').textContent.includes('出题或批改')});
+    assert.equal(multiple.$('hsClassSelect'),null);assert.equal(multiple.$('sendBtn').disabled,true);
+    multiple.$('input').value='发送测试';await multiple.$('sendBtn').onclick();
+    assert.equal(fx.db.prepare('SELECT count(*) n FROM conversations').get().n,1);
+    assert.equal(fx.db.prepare('SELECT count(*) n FROM messages').get().n,0);
+    const compose=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),ready:({$})=>!!$('hsClassSelect')&&$('hsClassSelect').children.length===2});
+    assert.ok(compose.$('hsClassSelect'));
   }finally{fx.server.close();}
 });

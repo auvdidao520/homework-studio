@@ -23,7 +23,7 @@
   --radius-sm: 10px;
   --shadow: 0 1px 2px rgba(0,0,0,.04), 0 10px 30px rgba(0,0,0,.05);
   --shadow-pop: 0 12px 40px rgba(0,0,0,.16);
-  --sidebar-w: 268px;
+  --sidebar-w: 248px;
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -152,7 +152,7 @@ table.tbl tbody tr:hover td { background: #fafafc; }
 .shell { display: flex; min-height: 100vh; align-items: stretch; }
 .sidebar {
   width: var(--sidebar-w); flex: 0 0 var(--sidebar-w); background: var(--bg-soft);
-  border-right: 1px solid var(--line); padding: 18px 14px; display: flex; flex-direction: column; gap: 20px;
+  border-right: 1px solid var(--line); padding: 14px 12px; display: flex; flex-direction: column; gap: 10px;
   position: sticky; top: 0; height: 100vh; overflow-y: auto;
   transition: margin-left .22s ease;
 }
@@ -168,14 +168,16 @@ body.sb-dragging .sidebar { transition: none; }
   display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 17px;
 }
 .brand .name { font-weight: 700; font-size: 16px; line-height: 1.15; }
-.brand .tag { font-size: 11px; color: var(--sub); }
+.class-switcher { padding: 0 8px; }
+.class-switcher label { font-size: 14px; font-weight: 500; }
+.class-switcher select { margin-top: 4px; padding: 7px 10px; min-height: 40px; }
 .nav-block h3 {
-  font-size: 11px; color: var(--faint); margin: 0 8px 6px;
+  font-size: 13px; color: var(--sub); margin: 0 10px 4px;
   text-transform: uppercase; letter-spacing: .06em; font-weight: 700;
 }
 .nav-item {
-  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
-  background: transparent; color: var(--text); padding: 9px 10px; border-radius: 10px;
+  display: flex; align-items: center; justify-content: flex-start; gap: 10px; width: 100%; text-align: left;
+  background: transparent; color: var(--text); padding: 7px 10px; min-height: 40px; border-radius: 10px;
   font-size: 14.5px; font-weight: 500; cursor: pointer; border: 0; font-family: inherit;
 }
 .nav-item:hover { background: #e0e0e6; }
@@ -188,10 +190,12 @@ button.primary-nav {
 button.primary-nav:hover { background: var(--accent-dark); }
 .sidebar .bottom { margin-top: auto; }
 .user-card {
-  display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 12px;
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 12px;
   background: rgba(255,255,255,.65); border: 1px solid var(--line);
 }
 .user-card .grow { flex: 1; min-width: 0; }
+.sidebar .user-card .avatar { width: 34px; height: 34px; flex-basis: 34px; }
+.sidebar .user-card #hsLogout { padding: 7px 8px; min-height: 40px; }
 .user-card .nm { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .topbar {

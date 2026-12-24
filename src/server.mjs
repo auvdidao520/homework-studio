@@ -11,7 +11,7 @@ import * as A from './accounts.mjs';
 import * as C from './criteria.mjs';
 import { getQuotas, setQuotas, validateQuotas, LOGIN_THROTTLE } from './config.mjs';
 import { createLoginThrottle } from './login-throttle.mjs';
-import { getStudentPaper, submitAnswers, setRevisionOpen } from './submissions.mjs';
+import { getStudentPaper, submitAnswers, setRevisionOpen,lookupSubmissionReceipt } from './submissions.mjs';
 import { listNotifications, markNotificationsRead } from './notifications.mjs';
 import { assignmentExpired } from './assign.mjs';
 import { listQuestionBank, createQuestion, updateQuestion, deleteQuestion } from './question-bank.mjs';
@@ -67,7 +67,7 @@ function studentAssignmentDetail(db, studentId, assignmentId) {
   const { recipient, items } = getStudentPaper(db, studentId, assignmentId);
   const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentId);
   const subs = db.prepare(
-    'SELECT * FROM submissions WHERE assignment_id = ? AND student_id = ? ORDER BY received_at',
+    'SELECT * FROM submissions WHERE assignment_id = ? AND student_id = ? ORDER BY received_at,rowid',
   ).all(assignmentId, studentId);
   const rounds = subs.map((sub) => ({
     kind: sub.kind, receivedAt: sub.received_at, hintSeen: !!sub.hint_seen,
@@ -84,6 +84,7 @@ function studentAssignmentDetail(db, studentId, assignmentId) {
   }));
   const support=JSON.parse(recipient.support);
   return {
+    studentId,
     assignment: {
       id: assignment.id, title: assignment.title, unit: assignment.unit,
       status: assignment.status, revisionOpen: !!assignment.revision_open,
@@ -195,6 +196,14 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
         if (req.method === 'GET' && assignmentId) {
           return sendJson(res, 200, studentAssignmentDetail(db, user.id, assignmentId));
         }
+      }
+      const receiptMatch=/^\/api\/student\/assignments\/([\w-]+)\/receipt\/([-_A-Za-z0-9]{16,128})$/.exec(path);
+      if(req.method==='GET'&&receiptMatch){
+        const user=authUser(db,req);
+        if(!user)return sendJson(res,401,{error:'未登录'});
+        if(user.role!=='student')return sendJson(res,403,{error:'学生端只对学生开放'});
+        const receipt=lookupSubmissionReceipt(db,user.id,receiptMatch[1],receiptMatch[2]);
+        return receipt?sendJson(res,200,{receipt}):sendJson(res,404,{error:'未发现该提交的回执'});
       }
       const submitMatch = /^\/api\/student\/assignments\/([\w-]+)\/submit$/.exec(path);
       if (req.method === 'POST' && submitMatch) {

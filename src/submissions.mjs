@@ -20,6 +20,15 @@ export function getStudentPaper(db, studentId, assignmentId) {
   return { recipient: rec, items };
 }
 
+export function lookupSubmissionReceipt(db,studentId,assignmentId,requestKey){
+  if(typeof requestKey!=='string'||!/^[-_A-Za-z0-9]{16,128}$/.test(requestKey))throw new ToolError('invalid_params','提交编号无效');
+  getStudentPaper(db,studentId,assignmentId);
+  const row=db.prepare('SELECT id,kind,received_at FROM submissions WHERE assignment_id=? AND student_id=? AND request_key=?').get(assignmentId,studentId,requestKey);
+  if(!row)return null;
+  const queuedCount=db.prepare("SELECT text FROM answers WHERE submission_id=?").all(row.id).filter(x=>x.text.trim()).length;
+  return {submissionId:row.id,kind:row.kind,receivedAt:row.received_at,queuedCount,replayed:true};
+}
+
 export function submitAnswers(db, studentId, assignmentId, answersByItemId, { kind = 'initial', hintSeen = false, requestKey=null } = {}) {
   const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentId);
   if (!assignment) throw new ToolError('not_found', '作业不存在');
@@ -71,19 +80,17 @@ export function submitAnswers(db, studentId, assignmentId, answersByItemId, { ki
         queued += 1;
       }
     }
+    // The receipt, grading tasks and persistent in-app notification commit together.
+    const student = db.prepare('SELECT display_name FROM users WHERE id = ?').get(studentId);
+    notify(db, assignment.teacher_id, {
+      type:'submission_received',title:'新的提交：'+assignment.title,
+      body:(student?.display_name??'学生')+(kind==='revision'?'提交了订正':'提交了作业'),assignmentId,
+    });
     db.exec('COMMIT');
   } catch (e) {
     db.exec('ROLLBACK');
     throw e;
   }
-  // 站内通知（I-36）：提交落库并回执后，通知这份作业的教师。
-  const student = db.prepare('SELECT display_name FROM users WHERE id = ?').get(studentId);
-  notify(db, assignment.teacher_id, {
-    type: 'submission_received',
-    title: `新的提交：${assignment.title}`,
-    body: `${student?.display_name ?? '学生'}${kind === 'revision' ? '提交了订正' : '提交了作业'}`,
-    assignmentId,
-  });
   return { submissionId: submission.id, receivedAt: submission.receivedAt, queuedCount: queued };
 }
 

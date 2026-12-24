@@ -7,6 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import {webcrypto} from 'node:crypto';
 import { openDb } from '../src/db.mjs';
 import * as A from '../src/accounts.mjs';
 import * as C from '../src/criteria.mjs';
@@ -346,7 +347,7 @@ function captureBoot(code) {
 // fetch 走真服务端。ready 为启动完成的标志；超时或启动期出现
 // 未捕获错误都算冒烟失败，并把当时的页面文本贴进报错里。
 async function runPage(fx, spec) {
-  const { page, scripts, tokenKind = 'teacher', search = '', ready, mutate } = spec;
+  const { page, scripts, tokenKind = 'teacher', search = '', ready, mutate,sessionStore=null } = spec;
   const html = await fetchText(fx.base, `/${page}.html`);
   const sources = [];
   for (const src of scripts) {
@@ -365,7 +366,7 @@ async function runPage(fx, spec) {
   const sandbox = {
     console,
     document: doc,
-    localStorage: makeStorage(initial),
+    localStorage: makeStorage(initial),sessionStorage:sessionStore??makeStorage({}),crypto:webcrypto,TextEncoder,
     location: { href: `${fx.base}/${page}.html${search}`, search, reload() {} },
     setTimeout, clearTimeout,
     URL, URLSearchParams,
@@ -939,5 +940,74 @@ test('学生真实页面：层卷连续编号、回执丢失重试不重复提�
     const data=await(await original(fx.base+'/api/student/assignments/'+aid,{headers:{authorization:'Bearer '+fx.tokS}})).json();
     assert.deepEqual(data.items.map(i=>i.paperOrdinal),[1,2,3,4,5,6,7,8]);
     assert.equal(data.items[7].ordinal,10);
+  }finally{fx.server.close();}
+});
+test('订正回执丢失后刷新从本人提交编号恢复，不复制答案到浏览器存储',async()=>{
+  const fx=await fixture();
+  try{
+    const student=fx.db.prepare("SELECT id FROM users WHERE role='student'").get();
+    const assignment=fx.db.prepare('SELECT id FROM assignments LIMIT 1').get();
+    const item=fx.db.prepare('SELECT id FROM assignment_items WHERE assignment_id=? ORDER BY ordinal LIMIT 1').get(assignment.id);
+    submitAnswers(fx.db,student.id,assignment.id,{[item.id]:'历史首答'});
+    fx.db.prepare('UPDATE assignments SET revision_open=1 WHERE id=?').run(assignment.id);
+    const sessionStore=makeStorage({});
+    const spec={page:'student',tokenKind:'student',scripts:['/student.js'],sessionStore,ready:({$})=>$('listView').textContent.includes('练习')};
+    const first=await runPage(fx,spec);
+    await first.$('listView').querySelector('button').onclick();
+    first.$('detailBody').querySelector('textarea').value='本次订正的私密原答';
+    const transport=first.sandbox.fetch;
+    first.sandbox.fetch=async(url,opts)=>{if(String(url).includes('/submit')){await transport(url,opts);throw new Error('回执在网络丢失');}return transport(url,opts);};
+    const submit=[...first.$('detailBody').querySelectorAll('button')].find(b=>b.textContent==='提交');
+    await submit.onclick();assert.match(first.$('detailBody').textContent,/提交结果未确认/);
+    const key='hs_pending_submission:'+student.id+':'+assignment.id;
+    const pending=JSON.parse(sessionStore.getItem(key));
+    assert.equal(pending.kind,'revision');assert.match(pending.hash,/^[0-9a-f]{64}$/);
+    assert.ok(!JSON.stringify(pending).includes('私密原答'));
+    const num=()=>fx.db.prepare('SELECT count(*) n FROM submissions WHERE assignment_id=? AND student_id=?').get(assignment.id,student.id).n;
+    assert.equal(num(),2);
+    const reloaded=await runPage(fx,spec);
+    await reloaded.$('listView').querySelector('button').onclick();
+    assert.match(reloaded.$('detailBody').textContent,/已恢复上次提交回执/);
+    assert.equal(num(),2);assert.equal(sessionStore.getItem(key),null);
+    const receiptPath=fx.base+'/api/student/assignments/'+assignment.id+'/receipt/'+pending.requestKey;
+    const wrong=await fetch(receiptPath,{headers:{authorization:'Bearer '+fx.tokT}});
+    assert.equal(wrong.status,403);
+    const teacher=fx.db.prepare("SELECT id FROM users WHERE role='teacher'").get();
+    const other=A.importStudents(fx.db,teacher.id,fx.cls.id,[{username:'s2',displayName:'另一学生',password:'pw'}])[0];
+    fx.db.prepare("INSERT INTO assignment_recipients(id,assignment_id,student_id) VALUES(?,?,?)").run('other-receipt-test',assignment.id,other.id);
+    const login=await fetch(fx.base+'/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:'s2',password:'pw'})});
+    const otherToken=(await login.json()).token;
+    assert.equal((await fetch(receiptPath,{headers:{authorization:'Bearer '+otherToken}})).status,404);
+    const own=await fetch(receiptPath,{headers:{authorization:'Bearer '+fx.tokS}});
+    assert.equal(own.status,200);assert.ok(!(await own.text()).includes('私密原答'));
+  }finally{fx.server.close();}
+});
+
+test('刷新后未入库的提交：不同正文不得重用，重输相同内容原编号可提交',async()=>{
+  const fx=await fixture();
+  try{
+    const student=fx.db.prepare("SELECT id FROM users WHERE role='student'").get();
+    const assignment=fx.db.prepare('SELECT id FROM assignments LIMIT 1').get();
+    const sessionStore=makeStorage({});
+    const spec={page:'student',tokenKind:'student',scripts:['/student.js'],sessionStore,ready:({$})=>$('listView').textContent.includes('练习')};
+    const first=await runPage(fx,spec);
+    await first.$('listView').querySelector('button').onclick();
+    first.$('detailBody').querySelector('textarea').value='原本要提交的答案';
+    const transport=first.sandbox.fetch;
+    first.sandbox.fetch=async(url,opts)=>{if(String(url).includes('/submit'))throw Error('发送前断网');return transport(url,opts);};
+    await [...first.$('detailBody').querySelectorAll('button')].find(b=>b.textContent==='提交').onclick();
+    const num=()=>fx.db.prepare('SELECT count(*) n FROM submissions WHERE assignment_id=?').get(assignment.id).n;
+    assert.equal(num(),0);
+    const key='hs_pending_submission:'+student.id+':'+assignment.id;
+    const original=JSON.parse(sessionStore.getItem(key));
+    const reloaded=await runPage(fx,spec);
+    await reloaded.$('listView').querySelector('button').onclick();
+    const field=reloaded.$('detailBody').querySelector('textarea');field.value='不同答案';
+    const button=[...reloaded.$('detailBody').querySelectorAll('button')].find(b=>b.textContent==='提交');
+    await button.onclick();assert.match(reloaded.$('detailBody').textContent,/本次作答与上次不同/);
+    assert.equal(num(),0);assert.equal(JSON.parse(sessionStore.getItem(key)).requestKey,original.requestKey);
+    field.value='原本要提交的答案';
+    await button.onclick();assert.match(reloaded.$('detailBody').textContent,/已提交，回执已生成/);
+    assert.equal(num(),1);assert.equal(sessionStore.getItem(key),null);
   }finally{fx.server.close();}
 });

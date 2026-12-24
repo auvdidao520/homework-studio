@@ -80,3 +80,17 @@ test('G4 教师改判后，迟到的自动判断不覆盖；失败任务可重�
   retryTask(db, second.answer_id);
   assert.equal(db.prepare('SELECT status FROM ai_tasks WHERE answer_id = ?').get(second.answer_id).status, 'pending');
 });
+
+test('持久通知故障回滚整份提交，重试只存一份作答与通知',()=>{
+  const {db,s1,t,pub,paper}=fixture();
+  const answers={[paper[0].id]:'待批作答'},key='durable-notification-test-key';
+  db.exec("CREATE TRIGGER fail_notification BEFORE INSERT ON notifications WHEN NEW.type='submission_received' BEGIN SELECT RAISE(ABORT,'notification unavailable'); END");
+  assert.throws(()=>submitAnswers(db,s1.id,pub.assignmentId,answers,{requestKey:key}),/notification unavailable/);
+  for(const table of ['submissions','answers','ai_tasks'])assert.equal(db.prepare('SELECT count(*) n FROM '+table).get().n,0);
+  db.exec('DROP TRIGGER fail_notification');
+  const receipt=submitAnswers(db,s1.id,pub.assignmentId,answers,{requestKey:key});
+  const again=submitAnswers(db,s1.id,pub.assignmentId,answers,{requestKey:key});
+  assert.equal(again.submissionId,receipt.submissionId);
+  assert.equal(db.prepare('SELECT count(*) n FROM submissions').get().n,1);
+  assert.equal(db.prepare("SELECT count(*) n FROM notifications WHERE user_id=? AND type='submission_received'").get(t.id).n,1);
+});

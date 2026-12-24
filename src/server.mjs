@@ -136,7 +136,8 @@ function draftArtifact(db,user,conv,result){
   const draft=db.prepare('SELECT id,title,status,quotas FROM drafts WHERE id=? AND teacher_id=? AND class_id=?').get(result.draftId,user.id,conv.class_id);
   if(!draft)return undefined;
   const rows=db.prepare('SELECT variant_key FROM draft_items WHERE draft_id=?').all(draft.id);
-  return {draftId:draft.id,title:draft.title,status:draft.status,itemCount:rows.length,sharedCount:rows.filter(r=>r.variant_key==='base').length,papers:publishableVariants(rows,JSON.parse(draft.quotas))};
+  const assignmentId=db.prepare('SELECT id FROM assignments WHERE draft_id=? AND teacher_id=? AND class_id=?').get(draft.id,user.id,conv.class_id)?.id;
+  return {draftId:draft.id,assignmentId,title:draft.title,status:draft.status,itemCount:rows.length,sharedCount:rows.filter(r=>r.variant_key==='base').length,papers:publishableVariants(rows,JSON.parse(draft.quotas))};
 }
 function storedArtifact(db,user,conv,m){
   try{return draftArtifact(db,user,conv,m.role==='tool'?JSON.parse(m.content).result:m.applied&&m.applied!=='pending'?JSON.parse(m.applied):null);}

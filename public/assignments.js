@@ -2,7 +2,7 @@
 // 数据来自 /api/teacher/assignments 与看板同一数据层，不另算口径。
 const $ = (id) => document.getElementById(id);
 let classId = hsClassId();
-let selectedId = null;
+let selectedId = new URLSearchParams(location.search).get('assignmentId');
 
 async function boot() {
   const shell = await hsInitShell('assignments', { onClassChange: (id) => { classId = id; selectedId = null; load(); } });
@@ -45,7 +45,7 @@ async function load() {
   }
   if (selectedId) {
     const a = assignments.find((x) => x.id === selectedId);
-    if (a) openDetail(a);
+    if (a) await openDetail(a);
   }
 }
 

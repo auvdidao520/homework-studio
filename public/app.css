@@ -390,3 +390,16 @@ body:has(#chatView:not([hidden])) .main-col{background:#fff;min-height:0}
 #chatView .msg.assistant code{font-family:ui-monospace,Consolas,monospace;background:#f3f3f3;border-radius:4px;padding:2px 4px;font-size:.9em}
 #chatView .msg.assistant pre{background:#f5f5f5;border:1px solid #e6e6e6;padding:12px 14px;border-radius:10px;overflow:auto;white-space:pre-wrap;line-height:1.55}
 #chatView .msg.assistant pre code{padding:0;background:none}
+#chatView .turn-failure{color:#9c3030;font-size:14px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* The chat is a viewport-sized workspace, not a long application page. */
+body:has(#chatView:not([hidden])) .shell{height:100vh;height:100dvh;min-height:0;overflow:hidden}
+body:has(#chatView:not([hidden])) .main-col{height:100%;overflow:hidden}
+body:has(#chatView:not([hidden])) .topbar{flex-shrink:0}
+body:has(#chatView:not([hidden])) .sidebar{height:100vh;height:100dvh}
+body:has(#chatView:not([hidden])) .sidebar{overflow-x:hidden}
+#chatView .quick-chips{scrollbar-width:none}
+#chatView .quick-chips::-webkit-scrollbar{display:none}
+#chatView .msg.assistant .chat-heading{margin:0}
+#chatView .composer textarea{overflow-y:auto}
+@media(max-width:760px){#chatView .composer textarea{padding:8px 4px;min-width:0}}

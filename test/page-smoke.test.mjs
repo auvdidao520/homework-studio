@@ -693,6 +693,17 @@ test('教师实际会话脚本：自动讲评结果和已存草稿可见，不�
     const failed=[...$('messages').querySelectorAll('.msg')].filter(x=>x.className.includes('tool-failed'));
     assert.equal(failed.length,1);assert.match(failed[0].textContent,/操作未成功/);
     assert.equal($('messages').querySelectorAll('.msg').filter(x=>x.className.includes('tool-repaired')).length,1);
+    const latestTurn=$('messages').querySelectorAll('.chat-turn').at(-1);
+    assert.equal(latestTurn.querySelector('.turn-steps').open,false);
+    assert.equal(latestTurn.querySelector('.turn-failure').hidden,false);
+    assert.ok(latestTurn.querySelector('.turn-failure').textContent.trim());
+    const published=d.dispatch(teacher,'homework_assign','publish',{draftId:saved.result.draftId,recipients:[{studentId:student.id,variantKey:'support'}]},{classId:fx.cls.id});
+    await $('refreshConversation').onclick();
+    const publishedLink=$('messages').querySelectorAll('a').find(a=>a.getAttribute('href')==='/assignments.html?assignmentId='+published.assignmentId);
+    assert.ok(publishedLink);assert.match(publishedLink.textContent,/查看已发布作业/);
+    const assignmentPage=await runPage(fx,{page:'assignments',scripts:TEACHER_SCRIPTS('assignments'),search:'?assignmentId='+published.assignmentId,
+      ready:({$})=>$('detail').textContent.includes('自动分层草稿')});
+    assert.match(assignmentPage.$('detail').textContent,/自动分层草稿/);
 
   } finally {fx.server.close();}
 });

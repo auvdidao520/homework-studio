@@ -10,7 +10,7 @@ let viewEpoch=0,sending=false,attaching=false,switching=false,composing=false;
 const statusById=new Map(),draftInputs=new Map();
 const historyKey=()=> 'hs_conversation:'+currentClassId;
 const workflowErrors=new Map();
-const turns=new Map();let currentTurn=null;
+const turns=new Map();let currentTurn=null,followMessages=true;
 let currentClassId = localStorage.getItem('hs_current_class') || '';
 
 async function api(path, options = {}) {
@@ -116,6 +116,7 @@ async function loadHistory(onlyReplies=false) {
     if(view!==viewEpoch||id!==conversationId)return;
     if(epoch===sendEpoch) waiting=pending;
     $('conversationStatus').textContent=jobs.filter(j=>j.state!=='expired').length?jobs.filter(j=>j.state!=='expired').length+' 条等待回复':'当前没有待回复请求';
+    followMessages=!onlyReplies||nearBottom();
     for (const m of messages) {
       replyCursor=Math.max(replyCursor,m.seq);
       if (m.role === 'assistant') {
@@ -164,6 +165,7 @@ async function loadHistory(onlyReplies=false) {
       finishWorkflow(e.id);
       addMsg('note','未收到回复，结果未知。已停止等待；不会自动重做。刷新会话可查看迟到回执。',e.id);
     }
+    scrollBottom();
   } catch { if(view===viewEpoch)$('conversationStatus').textContent='记录同步失败，请刷新重试'; } finally { if(view===viewEpoch)loadingReplies=false; }
 }
 
@@ -172,6 +174,13 @@ function attachRevisionLink(bubble,p) {
   a.href='/compose.html?draftId='+encodeURIComponent(p.draftId)+'&revisionProposalId='+encodeURIComponent(p.id);
   a.textContent=p.state==='pending'?'查看并确认修订建议 →':p.state==='queued'?'查看或取消修订请求 →':'查看修订提案状态 →';
   row.appendChild(a);bubble.appendChild(row);
+}
+function nearBottom(){
+  const m=$('messages');const remaining=m.scrollHeight-m.scrollTop-m.clientHeight;
+  return !Number.isFinite(remaining)||remaining<100;
+}
+function scrollBottom(force=false){
+  if(force||followMessages){const m=$('messages');m.scrollTop=m.scrollHeight;}
 }
 function newTurn(id=null) {
   $('welcome')?.remove();
@@ -198,7 +207,7 @@ function renderAssistant(div,text){
     }
     return segment.split('\n').map(line=>{
       const head=/^(#{1,4})\s+(.+)$/.exec(line);
-      return head?'<div class="chat-heading">'+inline(head[2])+'</div>':inline(line);
+      return head?'<strong class="chat-heading">'+inline(head[2])+'</strong>':inline(line);
     }).join('\n');
   }).join('');
 }
@@ -209,7 +218,7 @@ function addMsg(cls,text,id=null) {
     currentTurn=turn;
     turn.root.insertBefore(div,turn.response);
   }else ownerTurn(id).response.appendChild(div);
-  div.scrollIntoView({block:'end'});return div;
+  scrollBottom();return div;
 }
 function addStep(turn,div) {
   if(!turn.steps){
@@ -227,6 +236,13 @@ function updateStepSummary(turn){
   const failed=children.filter(c=>c.className.includes('tool-failed')).length;
   const retry=children.filter(c=>c.className.includes('tool-retry')).length;
   turn.steps.summary.textContent='执行步骤 · '+turn.stepCount+(failed?' · '+failed+' 项未成功':retry?' · 正在核对结果':'');
+  if(!turn.steps.failure){
+    const notice=document.createElement('div');notice.className='turn-failure';notice.hidden=true;
+    turn.steps.failure=notice;turn.response.insertBefore(notice,turn.steps.details);
+  }
+  const reasons=children.filter(c=>c.className.includes('tool-failed')).map(c=>c.failureMessage||'本次操作未成功，请展开执行步骤查看原因。');
+  turn.steps.failure.hidden=!reasons.length;
+  turn.steps.failure.textContent=reasons.join('\n');
 }
 function showArtifact(turn,result,artifact) {
   if(!result?.draftId||turn.artifacts.has(result.draftId))return;
@@ -240,7 +256,7 @@ function showArtifact(turn,result,artifact) {
     detail.textContent=(artifact.sharedCount?'公共题 '+artifact.sharedCount+' 道 · ':'')+tiers.join(' · ')+'；题库共 '+artifact.itemCount+' 条';
     card.appendChild(detail);
   }
-  if(artifact)appendLink(card,'/compose.html?draftId='+encodeURIComponent(result.draftId),'查看草稿并编辑');else{const unavailable=document.createElement('div');unavailable.textContent='当前草稿不可访问或不存在。';card.appendChild(unavailable);}
+  if(artifact?.assignmentId)appendLink(card,'/assignments.html?assignmentId='+encodeURIComponent(artifact.assignmentId),'查看已发布作业');else if(artifact?.status==='draft')appendLink(card,'/compose.html?draftId='+encodeURIComponent(result.draftId),'查看草稿并编辑');else if(artifact)appendLink(card,'/assignments.html','查看已发布作业');else{const unavailable=document.createElement('div');unavailable.textContent='当前草稿不可访问或不存在。';card.appendChild(unavailable);}
   turn.response.appendChild(card);
 }
 const TOOL_LABEL = { homework_check: '/check 检查批改', homework_build: '/build 构建分层作业', homework_assign: '/assign 分发作业' };
@@ -257,7 +273,7 @@ function setErrorState(card,state) {
   card.div.className='msg tool '+(state==='repaired'?'tool-repaired':state==='final'?'tool-failed':'tool-retry');
   card.head.textContent=state==='repaired'?'已修正的步骤 · '+card.command:state==='final'?'操作未成功 · '+card.command:'校验未通过 · 正在处理';
   card.summary.textContent=state==='repaired'?'这次校验未通过，但同一请求的后续操作已成功。':state==='final'?(card.message||'本次操作没有成功，请查看详情后重试。'):'工具没有执行，正在等待同一请求后续结果。';
-  card.details.open=false; if(card.turn)updateStepSummary(card.turn);
+  card.div.failureMessage=state==='final'?(card.message||'本次操作未成功，请展开执行步骤查看原因。'):'';card.details.open=false; if(card.turn)updateStepSummary(card.turn);
 }
 function appendLink(body,href,label) {
   const row=document.createElement('div');
@@ -298,7 +314,6 @@ function addToolResult(command, result, meta={}) {
       if(result.draftId){
         lines.push('草稿已保存；是否发布请在草稿页查看。');
         if(Number.isSafeInteger(result.itemCount))lines.push('本次共保存 '+result.itemCount+' 条题库题目（含公共题与各层专属题）。');
-        
       }else if('recipientCount' in result){
         lines.push('应交 '+result.recipientCount+' 人 · 已交 '+(result.submittedCount??0)+' 人');
         if(Array.isArray(result.items))lines.push('共 '+result.items.length+' 题，逐题讲评建议请在看板里查看。');
@@ -306,7 +321,7 @@ function addToolResult(command, result, meta={}) {
         link=['/dashboard.html','打开检查批改看板'];
       }else if(result.assignmentId){
         lines.push('已发布：作业 '+String(result.assignmentId).slice(0,8)+'，题目与评价版本已冻结。');
-        link=['/assignments.html','查看已发布作业'];
+        link=['/assignments.html?assignmentId='+encodeURIComponent(result.assignmentId),'查看已发布作业'];
       }else if(Array.isArray(result.students)){
         lines.push('共 '+result.students.length+' 位学生，作答情况请在看板或作业页查看。');
         link=['/dashboard.html','打开检查批改看板'];
@@ -315,7 +330,7 @@ function addToolResult(command, result, meta={}) {
     if(lines.length){for(const text of lines){const row=document.createElement('div');row.textContent=text;body.appendChild(row);}if(link)appendLink(body,...link);}
     else appendDiagnostic(body,result,'查看工具结果详情');
   }
-  div.appendChild(body);addStep(turn,div);if(!failed)showArtifact(turn,result,meta.artifact);turn.root.scrollIntoView({block:'end'});
+  div.appendChild(body);addStep(turn,div);if(!failed)showArtifact(turn,result,meta.artifact);scrollBottom();
   return div;
 }
 
@@ -331,7 +346,7 @@ async function send() {
     const data = await api(`/api/conversations/${id}/messages`, {
       method: 'POST', body: JSON.stringify({ content }),
     });
-    userBubble(content,data.messageId||null);
+    followMessages=true;userBubble(content,data.messageId||null);
     if($('input').value===submittedInput)$('input').value='';
     $('sendStatus').textContent = '';
     if(data.messageId&&data.routed==='queued')updateJob(data.messageId,'queued',data.connected);
@@ -353,6 +368,11 @@ async function send() {
   }
 }
 $('sendBtn').onclick = send;
+function fitComposer(){
+  const input=$('input');input.style.height='auto';
+  if(Number.isFinite(input.scrollHeight))input.style.height=Math.min(160,Math.max(46,input.scrollHeight))+'px';
+}
+$('input').addEventListener('input',fitComposer);
 $('input').addEventListener('compositionstart',()=>{composing=true;});
 $('input').addEventListener('compositionend',()=>{composing=false;});
 $('input').addEventListener('keydown', (e) => {

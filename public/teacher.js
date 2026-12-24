@@ -7,6 +7,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
 }[c]));
 let conversationId = null;
 let replyCursor=0, waiting=false, loadingReplies=false, sendEpoch=0;
+const shownExpired=new Set();
 let currentClassId = localStorage.getItem('hs_current_class') || '';
 
 async function api(path, options = {}) {
@@ -62,7 +63,7 @@ async function loadHistory(onlyReplies=false) {
   const epoch=sendEpoch;
   loadingReplies=true;
   try {
-    const { messages, pending } = await api(`/api/conversations/${conversationId}/messages`+(onlyReplies?'?replies=1&after='+replyCursor:''));
+    const { messages, pending, expired=[] } = await api(`/api/conversations/${conversationId}/messages`+(onlyReplies?'?replies=1&after='+replyCursor:''));
     if(epoch===sendEpoch) waiting=pending;
     for (const m of messages) {
       replyCursor=Math.max(replyCursor,m.seq);
@@ -71,10 +72,22 @@ async function loadHistory(onlyReplies=false) {
         const bubble=addMsg('note',(m.applied?'已执行：':'Vika 建议（尚未执行）：')+m.proposal.tool+'.'+m.proposal.action+'\n'+JSON.stringify(m.proposal.params,null,2));
         if(m.applied) continue;
         const button=document.createElement('button');
-        button.textContent=m.proposal.action==='publish'?'确认发布这份作业':'确认执行以上操作';
+        if(m.proposal.action==='publish') {
+          if(!m.publication) {
+            const warning=document.createElement('div');
+            warning.textContent='发布范围无效，请重新提出有效操作。';
+            bubble.appendChild(warning);
+            continue;
+          }
+          const p=m.publication;
+          const detail=document.createElement('div');
+          detail.textContent='草稿：'+p.draftTitle+'\n班级：'+p.className+'\n收件人：'+(p.allClass?'全班 ':'')+p.recipients.length+' 人\n'+p.recipients.map(r=>r.displayName+'（'+r.variantKey+'）').join('、');
+          bubble.appendChild(detail);
+          button.textContent='确认发布给 '+p.recipients.length+' 人';
+        } else button.textContent='确认执行以上操作';
         button.onclick=async()=>{
           button.disabled=true;
-          try { const r=await api('/api/conversations/'+conversationId+'/confirm/'+m.id,{method:'POST'});
+          try { const r=await api('/api/conversations/'+conversationId+'/confirm/'+m.id,{method:'POST',body:JSON.stringify({confirmation:m.publication?.confirmation})});
             addToolResult(TOOL_LABEL[m.proposal.tool],r.toolResult);
           } catch(e) { addMsg('note',e.message); button.disabled=false; }
         };
@@ -89,6 +102,10 @@ async function loadHistory(onlyReplies=false) {
           addToolResult(TOOL_LABEL[t.tool] || t.tool, t.result);
         } catch { /* 损坏的历史工具消息跳过 */ }
       }
+    }
+    for(const e of expired) if(!shownExpired.has(e.id)) {
+      shownExpired.add(e.id);
+      addMsg('note','请求「'+e.content.slice(0,80)+'」未收到回复，结果未知。已停止等待；不会自动重做。刷新会话可查看迟到回执。');
     }
   } catch { /* 下次轮询可重试 */ } finally { loadingReplies=false; }
 }

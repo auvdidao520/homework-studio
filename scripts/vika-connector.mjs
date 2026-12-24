@@ -28,8 +28,10 @@ async function poll() {
   polling=true; const g=generation;
   try {
     const {event:e}=await api('poll');
-    if (e && g===generation && timer) write({type:'EVENT',id:e.id,connector:name,instance:name,kind:'homework.requested',
-      occurred_at:e.at,subject:{type:'homework_request',id:e.id},content:{text:e.text},
+    if (e && g===generation && timer) write({type:'EVENT',id:e.id,connector:name,instance:name,kind:'message.created',
+      occurred_at:e.at,subject:{type:'message',id:e.id},content:{text:e.text},
+      actor:{type:'user',id:e.teacherId},conversation:{type:'p2p',id:e.conversationId},
+      message:{type:'text',id:e.id},
       reply_route:{action:'message.reply',input:{message_id:e.id}}});
   } catch { if (timer && g===generation) console.error('Homework Studio poll unavailable'); } finally {polling=false;}
 }

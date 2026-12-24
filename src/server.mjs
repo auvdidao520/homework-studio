@@ -552,7 +552,8 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
         if (req.method === 'POST' && confirmMatch) {
           const conv = db.prepare('SELECT * FROM conversations WHERE id=? AND teacher_id=?').get(confirmMatch[1],user.id);
           if (!conv) return sendJson(res,404,{error:'会话不存在'});
-          const [status,data] = bridge.confirm(user,conv,confirmMatch[2],dispatcher);
+          const body=await readJson(req);
+          const [status,data] = bridge.confirm(user,conv,confirmMatch[2],dispatcher,body.confirmation);
           return sendJson(res,status,data);
         }
         const msgMatch = /^\/api\/conversations\/([\w-]+)\/messages$/.exec(path);
@@ -566,13 +567,11 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
             FROM messages m LEFT JOIN vika_jobs j ON j.reply_id=m.id
             WHERE m.conversation_id=? AND m.rowid>? ${repliesOnly ? "AND m.role='assistant'" : ''}
             ORDER BY m.rowid`).all(conv.id,cursor);
-          const pending=!!db.prepare(`SELECT 1 FROM vika_jobs j JOIN messages m ON j.id=m.id
-            WHERE m.conversation_id=? AND j.reply IS NULL LIMIT 1`).get(conv.id);
           return sendJson(res, 200, {
-            pending, messages: rows.map((m) => ({
+            ...bridge.delivery(conv), messages: rows.map((m) => ({
               id: m.id, seq:m.seq, role: m.role, content: m.content,
               attachments: JSON.parse(m.attachments || '[]'), createdAt: m.created_at,
-              ...(m.role==='assistant' ? {proposal:proposal(m.content),applied:!!m.applied && m.applied!=='pending'} : {}),
+              ...(m.role==='assistant' ? {proposal:proposal(m.content),publication:bridge.publication(user,conv,proposal(m.content)),applied:!!m.applied && m.applied!=='pending'} : {}),
             })),
           });
         }

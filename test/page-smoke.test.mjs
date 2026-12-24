@@ -397,7 +397,7 @@ async function runPage(fx, spec) {
   const snapshot = `gate=${($('gate')?.textContent || '').slice(0, 80)} body=${doc.body.textContent.replace(/\s+/g, ' ').slice(0, 160)}`;
   assert.ok(ok, `${page} 启动 3s 内未就绪（${snapshot}；启动错误：${newErrors.map((e) => e.message).join(' | ') || '无'}）`);
   assert.equal(newErrors.length, 0, `${page} 启动期有未捕获错误：${newErrors.map((e) => e.message).join(' | ')}（${snapshot}）`);
-  return { doc, $ };
+  return { doc, $, sandbox };
 }
 
 const TEACHER_SCRIPTS = (page) => ['/shell.js', `/${page}.js`];
@@ -570,5 +570,29 @@ test('教师聊天真实页面：发送、查看 AI 建议、确认保存草稿�
     assert.equal(fx.db.prepare("SELECT count(*) AS n FROM drafts WHERE title='测试提议'").get().n,0);
     await button.onclick();
     assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE title='测试提议'").get().status,'draft');
+    const draftId=fx.db.prepare("SELECT id FROM drafts WHERE title='测试提议'").get().id;
+    $('input').value='发布这份草稿'; await $('sendBtn').onclick();
+    const publishEvent=(await post('poll',{})).event;
+    await post('reply',{id:publishEvent.id,key:'ui-publish',text:JSON.stringify({tool:'homework_assign',action:'publish',params:{draftId}})});
+    let publishButton;
+    for(let i=0;i<100&&!publishButton;i++) {
+      publishButton=doc.querySelectorAll('#messages button').find(x=>x.textContent.includes('确认发布给 1 人'));
+      if(!publishButton) await sleep(60);
+    }
+    assert.ok(publishButton,'确认按钮必须标明实际人数');
+    assert.match($('messages').textContent,/草稿：测试提议/);
+    assert.match($('messages').textContent,/班级：一班/);
+    assert.match($('messages').textContent,/全班 1 人/);
+    assert.match($('messages').textContent,/学生甲/);
+    assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE id=?").get(draftId).status,'draft');
+    await publishButton.onclick();
+    assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE id=?").get(draftId).status,'published');
+    $('input').value='一个无回执请求';await $('sendBtn').onclick();
+    const missing=(await post('poll',{})).event;
+    fx.db.prepare('UPDATE messages SET created_at=? WHERE id=?').run(new Date(Date.now()-6*60*1000).toISOString(),missing.id);
+    for(let i=0;i<100&&!$('messages').textContent.includes('结果未知');i++) await sleep(60);
+    assert.match($('messages').textContent,/结果未知/);
+    assert.match($('messages').textContent,/不会自动重做/);
+
   } finally {fx.server.close();}
 });

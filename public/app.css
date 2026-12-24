@@ -353,6 +353,7 @@ body:has(#chatView:not([hidden])) .main-col{background:#fff;min-height:0}
 #chatView .turn-response{display:flex;flex-direction:column;align-items:stretch;gap:12px;min-width:0}
 #chatView .turn-response:empty{display:none}
 #chatView .msg.user,#chatView .msg.attachment{background:#f2f2f2;color:#202020;align-self:flex-end;border-radius:22px;padding:12px 18px;max-width:min(86%,620px);font-size:15px;line-height:1.65;box-shadow:none}
+#chatView .msg.user{background:var(--accent);color:#fff}
 #chatView .message-delivery{font-size:11px;line-height:1.35;color:#656565;opacity:1}
 #chatView .message-delivery[data-state="replied"]{display:none}
 #chatView .msg.assistant,#chatView .msg.note{align-self:stretch;background:none;border:0;padding:4px 0;max-width:100%;color:#222;font-size:16px;line-height:1.78;box-shadow:none}
@@ -367,12 +368,13 @@ body:has(#chatView:not([hidden])) .main-col{background:#fff;min-height:0}
 #chatView .draft-artifact strong{font-size:16px;color:#222}
 #chatView .artifact-label,#chatView .artifact-detail{font-size:13px;color:#636363;line-height:1.55}
 #chatView .artifact-detail{overflow-wrap:anywhere}
-#chatView .draft-artifact .tool-link a{display:inline-block;color:#222;text-decoration:underline;text-underline-offset:3px;font-weight:500;font-size:14px}
+#chatView .draft-artifact .tool-link a{display:inline-block;color:var(--accent);text-decoration:underline;text-underline-offset:3px;font-weight:500;font-size:14px}
 #chatView .quick-chips{gap:6px;margin:0 0 4px;flex-shrink:0}
 #chatView .quick-chips button,#chatView .quick-chips a{font-size:12px;padding:5px 9px;background:#fff;border:1px solid #e7e7e7;color:#545454}
 #chatView .composer{flex-shrink:0;border-radius:26px;box-shadow:0 2px 10px #00000009;border:1px solid #ddd;align-items:flex-end;padding:10px 12px}
 #chatView .composer textarea{min-height:46px;max-height:160px;font-size:15px;line-height:1.55;background:transparent}
-#chatView .composer #sendBtn{background:#242424;color:#fff;padding:9px 16px}
+#chatView .composer #sendBtn{background:var(--accent);color:#fff;padding:9px 16px}
+#chatView .composer #sendBtn:not(:disabled):hover{background:var(--accent-dark)}
 #chatView .composer #sendBtn:disabled{opacity:.5}
 #chatView .welcome h2{font-size:27px;font-weight:600;color:#222}
 #chatView .welcome .logo{display:none}
@@ -415,6 +417,7 @@ body:has(#chatView:not([hidden])) .sidebar{overflow-x:hidden}
 #chatView .msg.assistant{font-size:17px;line-height:1.75}
 #chatView .msg.note,#chatView .message-delivery,#chatView .turn-failure{font-size:15px;line-height:1.55;color:#555}
 #chatView .turn-failure{color:#9c3030}
+#chatView .msg.user .message-delivery{color:#fff}
 #chatView .turn-steps,#chatView .msg.tool,#chatView .msg.tool .tool-head{font-size:15px;line-height:1.6;color:#444}
 #chatView .msg.tool.tool-failed .tool-head{color:#9c3030}
 #chatView .msg.tool .tool-diagnostic{font-size:15px;color:#444}

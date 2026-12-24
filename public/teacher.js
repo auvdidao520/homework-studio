@@ -1,4 +1,4 @@
-// 教师会话：本班会话记录可选择/新建，自然语言交 Vika；本地会话不等于独立模型上下文。
+// 每个教师、班级一个持续聊天入口；旧记录保留其原始会话及真实 job 归属。
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -6,9 +6,9 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
 let conversationId = null;
 let replyCursor=0, waiting=false, loadingReplies=false, sendEpoch=0;
 const shownExpired=new Set();
-let viewEpoch=0,sending=false,attaching=false,switching=false,composing=false;
-const statusById=new Map(),draftInputs=new Map();
-const historyKey=()=> 'hs_conversation:'+currentClassId;
+let viewEpoch=0,sending=false,attaching=false,composing=false;
+const statusById=new Map(),seenMessages=new Set();
+
 const workflowErrors=new Map();
 const turns=new Map();let currentTurn=null,followMessages=true;
 let currentClassId = localStorage.getItem('hs_current_class') || '';
@@ -25,7 +25,7 @@ async function api(path, options = {}) {
 
 async function boot() {
   const shell = await hsInitShell('chat', {
-    onClassChange: (id) => { if(currentClassId!==id){ if(sending||attaching||switching){localStorage.setItem('hs_current_class',currentClassId);$('hsClassSelect').value=currentClassId;return;} currentClassId=id;location.reload(); } },
+    onClassChange: (id) => { if(currentClassId!==id){ if(sending||attaching){localStorage.setItem('hs_current_class',currentClassId);$('hsClassSelect').value=currentClassId;return;} currentClassId=id;location.reload(); } },
   });
   if (!shell.loggedIn) { hsRenderLogin($('gate'), boot); return; }
   $('gate').innerHTML = '';
@@ -41,45 +41,9 @@ async function boot() {
 
 
 function setComposerBusy(busy) {
-  $('sendBtn').disabled=busy;$('newConversation').disabled=busy;$('conversationSelect').disabled=busy;$('attachBtn').disabled=busy;$('input').disabled=busy;
+  $('sendBtn').disabled=busy;$('attachBtn').disabled=busy;$('input').disabled=busy;
   for(const b of document.querySelectorAll('#quickChips button'))b.disabled=busy;
 }
-async function listConversations() {
-  const {conversations}=await api('/api/conversations');
-  const own=conversations.filter(c=>(c.class_id||'')===currentClassId);
-  $('conversationSelect').innerHTML=own.map(c=>{
-    const full=c.preview||c.title||'会话',short=full.length>32?full.slice(0,32)+'…':full;
-    const date=new Date(c.created_at).toLocaleDateString('zh-CN',{month:'numeric',day:'numeric'});
-    return `<option value="${esc(c.id)}" title="${esc(full)}">${esc(date)} · ${esc(short)}</option>`;
-  }).join('');
-  if(conversationId)$('conversationSelect').value=conversationId;
-  return own;
-}
-async function createConversation() {
-  const {conversation}=await api('/api/conversations',{method:'POST',body:JSON.stringify({classId:currentClassId||null,title:'新会话'})});
-  return conversation.id;
-}
-async function activateConversation(id) {
-  if(conversationId)draftInputs.set(conversationId,$('input').value);
-  viewEpoch++;clearTimeout(window.hsVikaPoll);window.hsVikaPoll=null;
-  conversationId=id;localStorage.setItem(historyKey(),id);replyCursor=0;waiting=false;loadingReplies=false;shownExpired.clear();workflowErrors.clear();statusById.clear();turns.clear();currentTurn=null;
-  $('conversationSelect').value=id;$('messages').innerHTML='<div class="welcome" id="welcome"><h2>今天想处理什么作业？</h2></div>';
-  $('input').value=draftInputs.get(id)||'';$('sendStatus').textContent='';
-  await loadHistory();scheduleReplies();
-}
-async function switchConversation(id,create=false) {
-  if(sending||attaching||switching)return;
-  switching=true;setComposerBusy(true);
-  try{
-    if(create){id=await createConversation();await listConversations();}
-    if(id&&id!==conversationId)await activateConversation(id);
-  }catch(e){$('sendStatus').textContent='会话切换失败：'+e.message;}
-  finally{switching=false;setComposerBusy(false);}
-}
-$('newConversation').onclick=()=>switchConversation(null,true);
-$('conversationSelect').onchange=()=>switchConversation($('conversationSelect').value);
-$('refreshConversation').onclick=async()=>{if(!sending&&!attaching&&!switching&&conversationId){switching=true;setComposerBusy(true);try{await activateConversation(conversationId);}finally{switching=false;setComposerBusy(false);}}};
-
 function userBubble(content,id=null) {
   const bubble=addMsg('user',content,id);
   if(id){const status=document.createElement('div');status.className='message-delivery';bubble.appendChild(status);statusById.set(id,status);}
@@ -91,15 +55,17 @@ function updateJob(id,state,connected=true) {
 }
 
 async function ensureConversation() {
-  if (conversationId) return;
-  const own=await listConversations();
-  const saved=localStorage.getItem(historyKey());
-  conversationId=own.find(c=>c.id===saved)?.id||own[0]?.id||await createConversation();
-  localStorage.setItem(historyKey(),conversationId);
-  if(!own.length)await listConversations();
-  $('conversationSelect').value=conversationId;
+  if(conversationId)return;
+  const {conversation}=await api('/api/teacher/conversation',{method:'POST',body:JSON.stringify({classId:currentClassId||null})});
+  conversationId=conversation.id;
 }
-
+async function syncAfterSend(){
+  // The poller may already be reading an earlier snapshot. Do not let two
+  // concurrent responses advance a shared rowid cursor out of order.
+  while(loadingReplies)await new Promise(r=>setTimeout(r,25));
+  await loadHistory(true,true);
+  scheduleReplies();
+}
 // 历史回显（I-22）：用户消息与工具结果卡按落库原样重现；客户端临时气泡不落库、不回显。
 function scheduleReplies() {
   if (!waiting || window.hsVikaPoll) return;
@@ -111,21 +77,21 @@ function scheduleReplies() {
     if(epoch===viewEpoch)scheduleReplies();
   },2000);
 }
-async function loadHistory(onlyReplies=false) {
+async function loadHistory(onlyReplies=false,forceFollow=false) {
   if (!conversationId) return;
   const epoch=sendEpoch,view=viewEpoch,id=conversationId;
   loadingReplies=true;
   try {
-    const { messages, pending, expired=[],jobs=[],connected } = await api(`/api/conversations/${id}/messages`+(onlyReplies?'?replies=1&after='+replyCursor:''));
+    const { messages, pending, expired=[],jobs=[],connected } = await api('/api/teacher/conversation/messages?classId='+encodeURIComponent(currentClassId)+'&after='+(onlyReplies?replyCursor:0));
     if(view!==viewEpoch||id!==conversationId)return;
     if(epoch===sendEpoch) waiting=pending;
-    $('conversationStatus').textContent=jobs.filter(j=>j.state!=='expired').length?jobs.filter(j=>j.state!=='expired').length+' 条等待回复':'';
-    followMessages=!onlyReplies||nearBottom();
+    $('conversationStatus').textContent='';
+    followMessages=forceFollow||!onlyReplies||nearBottom();
     for (const m of messages) {
-      replyCursor=Math.max(replyCursor,m.seq);
+      replyCursor=Math.max(replyCursor,m.seq);if(seenMessages.has(m.id))continue;seenMessages.add(m.id);
       if (m.role === 'assistant') {
         if(m.workflow?.jobId){finishWorkflow(m.workflow.jobId);updateJob(m.workflow.jobId,'replied');}
-        if (!m.proposal) { const bubble=addMsg('assistant',m.content,m.workflow?.jobId);if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);continue; }
+        if (!m.proposal) { const bubble=addMsg('assistant',m.content,m.workflow?.jobId||m.id);if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);continue; }
         const action=m.proposal.action==='publish'?'发布作业':m.proposal.action==='save_draft'?'保存作业草稿':m.proposal.tool+'.'+m.proposal.action;
         const bubble=addMsg('assistant',m.applied?'已执行：'+action:'建议'+action+'，等待你的确认。',m.workflow?.jobId);
         if(m.proposal.action==='save_draft'){
@@ -149,15 +115,14 @@ async function loadHistory(onlyReplies=false) {
         } else button.textContent='确认执行以上操作';
         button.onclick=async()=>{
           button.disabled=true;
-          try { const r=await api('/api/conversations/'+id+'/confirm/'+m.id,{method:'POST',body:JSON.stringify({confirmation:m.publication?.confirmation})});
+          try { const r=await api('/api/conversations/'+m.conversationId+'/confirm/'+m.id,{method:'POST',body:JSON.stringify({confirmation:m.publication?.confirmation})});
             if(view===viewEpoch)addToolResult(TOOL_LABEL[m.proposal.tool],r.toolResult,{workflow:m.workflow,artifact:r.artifact});
           } catch(e) { if(view===viewEpoch){addMsg('note',e.message,m.workflow?.jobId);button.disabled=false;} }
         };
         bubble.appendChild(button);
       } else if (m.role === 'tool') {
-        try { const t=JSON.parse(m.content);addToolResult(TOOL_LABEL[t.tool]||t.tool,t.result,{workflow:m.workflow,tool:t.tool,action:t.action,artifact:m.artifact}); } catch { /* 损坏记录 */ }
-      } else if(onlyReplies) continue;
-      else if (m.role === 'user') {
+        try { const t=JSON.parse(m.content);addToolResult(TOOL_LABEL[t.tool]||t.tool,t.result,{workflow:m.workflow,tool:t.tool,action:t.action,artifact:m.artifact,messageId:m.parentMessageId||m.id}); } catch { /* 损坏记录 */ }
+      } else if (m.role === 'user') {
         if (m.content){const bubble=userBubble(m.content,m.id);if(m.delivery==='local')updateJob(m.id,'local');if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);}
         if(!m.content&&m.attachments?.length)currentTurn=newTurn(m.id);
         for (const a of m.attachments || []) addMsg('attachment', `📎 附件：${a.name}（${a.size} 字节，仅本地保存；AI 未读取）`);
@@ -167,7 +132,7 @@ async function loadHistory(onlyReplies=false) {
     for(const e of expired) if(!shownExpired.has(e.id)) {
       shownExpired.add(e.id);
       finishWorkflow(e.id);
-      addMsg('note','未收到回复，结果未知。已停止等待；不会自动重做。刷新会话可查看迟到回执。',e.id);
+      addMsg('note','未收到回复，结果未知。已停止等待；不会自动重做。刷新页面可查看迟到回执。',e.id);
     }
     scrollBottom();
   } catch { if(view===viewEpoch)$('conversationStatus').textContent='记录同步失败，请刷新重试'; } finally { if(view===viewEpoch)loadingReplies=false; }
@@ -342,7 +307,7 @@ function addToolResult(command, result, meta={}) {
 async function send() {
   const submittedInput=$('input').value;
   const content=submittedInput.trim();
-  if (!content||sending||switching||attaching) return;
+  if (!content||sending||attaching) return;
   sending=true;setComposerBusy(true);
   $('sendStatus').textContent = '正在提交…';
   try {
@@ -351,19 +316,10 @@ async function send() {
     const data = await api(`/api/conversations/${id}/messages`, {
       method: 'POST', body: JSON.stringify({ content }),
     });
-    followMessages=true;userBubble(content,data.messageId||null);
-    if($('input').value===submittedInput)$('input').value='';
-    $('sendStatus').textContent = '';
-    if(data.messageId&&data.routed==='queued')updateJob(data.messageId,'queued',data.connected);
-    if(data.messageId&&data.routed==='stored')updateJob(data.messageId,'local');
-    await listConversations().catch(()=>{});
-    if (data.routed==='queued') { sendEpoch++; waiting=true; scheduleReplies(); }
-    if (data.toolResult) {
-      const cmd = content.trim().split(/\s+/)[0];
-      addToolResult(cmd,data.toolResult,{messageId:data.messageId,artifact:data.artifact});
-    } else if(data.routed!=='queued') {
-      addMsg('note','仅保存：本班未配置教学连接器。可使用本地页面工具。');
-    }
+    if($('input').value===submittedInput){$('input').value='';fitComposer();}
+    $('sendStatus').textContent='';
+    if(data.routed==='queued'){sendEpoch++;waiting=true;}
+    await syncAfterSend();
   } catch (e) {
     if($('input').value===submittedInput)$('input').value=submittedInput;
     $('sendStatus').textContent = `发送未确认：${e.message}。内容已保留；刷新记录核实后再重试。`;
@@ -390,7 +346,7 @@ document.querySelectorAll('#quickChips button').forEach((b) => {
 $('attachBtn').onclick = () => $('attach').click();
 $('attach').onchange = async (e) => {
   const file = e.target.files[0];
-  if (!file||sending||switching||attaching) return;
+  if (!file||sending||attaching) return;
   attaching=true;setComposerBusy(true);
   try {
   if(file.size>8*1024*1024)throw new Error('附件不能超过 8 MiB');
@@ -403,7 +359,7 @@ $('attach').onchange = async (e) => {
       method: 'POST',
       body: JSON.stringify({ name: file.name, mime: file.type, contentBase64: btoa(binary) }),
     });
-    addMsg('user', `📎 附件：${data.attachment.name}（${data.attachment.size} 字节，仅本地保存；AI 未读取）`);
+    await syncAfterSend();
   } catch (err) { addMsg('note', `附件上传失败：${err.message}`); }
   finally{e.target.value='';attaching=false;setComposerBusy(false);}
 };

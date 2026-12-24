@@ -143,6 +143,39 @@ function storedArtifact(db,user,conv,m){
   try{return draftArtifact(db,user,conv,m.role==='tool'?JSON.parse(m.content).result:m.applied&&m.applied!=='pending'?JSON.parse(m.applied):null);}
   catch{return undefined;}
 }
+function readChatHistory(db,bridge,user,conversations,cursor,{repliesOnly=false,single=false,classId=null}={}){
+  const convById=new Map(conversations.map(c=>[c.id,c]));
+  const where=single?'m.conversation_id=?':'m.conversation_id IN (SELECT id FROM conversations WHERE teacher_id=? AND class_id IS ?)';
+  const args=single?[conversations[0].id,cursor]:[user.id,classId,cursor];
+  const rows=db.prepare(`SELECT m.*,m.rowid AS seq,j.applied,j.id AS reply_job_id,
+      s.job_id AS tool_job_id,s.ordinal AS tool_ordinal,w.reply_id AS tool_job_reply_id,root.id AS root_job_id,
+      CASE WHEN m.role='tool' AND s.job_id IS NULL THEN
+        (SELECT CASE WHEN trim(prev.content) LIKE '/%' THEN prev.id ELSE NULL END FROM messages prev
+         WHERE prev.conversation_id=m.conversation_id AND prev.role='user' AND prev.rowid<m.rowid ORDER BY prev.rowid DESC LIMIT 1)
+      ELSE NULL END AS local_parent_id
+    FROM messages m LEFT JOIN vika_jobs j ON j.reply_id=m.id
+    LEFT JOIN vika_tool_steps s ON s.result_message_id=m.id
+    LEFT JOIN vika_jobs w ON w.id=s.job_id
+    LEFT JOIN vika_jobs root ON root.id=m.id
+    WHERE ${where} AND m.rowid>? ${repliesOnly ? "AND (m.role='assistant' OR s.result_message_id IS NOT NULL)" : ''}
+    ORDER BY m.rowid`).all(...args);
+  const delivery=conversations.map(c=>bridge.delivery(c));
+  const messages=rows.map(m=>{
+    const conv=convById.get(m.conversation_id);
+    const special=(m.root_job_id||m.reply_job_id)?revisionProposalView(db,user,m.root_job_id||m.reply_job_id):null;
+    return {
+      id:m.id,conversationId:m.conversation_id,seq:m.seq,role:m.role,content:m.content,
+      artifact:storedArtifact(db,user,conv,m),attachments:JSON.parse(m.attachments||'[]'),createdAt:m.created_at,
+      ...(m.local_parent_id?{parentMessageId:m.local_parent_id}:{}),
+      ...(m.role==='user'&&!m.root_job_id&&m.content.trim()&&!m.content.trim().startsWith('/')?{delivery:'local'}:{}),
+      ...(m.tool_job_id?{workflow:{jobId:m.tool_job_id,ordinal:m.tool_ordinal,completed:!!m.tool_job_reply_id}}:
+        m.reply_job_id?{workflow:{jobId:m.reply_job_id,completed:true}}:{}),
+      ...(m.role==='assistant'?{proposal:proposal(m.content),publication:bridge.publication(user,conv,proposal(m.content)),applied:!!m.applied&&m.applied!=='pending'}:{}),
+      ...(special?{revisionProposal:{id:special.id,draftId:special.draftId,state:special.state}}:{})
+    };
+  });
+  return {pending:delivery.some(d=>d.pending),connected:delivery.some(d=>d.connected),jobs:delivery.flatMap(d=>d.jobs),expired:delivery.flatMap(d=>d.expired),messages};
+}
 export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeConfig(process.env), loginThrottle = createLoginThrottle(LOGIN_THROTTLE) }) {
   const dispatcher = createDispatcher({
     db,
@@ -611,6 +644,29 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
             { answerId, verdict, cause }, { classId: row.class_id });
           return sendJson(res, 200, out);
         }
+        // Current workbench has one stable thread per teacher/class. Preserve
+        // older conversation IDs, replies and authorizations; do not merge rows.
+        if(req.method==='POST'&&path==='/api/teacher/conversation'){
+          const body=await readJson(req,4096),classId=body.classId??null;
+          if(classId!==null&&(typeof classId!=='string'||!A.isClassTeacher(db,classId,user.id)))return sendJson(res,403,{error:'无权访问该班级会话'});
+          db.exec('BEGIN IMMEDIATE');
+          try{
+            let conv=db.prepare('SELECT * FROM conversations WHERE teacher_id=? AND class_id IS ? ORDER BY created_at,rowid LIMIT 1').get(user.id,classId);
+            if(!conv){
+              conv={id:randomUUID(),created_at:new Date().toISOString(),class_id:classId,title:'教师会话'};
+              db.prepare('INSERT INTO conversations(id,teacher_id,class_id,title,created_at) VALUES(?,?,?,?,?)').run(conv.id,user.id,classId,conv.title,conv.created_at);
+            }
+            db.exec('COMMIT');
+            return sendJson(res,200,{conversation:{id:conv.id,classId,title:conv.title}});
+          }catch(e){db.exec('ROLLBACK');throw e;}
+        }
+        if(req.method==='GET'&&path==='/api/teacher/conversation/messages'){
+          const classId=url.searchParams.get('classId')||null,cursor=Number(url.searchParams.get('after')||0);
+          if(classId&&!A.isClassTeacher(db,classId,user.id))return sendJson(res,403,{error:'无权访问该班级会话'});
+          if(!Number.isSafeInteger(cursor)||cursor<0)return sendJson(res,400,{error:'无效游标'});
+          const conversations=db.prepare('SELECT * FROM conversations WHERE teacher_id=? AND class_id IS ? ORDER BY created_at,rowid').all(user.id,classId);
+          return sendJson(res,200,readChatHistory(db,bridge,user,conversations,cursor,{classId}));
+        }
         if (req.method === 'POST' && path === '/api/conversations') {
           const body = await readJson(req);
           const classId = body.classId ?? null;
@@ -644,25 +700,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           const repliesOnly = url.searchParams.get('replies') === '1';
           const cursor = Number(url.searchParams.get('after') || 0);
           if (!Number.isSafeInteger(cursor) || cursor<0) return sendJson(res,400,{error:'无效游标'});
-          const rows = db.prepare(`SELECT m.*,m.rowid AS seq,j.applied,j.id AS reply_job_id,
-              s.job_id AS tool_job_id,s.ordinal AS tool_ordinal,w.reply_id AS tool_job_reply_id,root.id AS root_job_id
-            FROM messages m LEFT JOIN vika_jobs j ON j.reply_id=m.id
-            LEFT JOIN vika_tool_steps s ON s.result_message_id=m.id
-            LEFT JOIN vika_jobs w ON w.id=s.job_id
-            LEFT JOIN vika_jobs root ON root.id=m.id
-            WHERE m.conversation_id=? AND m.rowid>? ${repliesOnly ? "AND (m.role='assistant' OR s.result_message_id IS NOT NULL)" : ''}
-            ORDER BY m.rowid`).all(conv.id,cursor);
-          return sendJson(res, 200, {
-            ...bridge.delivery(conv), messages: rows.map((m) => ({
-              id: m.id, seq:m.seq, role: m.role, content: m.content,
-              artifact:storedArtifact(db,user,conv,m), attachments: JSON.parse(m.attachments || '[]'), createdAt: m.created_at,
-              ...(m.role==='user'&&!m.root_job_id&&m.content.trim()&&!m.content.trim().startsWith('/')?{delivery:'local'}:{}),
-              ...(m.tool_job_id ? {workflow:{jobId:m.tool_job_id,ordinal:m.tool_ordinal,completed:!!m.tool_job_reply_id}}
-                : m.reply_job_id ? {workflow:{jobId:m.reply_job_id,completed:true}} : {}),
-              ...(m.role==='assistant' ? {proposal:proposal(m.content),publication:bridge.publication(user,conv,proposal(m.content)),applied:!!m.applied && m.applied!=='pending'} : {}),
-              ...((m.root_job_id||m.reply_job_id)?(()=>{const p=revisionProposalView(db,user,m.root_job_id||m.reply_job_id);return p?{revisionProposal:{id:p.id,draftId:p.draftId,state:p.state}}:{};})():{}),
-            })),
-          });
+          return sendJson(res,200,readChatHistory(db,bridge,user,[conv],cursor,{repliesOnly,single:true}));
         }
         if (req.method === 'POST' && msgMatch) {
           const conv = db.prepare('SELECT * FROM conversations WHERE id = ? AND teacher_id = ?').get(msgMatch[1], user.id);

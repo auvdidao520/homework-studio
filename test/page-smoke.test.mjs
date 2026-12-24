@@ -698,8 +698,8 @@ test('教师实际会话脚本：自动讲评结果和已存草稿可见，不�
     assert.equal(latestTurn.querySelector('.turn-failure').hidden,false);
     assert.ok(latestTurn.querySelector('.turn-failure').textContent.trim());
     const published=d.dispatch(teacher,'homework_assign','publish',{draftId:saved.result.draftId,recipients:[{studentId:student.id,variantKey:'support'}]},{classId:fx.cls.id});
-    await $('refreshConversation').onclick();
-    const publishedLink=$('messages').querySelectorAll('a').find(a=>a.getAttribute('href')==='/assignments.html?assignmentId='+published.assignmentId);
+    const refreshed=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>$('messages').textContent.includes('已发布的作业')});
+    const publishedLink=refreshed.$('messages').querySelectorAll('a').find(a=>a.getAttribute('href')==='/assignments.html?assignmentId='+published.assignmentId);
     assert.ok(publishedLink);assert.match(publishedLink.textContent,/查看已发布作业/);
     const assignmentPage=await runPage(fx,{page:'assignments',scripts:TEACHER_SCRIPTS('assignments'),search:'?assignmentId='+published.assignmentId,
       ready:({$})=>$('detail').textContent.includes('自动分层草稿')});
@@ -837,51 +837,70 @@ test('批改异步完成后不覆盖已切换的另一名学生详情',async()=>
     assert.equal(fx.db.prepare("SELECT count(*) n FROM judgments WHERE source='teacher'").get().n,1);
   }finally{fx.server.close();}
 });
-test('教师会话新建和历史切换、同会话连续追问及迟到回执不串页',async()=>{
-  const token='history-switch-fixture-token';
-  const fx=await fixture(token,true);
+test('教师单一持续会话，旧会话完整回显并保留实际请求、迟到回复归属',async()=>{
+  const token='history-single-fixture-token',fx=await fixture(token,true);
   try{
-    const {$}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>!!$('conversationSelect').value});
-    const send=async(text)=>{$('input').value=text;await $('sendBtn').onclick();};
+    const api=async(path,body)=>{const r=await fetch(fx.base+path,{method:body===undefined?'GET':'POST',headers:{authorization:'Bearer '+fx.tokT,'content-type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});assert.equal(r.ok,true);return r.json();};
     const post=async(path,body)=>(await fetch(fx.base+'/api/vika/'+path,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)})).json();
-    const waitFor=async(s)=>{for(let i=0;i<100&&!$('messages').textContent.includes(s);i++)await sleep(60);assert.ok($('messages').textContent.includes(s),s);};
-    const original=$('conversationSelect').value;
-    await send('第一条真实教师请求');
-    let e=(await post('poll',{})).event;
-    assert.equal(e.conversationId,original);
-    await waitFor('连接器已领取，等待 Vika 回复（未确认执行）');
-    await post('reply',{id:e.id,key:'reply1',text:'第一条已回复'});
-    await waitFor('第一条已回复');assert.match($('messages').textContent,/已收到回复/);
+    const original=(await api('/api/conversations',{classId:fx.cls.id,title:'旧会话一'})).conversation.id;
+    const fresh=(await api('/api/conversations',{classId:fx.cls.id,title:'旧会话二'})).conversation.id;
+    const teacher=fx.db.prepare("SELECT id FROM users WHERE role='teacher'").get(),other=A.createClass(fx.db,teacher.id,'另一班');
+    const otherId=(await api('/api/conversations',{classId:other.id,title:'其他班会话'})).conversation.id;
+    await api('/api/conversations/'+otherId+'/messages',{content:'另一班机密'});
+    await api('/api/conversations/'+original+'/messages',{content:'原来第一条请求'});
+    let e=(await post('poll',{})).event;assert.equal(e.conversationId,original);
+    await post('reply',{id:e.id,key:'first',text:'原来第一条回复'});
+    await api('/api/conversations/'+fresh+'/messages',{content:'原来第二个聊天的请求'});
+    const pending=(await post('poll',{})).event;assert.equal(pending.conversationId,fresh);
+    const {$}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>$('messages').textContent.includes('原来第二个聊天的请求')});
+    assert.equal($('newConversation'),null);assert.equal($('conversationSelect'),null);assert.equal($('refreshConversation'),null);
+    assert.ok($('messages').textContent.includes('原来第一条回复'));
+    assert.ok(!$('messages').textContent.includes('另一班机密'));
+    const send=async text=>{$('input').value=text;await $('sendBtn').onclick();};
     await send('继续刚刚的作业');
-    e=(await post('poll',{})).event;
-    assert.equal(e.conversationId,original);
-    $('input').value='这一会话未发送草稿';
-    await $('newConversation').onclick();
-    const fresh=$('conversationSelect').value;
-    assert.notEqual(fresh,original);assert.equal($('input').value,'');
-    assert.ok(!$('messages').textContent.includes('继续刚刚'));
-    await post('reply',{id:e.id,key:'reply2',text:'旧会话迟到回复'});
-    await send('新会话第一条');
-    e=(await post('poll',{})).event;
-    assert.equal(e.conversationId,fresh);
-    await post('reply',{id:e.id,key:'reply3',text:'新会话的回复'});
-    await waitFor('新会话的回复');
-    assert.ok(!$('messages').textContent.includes('旧会话迟到回复'));
-    $('conversationSelect').value=original;
-    await $('conversationSelect').onchange();
-    assert.ok($('messages').textContent.includes('旧会话迟到回复'));
-    assert.ok($('messages').textContent.includes('第一条已回复'));
-    assert.ok(!$('messages').textContent.includes('新会话第一条'));
-    assert.equal($('input').value,'这一会话未发送草稿');
-    assert.equal(fx.db.prepare('SELECT COUNT(*) n FROM conversations').get().n,2);
-    assert.equal(fx.db.prepare("SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND role='user'").get(original).n,2);
-    assert.equal(fx.db.prepare("SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND role='user'").get(fresh).n,1);
+    await post('reply',{id:pending.id,key:'second',text:'旧会话迟到回复'});
+    const waitFor=async(s)=>{for(let i=0;i<100&&!$('messages').textContent.includes(s);i++)await sleep(60);assert.ok($('messages').textContent.includes(s),s);};
+    await waitFor('旧会话迟到回复');
+    e=(await post('poll',{})).event;assert.equal(e.conversationId,original);
+    await post('reply',{id:e.id,key:'third',text:'这次持续对话的回复'});
+    await waitFor('这次持续对话的回复');
+    const turns=$('messages').querySelectorAll('.chat-turn');
+    assert.equal(turns.length,3);
+    assert.match(turns[1].textContent,/原来第二个聊天的请求.*旧会话迟到回复/s);
+    assert.ok(!turns[2].textContent.includes('旧会话迟到回复'));
+    assert.match(turns[2].textContent,/继续刚刚的作业.*这次持续对话的回复/s);
+    assert.equal(fx.db.prepare('SELECT count(*) n FROM conversations WHERE class_id=?').get(fx.cls.id).n,2);
+    const canonical=await Promise.all([api('/api/teacher/conversation',{classId:fx.cls.id}),api('/api/teacher/conversation',{classId:fx.cls.id})]);
+    assert.ok(canonical.every(x=>x.conversation.id===original));
+    const empty=A.createClass(fx.db,teacher.id,'空班');
+    const initial=await Promise.all([api('/api/teacher/conversation',{classId:empty.id}),api('/api/teacher/conversation',{classId:empty.id})]);
+    assert.equal(initial[0].conversation.id,initial[1].conversation.id);
+    assert.equal(fx.db.prepare('SELECT count(*) n FROM conversations WHERE class_id=?').get(empty.id).n,1);
+  }finally{fx.server.close();}
+});
+test('统一聊天流中的旧会话人工确认仍走真实原会话，不会串到 canonical',async()=>{
+  const token='legacy-approval-fixture-token',fx=await fixture(token);
+  try{
+    const call=async(path,auth,body)=>{const res=await fetch(fx.base+path,{method:'POST',headers:{authorization:'Bearer '+auth,'content-type':'application/json'},body:JSON.stringify(body)});assert.equal(res.ok,true);return res.json();};
+    const canonical=(await call('/api/teacher/conversation',fx.tokT,{classId:fx.cls.id})).conversation.id;
+    const legacy=(await call('/api/conversations',fx.tokT,{classId:fx.cls.id,title:'历史二'})).conversation.id;
+    assert.notEqual(legacy,canonical);
+    await call('/api/conversations/'+legacy+'/messages',fx.tokT,{content:'旧会话中请求一份草稿'});
+    const {event}=await call('/api/vika/poll',token,{});
+    await call('/api/vika/reply',token,{id:event.id,key:'legacy-proposal',text:JSON.stringify({tool:'homework_build',action:'save_draft',params:{title:'旧会话确认草稿',items:Array.from({length:8},(_,i)=>({prompt:'Legacy '+i,itemType:'解答',difficulty:'基础'}))}})});
+    const {doc,$}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({doc})=>doc.querySelectorAll('#messages button').some(x=>x.textContent.includes('确认执行'))});
+    const button=doc.querySelectorAll('#messages button').find(x=>x.textContent.includes('确认执行'));
+    assert.ok(button);assert.equal(fx.db.prepare("SELECT count(*) n FROM drafts WHERE title='旧会话确认草稿'").get().n,0);
+    await button.onclick();assert.match($('messages').textContent,/草稿已保存/);
+    assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE title='旧会话确认草稿'").get().status,'draft');
+    assert.ok(fx.db.prepare('SELECT applied FROM vika_jobs WHERE id=?').get(event.id).applied);
+    assert.equal(fx.db.prepare("SELECT count(*) n FROM assignments").get().n,1);
   }finally{fx.server.close();}
 });
 test('会话发送期间的新输入不会被异步成功响应清空,失去班级归属不显示历史预览',async()=>{
   const fx=await fixture('delayed-input-fixture',true);
   try{
-    const {$,sandbox}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>!!$('conversationSelect').value});
+    const {$,sandbox}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>!$('sendBtn').disabled&&fx.db.prepare('SELECT COUNT(*) n FROM conversations').get().n>0});
     const original=sandbox.fetch;
     let release;const gate=new Promise(r=>release=r);
     sandbox.fetch=async(url,opts)=>{if(String(url).includes('/messages')&&opts?.method==='POST')await gate;return original(url,opts);};
@@ -893,9 +912,9 @@ test('会话发送期间的新输入不会被异步成功响应清空,失去班�
     fx.db.prepare('UPDATE classes SET teacher_id=? WHERE id=?').run(teacher2.id,fx.cls.id);
     const list=await(await fetch(fx.base+'/api/conversations',{headers:{authorization:'Bearer '+fx.tokT}})).json();
     assert.equal(list.conversations.length,0);
-    const active=$('conversationSelect').value;
+    const active=fx.db.prepare('SELECT id FROM conversations WHERE class_id=?').get(fx.cls.id).id;
     const history=await fetch(fx.base+'/api/conversations/'+active+'/messages',{headers:{authorization:'Bearer '+fx.tokT}});
-    assert.equal(history.status,403);
+    assert.equal(history.status,403);const aggregate=await fetch(fx.base+'/api/teacher/conversation/messages?classId='+fx.cls.id,{headers:{authorization:'Bearer '+fx.tokT}});assert.equal(aggregate.status,403);
     // Stop the browser timer; no real model called.
     clearTimeout(sandbox.hsVikaPoll);sandbox.hsVikaPoll=null;
   }finally{fx.server.close();}

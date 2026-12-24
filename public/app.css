@@ -444,3 +444,6 @@ body:has(#chatView:not([hidden])) .sidebar{overflow-x:hidden}
   #chatView .quick-chips button{padding:8px 12px}
 }
 @media(prefers-reduced-motion:reduce){#chatView details>summary::before{transition:none}}
+/* Single persistent chat: no dropdown/new/refresh controls. */
+#chatView .chat-session-bar:not(:has(#conversationStatus:not(:empty))){display:none}
+#chatView .chat-context-note>summary{width:fit-content}

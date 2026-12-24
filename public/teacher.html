@@ -21,13 +21,8 @@
 
     <section id="chatView" hidden style="display:flex;flex-direction:column;flex:1;min-height:0">
       <div class="chat-wrap">
-        <div class="chat-session-bar">
-          <label><select id="conversationSelect" aria-label="选择历史会话"></select></label>
-          <button class="secondary" id="newConversation">＋ 新会话</button>
-          <button class="secondary" id="refreshConversation">刷新</button>
-          <span class="muted" id="conversationStatus" aria-live="polite"></span>
-        </div>
-        <details class="chat-context-note"><summary>会话说明（共享模型上下文）</summary>新会话只分开工作台聊天记录；当前连接的 Vika Core 仍共享运行上下文，并非独立模型会话。修改已存旧草稿请进入草稿编辑页；已启用 AI 修订建议时可明确选题并确认生成提案。聊天不能直接改写旧稿。</details>
+        <div class="chat-session-bar"><span class="muted" id="conversationStatus" aria-live="polite"></span></div>
+        <details class="chat-context-note"><summary>会话说明</summary>当前班级只有一条连续的聊天流，历史记录按原始消息排列。切换班级不会串入其他班级的记录。当前接入的 Vika Core 仍共享模型运行上下文。旧草稿请进入草稿编辑页修改，聊天不会直接改写旧草稿。</details>
         <div id="messages">
           <div class="welcome" id="welcome">
             <div class="logo">分</div>

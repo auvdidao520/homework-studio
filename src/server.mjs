@@ -576,19 +576,21 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           if (classId && !A.isClassTeacher(db, classId, user.id)) {
             return sendJson(res, 403, { error: '无权在该班级下建会话' });
           }
+          if(body.title!==undefined&&(typeof body.title!=='string'||body.title.length>120))return sendJson(res,400,{error:'会话名称过长或无效'});
           const conv = { id: randomUUID(), created_at: new Date().toISOString() };
           db.prepare('INSERT INTO conversations (id, teacher_id, class_id, title, created_at) VALUES (?,?,?,?,?)')
             .run(conv.id, user.id, classId, body.title ?? '', conv.created_at);
           return sendJson(res, 200, { conversation: { id: conv.id, classId, title: body.title ?? '' } });
         }
         if (req.method === 'GET' && path === '/api/conversations') {
-          const rows = db.prepare('SELECT * FROM conversations WHERE teacher_id = ? ORDER BY created_at DESC').all(user.id);
+          const rows = db.prepare("SELECT c.*,(SELECT substr(m.content,1,70) FROM messages m WHERE m.conversation_id=c.id AND m.role='user' AND trim(m.content)<>'' ORDER BY m.rowid LIMIT 1) AS preview FROM conversations c WHERE c.teacher_id=? ORDER BY c.created_at DESC,c.rowid DESC").all(user.id);
           return sendJson(res, 200, { conversations: rows });
         }
         const confirmMatch = /^\/api\/conversations\/([\w-]+)\/confirm\/([\w-]+)$/.exec(path);
         if (req.method === 'POST' && confirmMatch) {
           const conv = db.prepare('SELECT * FROM conversations WHERE id=? AND teacher_id=?').get(confirmMatch[1],user.id);
           if (!conv) return sendJson(res,404,{error:'会话不存在'});
+          if(conv.class_id&&!A.isClassTeacher(db,conv.class_id,user.id))return sendJson(res,403,{error:'无权访问该班级会话'});
           const body=await readJson(req);
           const [status,data] = bridge.confirm(user,conv,confirmMatch[2],dispatcher,body.confirmation);
           return sendJson(res,status,data);
@@ -597,20 +599,23 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
         if (req.method === 'GET' && msgMatch) {
           const conv = db.prepare('SELECT * FROM conversations WHERE id = ? AND teacher_id = ?').get(msgMatch[1], user.id);
           if (!conv) return sendJson(res, 404, { error: '会话不存在' });
+          if(conv.class_id&&!A.isClassTeacher(db,conv.class_id,user.id))return sendJson(res,403,{error:'无权访问该班级会话'});
           const repliesOnly = url.searchParams.get('replies') === '1';
           const cursor = Number(url.searchParams.get('after') || 0);
           if (!Number.isSafeInteger(cursor) || cursor<0) return sendJson(res,400,{error:'无效游标'});
           const rows = db.prepare(`SELECT m.*,m.rowid AS seq,j.applied,j.id AS reply_job_id,
-              s.job_id AS tool_job_id,s.ordinal AS tool_ordinal,w.reply_id AS tool_job_reply_id
+              s.job_id AS tool_job_id,s.ordinal AS tool_ordinal,w.reply_id AS tool_job_reply_id,root.id AS root_job_id
             FROM messages m LEFT JOIN vika_jobs j ON j.reply_id=m.id
             LEFT JOIN vika_tool_steps s ON s.result_message_id=m.id
             LEFT JOIN vika_jobs w ON w.id=s.job_id
+            LEFT JOIN vika_jobs root ON root.id=m.id
             WHERE m.conversation_id=? AND m.rowid>? ${repliesOnly ? "AND (m.role='assistant' OR s.result_message_id IS NOT NULL)" : ''}
             ORDER BY m.rowid`).all(conv.id,cursor);
           return sendJson(res, 200, {
             ...bridge.delivery(conv), messages: rows.map((m) => ({
               id: m.id, seq:m.seq, role: m.role, content: m.content,
               attachments: JSON.parse(m.attachments || '[]'), createdAt: m.created_at,
+              ...(m.role==='user'&&!m.root_job_id&&m.content.trim()&&!m.content.trim().startsWith('/')?{delivery:'local'}:{}),
               ...(m.tool_job_id ? {workflow:{jobId:m.tool_job_id,ordinal:m.tool_ordinal,completed:!!m.tool_job_reply_id}}
                 : m.reply_job_id ? {workflow:{jobId:m.reply_job_id,completed:true}} : {}),
               ...(m.role==='assistant' ? {proposal:proposal(m.content),publication:bridge.publication(user,conv,proposal(m.content)),applied:!!m.applied && m.applied!=='pending'} : {}),
@@ -620,6 +625,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
         if (req.method === 'POST' && msgMatch) {
           const conv = db.prepare('SELECT * FROM conversations WHERE id = ? AND teacher_id = ?').get(msgMatch[1], user.id);
           if (!conv) return sendJson(res, 404, { error: '会话不存在' });
+          if(conv.class_id&&!A.isClassTeacher(db,conv.class_id,user.id))return sendJson(res,403,{error:'无权访问该班级会话'});
           const body = await readJson(req);
           const content = String(body.content ?? '');
           const attachments = body.attachments ?? [];
@@ -638,7 +644,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
             } catch(e) { db.exec('ROLLBACK'); throw e; }
           }
           db.prepare('INSERT INTO messages (id, conversation_id, role, content, attachments, created_at) VALUES (?,?,?,?,?,?)')
-            .run(randomUUID(), conv.id, 'user', content, JSON.stringify(attachments), new Date().toISOString());
+            .run(id, conv.id, 'user', content, JSON.stringify(attachments), new Date().toISOString());
           let toolResult = null;
           if (content.trim().startsWith('/')) {
             const call = parseSlashCommand(content);
@@ -648,15 +654,22 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
                 '[]', new Date().toISOString());
           }
           // 自然语言消息只落库：意图判断与执行归 Vika 运行时（未联调时不假装执行）
-          return sendJson(res, 200, { ok: true, toolResult, routed: toolResult ? 'tool' : 'stored' });
+          return sendJson(res, 200, { ok: true, toolResult, routed: toolResult ? 'tool' : 'stored',messageId:id });
         }
         const attMatch = /^\/api\/conversations\/([\w-]+)\/attachments$/.exec(path);
         if (req.method === 'POST' && attMatch) {
           const conv = db.prepare('SELECT * FROM conversations WHERE id = ? AND teacher_id = ?').get(attMatch[1], user.id);
           if (!conv) return sendJson(res, 404, { error: '会话不存在' });
-          const body = await readJson(req);
-          const name = String(body.name ?? 'file');
-          const data = Buffer.from(String(body.contentBase64 ?? ''), 'base64');
+          if(conv.class_id&&!A.isClassTeacher(db,conv.class_id,user.id))return sendJson(res,403,{error:'无权访问该班级会话'});
+          const body = await readJson(req,12*1024*1024);
+          if(!body||typeof body.name!=='string'||!body.name.trim()||body.name.length>150||
+            typeof body.contentBase64!=='string'||body.contentBase64.length>Math.ceil(8*1024*1024/3)*4||
+            !/^[A-Za-z0-9+/]*={0,2}$/.test(body.contentBase64)||body.contentBase64.length%4!==0)
+            return sendJson(res,400,{error:'附件无效或超过 8 MiB'});
+          const name=body.name;
+          const data=Buffer.from(body.contentBase64,'base64');
+          if(data.length>8*1024*1024||data.toString('base64')!==body.contentBase64)
+            return sendJson(res,400,{error:'附件编码无效或超过 8 MiB'});
           const dir = join(uploadDir, conv.id);
           mkdirSync(dir, { recursive: true });
           const stored = `${randomUUID()}-${name.replace(/[^\w.一-龥-]/g, '_')}`;

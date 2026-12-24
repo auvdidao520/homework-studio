@@ -333,3 +333,10 @@ body.drawer-open .drawer-veil { opacity: 1; pointer-events: auto; }
 .msg.tool.tool-repaired .tool-head { color: var(--muted); }
 .msg.tool.tool-failed .tool-head { color: #a73535; }
 .msg.tool.tool-retry .tool-head { color: #946410; }
+
+.chat-session-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0}
+.chat-session-bar label{display:flex;align-items:center;gap:8px;min-width:230px;max-width:100%}
+.chat-session-bar select{min-width:175px;max-width:45vw}
+.chat-context-note{font-size:13px;color:var(--muted);margin-bottom:8px}
+.message-delivery{font-size:12px;opacity:.7;margin-top:6px}
+.message-delivery:empty{display:none}

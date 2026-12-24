@@ -810,3 +810,43 @@ test('批改异步完成后不覆盖已切换的另一名学生详情',async()=>
     assert.equal(fx.db.prepare("SELECT count(*) n FROM judgments WHERE source='teacher'").get().n,1);
   }finally{fx.server.close();}
 });
+test('教师会话新建和历史切换、同会话连续追问及迟到回执不串页',async()=>{
+  const token='history-switch-fixture-token';
+  const fx=await fixture(token,true);
+  try{
+    const {$}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>!!$('conversationSelect').value});
+    const send=async(text)=>{$('input').value=text;await $('sendBtn').onclick();};
+    const post=async(path,body)=>(await fetch(fx.base+'/api/vika/'+path,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)})).json();
+    const waitFor=async(s)=>{for(let i=0;i<100&&!$('messages').textContent.includes(s);i++)await sleep(60);assert.ok($('messages').textContent.includes(s),s);};
+    const original=$('conversationSelect').value;
+    await send('第一条真实教师请求');
+    let e=(await post('poll',{})).event;
+    assert.equal(e.conversationId,original);
+    await post('reply',{id:e.id,key:'reply1',text:'第一条已回复'});
+    await waitFor('第一条已回复');assert.match($('messages').textContent,/已收到回复/);
+    await send('继续刚刚的作业');
+    e=(await post('poll',{})).event;
+    assert.equal(e.conversationId,original);
+    $('input').value='这一会话未发送草稿';
+    await $('newConversation').onclick();
+    const fresh=$('conversationSelect').value;
+    assert.notEqual(fresh,original);assert.equal($('input').value,'');
+    assert.ok(!$('messages').textContent.includes('继续刚刚'));
+    await post('reply',{id:e.id,key:'reply2',text:'旧会话迟到回复'});
+    await send('新会话第一条');
+    e=(await post('poll',{})).event;
+    assert.equal(e.conversationId,fresh);
+    await post('reply',{id:e.id,key:'reply3',text:'新会话的回复'});
+    await waitFor('新会话的回复');
+    assert.ok(!$('messages').textContent.includes('旧会话迟到回复'));
+    $('conversationSelect').value=original;
+    await $('conversationSelect').onchange();
+    assert.ok($('messages').textContent.includes('旧会话迟到回复'));
+    assert.ok($('messages').textContent.includes('第一条已回复'));
+    assert.ok(!$('messages').textContent.includes('新会话第一条'));
+    assert.equal($('input').value,'这一会话未发送草稿');
+    assert.equal(fx.db.prepare('SELECT COUNT(*) n FROM conversations').get().n,2);
+    assert.equal(fx.db.prepare("SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND role='user'").get(original).n,2);
+    assert.equal(fx.db.prepare("SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND role='user'").get(fresh).n,1);
+  }finally{fx.server.close();}
+});

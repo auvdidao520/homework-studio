@@ -1,6 +1,4 @@
-// 教师会话页（I-13 壳 + I-17 改版 + I-19 单会话化）：左栏与其它教师页共用共享壳；
-// 单会话模型（I-19 用户裁定）：没有新会话与会话列表，页面自动沿用最近一条会话，
-// 没有则自动创建；斜杠命令确定性触发工具并结构化渲染结果，自然语言落库交 Vika。
+// 教师会话：本班会话记录可选择/新建，自然语言交 Vika；本地会话不等于独立模型上下文。
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -8,6 +6,9 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
 let conversationId = null;
 let replyCursor=0, waiting=false, loadingReplies=false, sendEpoch=0;
 const shownExpired=new Set();
+let viewEpoch=0,sending=false,attaching=false,switching=false;
+const statusById=new Map(),draftInputs=new Map();
+const historyKey=()=> 'hs_conversation:'+currentClassId;
 const workflowErrors=new Map();
 let currentClassId = localStorage.getItem('hs_current_class') || '';
 
@@ -23,7 +24,7 @@ async function api(path, options = {}) {
 
 async function boot() {
   const shell = await hsInitShell('chat', {
-    onClassChange: (id) => { if(currentClassId!==id){ currentClassId=id; location.reload(); } },
+    onClassChange: (id) => { if(currentClassId!==id){ if(sending||attaching||switching){localStorage.setItem('hs_current_class',currentClassId);$('hsClassSelect').value=currentClassId;return;} currentClassId=id;location.reload(); } },
   });
   if (!shell.loggedIn) { hsRenderLogin($('gate'), boot); return; }
   $('gate').innerHTML = '';
@@ -31,45 +32,92 @@ async function boot() {
   currentClassId = shell.classId || currentClassId;
   const { commands } = await api('/api/teacher/commands');
   $('cmdList').innerHTML = commands.map((c) => `<option value="${esc(c.command)} ">${esc(c.description)}</option>`).join('');
-  await ensureConversation();
-  await loadHistory();
-  scheduleReplies();
+  setComposerBusy(true);
+  try{await ensureConversation();await loadHistory();scheduleReplies();}
+  catch(e){$('conversationStatus').textContent='无法加载会话：'+e.message;}
+  finally{setComposerBusy(false);}
 }
 
 
-// 单会话：沿用最近一条（接口按 created_at DESC 返回，第一条即最近），没有则创建。
+function setComposerBusy(busy) {
+  $('sendBtn').disabled=busy;$('newConversation').disabled=busy;$('conversationSelect').disabled=busy;$('attachBtn').disabled=busy;
+}
+async function listConversations() {
+  const {conversations}=await api('/api/conversations');
+  const own=conversations.filter(c=>(c.class_id||'')===currentClassId);
+  $('conversationSelect').innerHTML=own.map(c=>`<option value="${esc(c.id)}">${esc(c.preview||c.title||'会话')} · ${esc(new Date(c.created_at).toLocaleString())}</option>`).join('');
+  if(conversationId)$('conversationSelect').value=conversationId;
+  return own;
+}
+async function createConversation() {
+  const {conversation}=await api('/api/conversations',{method:'POST',body:JSON.stringify({classId:currentClassId||null,title:'新会话'})});
+  return conversation.id;
+}
+async function activateConversation(id) {
+  if(conversationId)draftInputs.set(conversationId,$('input').value);
+  viewEpoch++;clearTimeout(window.hsVikaPoll);window.hsVikaPoll=null;
+  conversationId=id;localStorage.setItem(historyKey(),id);replyCursor=0;waiting=false;loadingReplies=false;shownExpired.clear();workflowErrors.clear();statusById.clear();
+  $('conversationSelect').value=id;$('messages').innerHTML='<div class="welcome" id="welcome"><h2>从一次作业开始</h2></div>';
+  $('input').value=draftInputs.get(id)||'';$('sendStatus').textContent='';
+  await loadHistory();scheduleReplies();
+}
+async function switchConversation(id,create=false) {
+  if(sending||attaching||switching)return;
+  switching=true;setComposerBusy(true);
+  try{
+    if(create){id=await createConversation();await listConversations();}
+    if(id&&id!==conversationId)await activateConversation(id);
+  }catch(e){$('sendStatus').textContent='会话切换失败：'+e.message;}
+  finally{switching=false;setComposerBusy(false);}
+}
+$('newConversation').onclick=()=>switchConversation(null,true);
+$('conversationSelect').onchange=()=>switchConversation($('conversationSelect').value);
+$('refreshConversation').onclick=async()=>{if(!sending&&!attaching&&!switching&&conversationId){switching=true;setComposerBusy(true);try{await activateConversation(conversationId);}finally{switching=false;setComposerBusy(false);}}};
+
+function userBubble(content,id=null) {
+  const bubble=addMsg('user',content);
+  if(id){const status=document.createElement('div');status.className='message-delivery';bubble.appendChild(status);statusById.set(id,status);}
+  return bubble;
+}
+function updateJob(id,state,connected=true) {
+  const status=statusById.get(id);if(!status)return;
+  status.textContent=state==='queued'?(connected?'已排队，等待 Vika 回复。':'已排队；连接器未在线。'):state==='delivered'?'已交给 Vika，等待回复。':state==='expired'?'超时：结果未知，不会自动重做。':state==='replied'?'已收到回复。':state==='local'?'仅本地保存；未交给 AI。':'';
+}
+
 async function ensureConversation() {
   if (conversationId) return;
-  const { conversations } = await api('/api/conversations');
-  const match = conversations.find(c => (c.class_id || '') === currentClassId);
-  if (match) { conversationId=match.id; return; }
-  const { conversation } = await api('/api/conversations', {
-    method: 'POST',
-    body: JSON.stringify({ classId: currentClassId || null, title: '会话' }),
-  });
-  conversationId = conversation.id;
+  const own=await listConversations();
+  const saved=localStorage.getItem(historyKey());
+  conversationId=own.find(c=>c.id===saved)?.id||own[0]?.id||await createConversation();
+  localStorage.setItem(historyKey(),conversationId);
+  if(!own.length)await listConversations();
+  $('conversationSelect').value=conversationId;
 }
 
 // 历史回显（I-22）：用户消息与工具结果卡按落库原样重现；客户端临时气泡不落库、不回显。
 function scheduleReplies() {
   if (!waiting || window.hsVikaPoll) return;
+  const epoch=viewEpoch;
   window.hsVikaPoll=setTimeout(async()=>{
     window.hsVikaPoll=null;
-    if (!loadingReplies && !document.hidden) await loadHistory(true);
-    scheduleReplies();
+    if(epoch!==viewEpoch)return;
+    if (!loadingReplies && !sending && !document.hidden) await loadHistory(true);
+    if(epoch===viewEpoch)scheduleReplies();
   },2000);
 }
 async function loadHistory(onlyReplies=false) {
   if (!conversationId) return;
-  const epoch=sendEpoch;
+  const epoch=sendEpoch,view=viewEpoch,id=conversationId;
   loadingReplies=true;
   try {
-    const { messages, pending, expired=[] } = await api(`/api/conversations/${conversationId}/messages`+(onlyReplies?'?replies=1&after='+replyCursor:''));
+    const { messages, pending, expired=[],jobs=[],connected } = await api(`/api/conversations/${id}/messages`+(onlyReplies?'?replies=1&after='+replyCursor:''));
+    if(view!==viewEpoch||id!==conversationId)return;
     if(epoch===sendEpoch) waiting=pending;
+    $('conversationStatus').textContent=jobs.filter(j=>j.state!=='expired').length?jobs.filter(j=>j.state!=='expired').length+' 条等待回复':'当前没有待回复请求';
     for (const m of messages) {
       replyCursor=Math.max(replyCursor,m.seq);
       if (m.role === 'assistant') {
-        if(m.workflow?.jobId) finishWorkflow(m.workflow.jobId);
+        if(m.workflow?.jobId){finishWorkflow(m.workflow.jobId);updateJob(m.workflow.jobId,'replied');}
         if (!m.proposal) { addMsg('note',m.content); continue; }
         const bubble=addMsg('note',(m.applied?'已执行：':'Vika 建议（尚未执行）：')+m.proposal.tool+'.'+m.proposal.action+'\n'+JSON.stringify(m.proposal.params,null,2));
         if(m.applied) continue;
@@ -89,25 +137,26 @@ async function loadHistory(onlyReplies=false) {
         } else button.textContent='确认执行以上操作';
         button.onclick=async()=>{
           button.disabled=true;
-          try { const r=await api('/api/conversations/'+conversationId+'/confirm/'+m.id,{method:'POST',body:JSON.stringify({confirmation:m.publication?.confirmation})});
-            addToolResult(TOOL_LABEL[m.proposal.tool],r.toolResult);
-          } catch(e) { addMsg('note',e.message); button.disabled=false; }
+          try { const r=await api('/api/conversations/'+id+'/confirm/'+m.id,{method:'POST',body:JSON.stringify({confirmation:m.publication?.confirmation})});
+            if(view===viewEpoch)addToolResult(TOOL_LABEL[m.proposal.tool],r.toolResult);
+          } catch(e) { if(view===viewEpoch){addMsg('note',e.message);button.disabled=false;} }
         };
         bubble.appendChild(button);
       } else if (m.role === 'tool') {
         try { const t=JSON.parse(m.content);addToolResult(TOOL_LABEL[t.tool]||t.tool,t.result,{workflow:m.workflow,tool:t.tool,action:t.action}); } catch { /* 损坏记录 */ }
       } else if(onlyReplies) continue;
       else if (m.role === 'user') {
-        if (m.content) addMsg('user', m.content);
-        for (const a of m.attachments || []) addMsg('user', `📎 附件：${a.name}（${a.size} 字节，已随会话保存）`);
+        if (m.content){userBubble(m.content,m.id);if(m.delivery==='local')updateJob(m.id,'local');}
+        for (const a of m.attachments || []) addMsg('user', `📎 附件：${a.name}（${a.size} 字节，仅本地保存；AI 未读取）`);
       }
     }
+    for(const j of jobs)updateJob(j.id,j.state,connected);
     for(const e of expired) if(!shownExpired.has(e.id)) {
       shownExpired.add(e.id);
       finishWorkflow(e.id);
       addMsg('note','请求「'+e.content.slice(0,80)+'」未收到回复，结果未知。已停止等待；不会自动重做。刷新会话可查看迟到回执。');
     }
-  } catch { /* 下次轮询可重试 */ } finally { loadingReplies=false; }
+  } catch { if(view===viewEpoch)$('conversationStatus').textContent='记录同步失败，请刷新重试'; } finally { if(view===viewEpoch)loadingReplies=false; }
 }
 
 function addMsg(cls, text) {
@@ -198,38 +247,39 @@ function addToolResult(command, result, meta={}) {
 
 async function send() {
   const content = $('input').value.trim();
-  if (!content) return;
-  await ensureConversation();
-  // 发送状态可见：先显示用户消息，输入在成功前不清空，失败时原样保留并可重试。
-  addMsg('user', content);
-  $('sendBtn').disabled = true;
+  if (!content||sending||switching||attaching) return;
+  sending=true;setComposerBusy(true);
   $('sendStatus').textContent = '正在提交…';
   try {
-    const data = await api(`/api/conversations/${conversationId}/messages`, {
+    await ensureConversation();
+    const id=conversationId;
+    const data = await api(`/api/conversations/${id}/messages`, {
       method: 'POST', body: JSON.stringify({ content }),
     });
+    userBubble(content,data.messageId||null);
     $('input').value = '';
     $('sendStatus').textContent = '';
+    if(data.messageId&&data.routed==='queued')updateJob(data.messageId,'queued',data.connected);
+    if(data.messageId&&data.routed==='stored')updateJob(data.messageId,'local');
+    await listConversations().catch(()=>{});
     if (data.routed==='queued') { sendEpoch++; waiting=true; scheduleReplies(); }
     if (data.toolResult) {
       const cmd = content.trim().split(/\s+/)[0];
       addToolResult(cmd, data.toolResult);
-    } else {
-      addMsg('note',data.routed==='queued'
-        ? (data.connected?'已排队，等待 Vika 回复。':'已排队，教学连接器尚未在线；未执行。')
-        : '仅保存：本班未配置教学连接器。可继续使用 /check、/build、/assign。');
+    } else if(data.routed!=='queued') {
+      addMsg('note','仅保存：本班未配置教学连接器。可使用本地页面工具。');
     }
   } catch (e) {
     $('input').value = content;
-    $('sendStatus').textContent = `发送失败：${e.message}。内容已保留，点发送重试。`;
+    $('sendStatus').textContent = `发送未确认：${e.message}。内容已保留；刷新记录核实后再重试。`;
     addMsg('note', `发送失败：${e.message}（输入已保留）`);
   } finally {
-    $('sendBtn').disabled = false;
+    sending=false;setComposerBusy(false);
   }
 }
 $('sendBtn').onclick = send;
 $('input').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });
 document.querySelectorAll('#quickChips button').forEach((b) => {
   b.onclick = () => { $('input').value = b.dataset.fill; $('input').focus(); };
@@ -238,20 +288,22 @@ document.querySelectorAll('#quickChips button').forEach((b) => {
 $('attachBtn').onclick = () => $('attach').click();
 $('attach').onchange = async (e) => {
   const file = e.target.files[0];
-  if (!file) return;
+  if (!file||sending||switching||attaching) return;
+  attaching=true;setComposerBusy(true);
+  try {
+  if(file.size>8*1024*1024)throw new Error('附件不能超过 8 MiB');
   await ensureConversation();
   const buf = await file.arrayBuffer();
   let binary = '';
   const bytes = new Uint8Array(buf);
   for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  try {
     const data = await api(`/api/conversations/${conversationId}/attachments`, {
       method: 'POST',
       body: JSON.stringify({ name: file.name, mime: file.type, contentBase64: btoa(binary) }),
     });
-    addMsg('user', `📎 附件：${data.attachment.name}（${data.attachment.size} 字节，已随会话保存）`);
+    addMsg('user', `📎 附件：${data.attachment.name}（${data.attachment.size} 字节，仅本地保存；AI 未读取）`);
   } catch (err) { addMsg('note', `附件上传失败：${err.message}`); }
-  e.target.value = '';
+  finally{e.target.value='';attaching=false;setComposerBusy(false);}
 };
 
 boot();

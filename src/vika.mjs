@@ -66,6 +66,8 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       const rows=db.prepare('SELECT j.id,m.content,m.created_at,j.lease_until FROM vika_jobs j JOIN messages m ON m.id=j.id WHERE m.conversation_id=? AND j.reply IS NULL ORDER BY m.rowid').all(conv.id);
       return {
         pending:active && rows.some(r=>r.created_at>cutoff),
+        jobs:rows.map(r=>({id:r.id,state:!active||r.created_at<=cutoff?'expired':r.lease_until?'delivered':'queued'})),
+        connected:lastPoll!==0&&now()-lastPoll<15000,
         expired:rows.filter(r=>!active||r.created_at<=cutoff).map(r=>({id:r.id,content:r.content,delivered:r.lease_until!==0})),
       };
     },

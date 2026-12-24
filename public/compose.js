@@ -56,12 +56,14 @@ async function loadBank() {
     $('bankUnit').dataset.filled = '1';
   }
   $('bankList').innerHTML = questions.map((q) => `<div class="bank-item">
-      <div>${hsEsc(q.prompt)}</div>
-      ${q.hint ? `<div class="muted" style="margin-top:4px">提示：${hsEsc(q.hint)}</div>` : ''}
-      <div style="display:flex;gap:6px;margin-top:6px;align-items:center;flex-wrap:wrap">
+      <div class="bank-prompt">${hsEsc(q.prompt)}</div>
+      ${q.hint ? `<div class="muted">提示：${hsEsc(q.hint)}</div>` : ''}
+      <div class="bank-tags">
         <span class="chip plain">${hsEsc(q.unit)}</span><span class="chip plain">${hsEsc(q.itemType)}</span>
         <span class="chip plain">${hsEsc(q.difficulty)}</span>
         ${q.examMethod ? `<span class="chip plain">${hsEsc(q.examMethod)}</span>` : ''}
+      </div>
+      <div class="bank-actions">
         <button class="secondary" data-add="${q.id}">添加</button>
         <button class="secondary" data-edit="${q.id}">编辑</button>
         <button class="secondary" data-delbank="${q.id}">删除</button>

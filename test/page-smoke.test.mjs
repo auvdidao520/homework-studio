@@ -439,7 +439,29 @@ test('S3 看板启动：统计卡＋进度＋逐题列表就绪', async () => {
         && $('progressText').textContent.includes('已交'),
     });
     assert.ok($('itemList').textContent.includes('第 1 题'));
+    const roster=$('studentReviewList').querySelectorAll('[data-review-student]');
+    assert.equal(roster.length,1,'未交学生也必须有详情入口');
+    await roster[0].onclick();
+    assert.ok($('drawerBody').textContent.includes('未作答'));
   } finally { fx.server.close(); }
+});
+
+test('看板所有学生可进入批改：没有错因代表的待判作答也能手判',async()=>{
+  const fx=await fixture();
+  try{
+    const assignment=fx.db.prepare('SELECT * FROM assignments LIMIT 1').get();
+    const student=fx.db.prepare("SELECT id FROM users WHERE role='student'").get();
+    const item=fx.db.prepare('SELECT id FROM assignment_items WHERE assignment_id=? ORDER BY ordinal LIMIT 1').get(assignment.id);
+    submitAnswers(fx.db,student.id,assignment.id,{[item.id]:'需要第一次批改'});
+    const {$}=await runPage(fx,{page:'dashboard',scripts:TEACHER_SCRIPTS('dashboard'),ready:({$})=>$('studentReviewList').textContent.includes('待批 1')});
+    assert.equal($('itemList').textContent.includes('看该生详情'),false);
+    await $('studentReviewList').querySelector('[data-review-student]').onclick();
+    assert.ok($('drawerBody').textContent.includes('需要第一次批改'));
+    const button=[...$('drawerBody').querySelectorAll('button')].find(b=>b.textContent==='手判');
+    assert.ok(button,'待判作答必须有手判入口');
+    await button.onclick();
+    assert.equal(fx.db.prepare("SELECT count(*) n FROM judgments WHERE source='teacher'").get().n,1);
+  }finally{fx.server.close();}
 });
 
 test('S4 作业页启动：已发布作业列表就绪', async () => {

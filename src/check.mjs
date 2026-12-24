@@ -113,13 +113,23 @@ function submissions(ctx, { assignmentId }) {
     assignmentId: a.id,
     students: recipients.map((r) => {
       const subs = db.prepare(
-        'SELECT * FROM submissions WHERE assignment_id = ? AND student_id = ? ORDER BY received_at',
+        'SELECT * FROM submissions WHERE assignment_id = ? AND student_id = ? ORDER BY received_at,rowid',
       ).all(a.id, r.student_id);
       const initial = subs.find((s) => s.kind === 'initial');
+      const latest = subs.at(-1);
+      const answers = latest ? db.prepare('SELECT id,text FROM answers WHERE submission_id=?').all(latest.id) : [];
+      let pendingCount=0, reviewCount=0, judgedCount=0;
+      for(const ans of answers) {
+        if(!ans.text.trim()) continue;
+        const judgment=getEffectiveJudgment(db,ans.id);
+        if(!judgment) pendingCount++;
+        else if(judgment.verdict==='unjudgeable') reviewCount++;
+        else judgedCount++;
+      }
       return {
         studentId: r.student_id, displayName: r.display_name, variantKey: r.variant_key,
         status: initial ? 'received' : 'not_submitted',
-        rounds: subs.length,
+        rounds: subs.length, pendingCount, reviewCount, judgedCount,
         latestReceivedAt: subs.at(-1)?.received_at ?? null,
       };
     }),
@@ -134,9 +144,9 @@ function studentDetail(ctx, { studentId, assignmentId }) {
   ).get(a.id, studentId);
   if (!rec) throw new ToolError('not_found', '该学生不是这份作业的收件人');
   const subs = db.prepare(
-    'SELECT * FROM submissions WHERE assignment_id = ? AND student_id = ? ORDER BY received_at',
+    'SELECT * FROM submissions WHERE assignment_id = ? AND student_id = ? ORDER BY received_at,rowid',
   ).all(a.id, studentId);
-  const items = db.prepare('SELECT * FROM assignment_items WHERE assignment_id = ? ORDER BY ordinal').all(a.id);
+  const items = db.prepare("SELECT * FROM assignment_items WHERE assignment_id=? AND (variant_key='base' OR variant_key=?) ORDER BY ordinal").all(a.id,rec.variant_key);
   const detailItems = items.map((item) => {
     const rounds = subs.map((sub) => {
       const ans = db.prepare('SELECT * FROM answers WHERE submission_id = ? AND assignment_item_id = ?')

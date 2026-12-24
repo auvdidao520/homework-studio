@@ -63,7 +63,7 @@ async function load(assignmentId,{preserveDrawer=false}={}) {
 
   $('progressBar').style.width = `${pct}%`;
   $('progressText').textContent = `已交 ${summary.submittedCount} / 应交 ${summary.recipientCount}（${pct}%）`
-    + (summary.dueAt ? ` · 截止 ${summary.dueAt.slice(0, 16).replace('T', ' ')}` : '')
+    + (summary.dueAt ? ` · 截止 ${hsFormatDate(summary.dueAt)}` : '')
     + (summary.expired ? ' · 已过期' : '');
   const pending = submissions.filter((s) => s.status === 'not_submitted');
   $('pendingList').innerHTML = pending.length
@@ -224,7 +224,7 @@ async function openStudent(studentId) {
       card.className = 'card';
       card.style.padding = '14px 16px';
       const last = item.currentRound;
-      let html = `<div style="font-weight:600">第 ${item.ordinal} 题</div><div class="muted" style="margin:2px 0 8px">${hsEsc(item.prompt)}</div>`;
+      let html = `<div style="font-weight:600">第 ${item.paperOrdinal??item.ordinal} 题</div><div class="muted" style="margin:2px 0 8px">${hsEsc(item.prompt)}</div>`;
       if(item.referenceAnswer)html+=`<div class="muted" style="margin:4px 0 10px">教师参考答案：${hsEsc(item.referenceAnswer)}</div>`;
       if (!last) html += '<span class="muted">当前轮未作答</span>';
       else {

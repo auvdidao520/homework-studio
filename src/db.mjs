@@ -269,6 +269,11 @@ export const MIGRATIONS = [
         PRIMARY KEY(draft_id,revision)
       );`,
   },
+  {
+    version: 9,name:'student-submission-idempotency',
+    sql:`ALTER TABLE submissions ADD COLUMN request_key TEXT;
+      CREATE UNIQUE INDEX submission_request_key ON submissions(assignment_id,student_id,request_key) WHERE request_key IS NOT NULL;`,
+  },
 ];
 
 export function openDb(path) {

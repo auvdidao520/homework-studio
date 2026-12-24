@@ -36,7 +36,7 @@ async function load() {
     row.innerHTML = `
       <div class="avatar ${a.status === 'published' ? '' : 'amber'}">作</div>
       <div class="grow"><div class="title"></div>
-      <div class="muted">${hsEsc(a.unit || '未分单元')} · 发布于 ${hsEsc((a.published_at || '').slice(0, 10))}${a.due_at ? ` · 截止 ${hsEsc(a.due_at.slice(0, 16).replace('T', ' '))}` : ''}</div></div>
+      <div class="muted">${hsEsc(a.unit || '未分单元')} · 发布于 ${hsEsc((a.published_at || '').slice(0, 10))}${a.due_at ? ` · 截止 ${hsEsc(hsFormatDate(a.due_at))}` : ''}</div></div>
       ${a.expired ? '<span class="chip red">已过期</span>' : ''}
       <span class="chip ${a.status === 'published' ? 'blue' : 'amber'}">${a.status === 'published' ? '已发布' : hsEsc(a.status)}</span>`;
     row.querySelector('.title').textContent = a.title;
@@ -73,7 +73,7 @@ async function openDetail(a) {
           <span style="flex:1"></span>
           <a href="/dashboard.html">在看板里讲评 →</a>
         </div>
-        <div class="muted">发布于 ${hsEsc(a.published_at || '')}${a.due_at ? ` · 截止 ${hsEsc(a.due_at.slice(0, 16).replace('T', ' '))}` : ''}</div>
+        <div class="muted">发布于 ${hsEsc(hsFormatDate(a.published_at))}${a.due_at ? ` · 截止 ${hsEsc(hsFormatDate(a.due_at))}` : ''}</div>
         ${a.expired ? '<div style="margin-top:8px"><span class="chip red">已过期，不再接受首次提交</span></div>' : ''}
         <div style="display:flex;gap:8px;align-items:center;margin-top:10px">
           <span class="chip ${a.revision_open ? 'blue' : ''} plain">订正${a.revision_open ? '开放中' : '未开放'}</span>

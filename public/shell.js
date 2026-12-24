@@ -2,6 +2,7 @@
 // 各教师页只需放 <aside class="sidebar" id="sidebar"></aside> 并调用 hsInitShell(当前页)。
 const hsToken = () => localStorage.getItem('hs_teacher_token') || '';
 const hsClassId = () => localStorage.getItem('hs_current_class') || '';
+const hsFormatDate = (value) => value ? new Date(value).toLocaleString('zh-CN',{hour12:false}) : '';
 const hsEsc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));

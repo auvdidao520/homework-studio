@@ -698,6 +698,10 @@ test('教师真实出题页：选择 A/B/C 学生，预览、取消、修改和�
     await $('draftList').querySelector('[data-open="'+draftId+'"]').onclick();
     const rows=[...$('recipientList').querySelectorAll('[data-recipient]')];
     assert.equal(rows.length,4);
+    const bPreview=$('tierPreview').querySelector('[data-tier="B"]');
+    assert.equal(bPreview.querySelectorAll('li').length,8);
+    assert.ok(bPreview.textContent.includes('分层题8'));
+    assert.ok(!bPreview.textContent.includes('分层题6'));
     assert.ok(rows.every(r=>!r.querySelector('[data-selected]').checked));
     assert.ok(rows.every(r=>!r.querySelector('[data-variant]').innerHTML.includes('value="base"')));
     const count=()=>fx.db.prepare('SELECT count(*) n FROM assignments WHERE draft_id=?').get(draftId).n;
@@ -822,6 +826,7 @@ test('教师会话新建和历史切换、同会话连续追问及迟到回执�
     await send('第一条真实教师请求');
     let e=(await post('poll',{})).event;
     assert.equal(e.conversationId,original);
+    await waitFor('连接器已领取，等待 Vika 回复（未确认执行）');
     await post('reply',{id:e.id,key:'reply1',text:'第一条已回复'});
     await waitFor('第一条已回复');assert.match($('messages').textContent,/已收到回复/);
     await send('继续刚刚的作业');
@@ -848,5 +853,91 @@ test('教师会话新建和历史切换、同会话连续追问及迟到回执�
     assert.equal(fx.db.prepare('SELECT COUNT(*) n FROM conversations').get().n,2);
     assert.equal(fx.db.prepare("SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND role='user'").get(original).n,2);
     assert.equal(fx.db.prepare("SELECT COUNT(*) n FROM messages WHERE conversation_id=? AND role='user'").get(fresh).n,1);
+  }finally{fx.server.close();}
+});
+test('会话发送期间的新输入不会被异步成功响应清空,失去班级归属不显示历史预览',async()=>{
+  const fx=await fixture('delayed-input-fixture',true);
+  try{
+    const {$,sandbox}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>!!$('conversationSelect').value});
+    const original=sandbox.fetch;
+    let release;const gate=new Promise(r=>release=r);
+    sandbox.fetch=async(url,opts)=>{if(String(url).includes('/messages')&&opts?.method==='POST')await gate;return original(url,opts);};
+    $('input').value='原来的发送内容';const sending=$('sendBtn').onclick();
+    assert.ok($('input').disabled);
+    $('input').value='异步期间新输入';release();await sending;
+    assert.equal($('input').value,'异步期间新输入');
+    const teacher2=A.createUser(fx.db,{role:'teacher',username:'replacement',displayName:'另一教师',password:'pw'});
+    fx.db.prepare('UPDATE classes SET teacher_id=? WHERE id=?').run(teacher2.id,fx.cls.id);
+    const list=await(await fetch(fx.base+'/api/conversations',{headers:{authorization:'Bearer '+fx.tokT}})).json();
+    assert.equal(list.conversations.length,0);
+    const active=$('conversationSelect').value;
+    const history=await fetch(fx.base+'/api/conversations/'+active+'/messages',{headers:{authorization:'Bearer '+fx.tokT}});
+    assert.equal(history.status,403);
+    // Stop the browser timer; no real model called.
+    clearTimeout(sandbox.hsVikaPoll);sandbox.hsVikaPoll=null;
+  }finally{fx.server.close();}
+});
+test('学生真实页面：层卷连续编号、回执丢失重试不重复提交、空白不误标待批改',async()=>{
+  const fx=await fixture();
+  try{
+    const teacher=fx.db.prepare("SELECT id,role FROM users WHERE role='teacher'").get();
+    const student=fx.db.prepare("SELECT id FROM users WHERE role='student'").get();
+    const other=A.importStudents(fx.db,teacher.id,fx.cls.id,[{username:'s2',displayName:'学生乙',password:'pw'}])[0];
+    const d=createDispatcher({db:fx.db,handlers:[buildHandlers(),assignHandlers()]});
+    const items=Array.from({length:10},(_,i)=>({prompt:'分层答题 '+i,itemType:'解答',difficulty:'基础',hint:'提示 '+i,variantKey:i<6?'base':i<8?'A':'B'}));
+    const draft=d.dispatch(teacher,'homework_build','save_draft',{title:'分层学生卷面',items},{classId:fx.cls.id});
+    const pub=d.dispatch(teacher,'homework_assign','publish',{draftId:draft.draftId,recipients:[{studentId:student.id,variantKey:'B',support:{hints:true}},{studentId:other.id,variantKey:'A'}]},{classId:fx.cls.id});
+    const aid=pub.assignmentId;
+    const {$,sandbox}=await runPage(fx,{page:'student',tokenKind:'student',scripts:['/student.js'],ready:({$})=>$('listView').textContent.includes('分层学生卷面')});
+    const card=[...$('listView').querySelectorAll('.item-row')].find(el=>el.textContent.includes('分层学生卷面'));
+    await card.querySelector('button').onclick();
+    assert.ok($('detailBody').textContent.includes('第 8 题'));
+    assert.ok(!$('detailBody').textContent.includes('第 10 题'));
+    const fields=$('detailBody').querySelectorAll('textarea');
+    assert.equal(fields.length,8);
+    fields[0].value='作答一次';
+    const hint=$('detailBody').querySelector('details');hint.open=true;hint.ontoggle();
+    const original=sandbox.fetch;
+    let first=true,requestBody;
+    sandbox.fetch=async(url,opts)=>{
+      if(String(url).includes('/submit')){
+        const data=JSON.parse(opts.body);
+        if(first){requestBody=data;first=false;await original(url,opts);throw new Error('模拟回执丢失');}
+        assert.deepEqual(data,requestBody);
+      }
+      return original(url,opts);
+    };
+    const submit=[...$('detailBody').querySelectorAll('button')].find(b=>b.textContent==='提交');
+    await submit.onclick();
+    assert.match($('detailBody').textContent,/提交结果未确认/);
+    const num=()=>fx.db.prepare('SELECT count(*) n FROM submissions WHERE assignment_id=? AND student_id=?').get(aid,student.id).n;
+    assert.equal(num(),1);assert.ok(fields[0].disabled);
+    // The original receipt remains recoverable even after the deadline.
+    fx.db.prepare('UPDATE assignments SET due_at=? WHERE id=?').run('2000-01-01T00:00:00.000Z',aid);
+    await submit.onclick();assert.match($('detailBody').textContent,/已提交，回执已生成/);
+    assert.equal(num(),1);
+    const firstRow=fx.db.prepare('SELECT * FROM submissions WHERE assignment_id=? AND student_id=?').get(aid,student.id);
+    assert.equal(firstRow.hint_seen,1);assert.equal(firstRow.request_key,requestBody.requestKey);
+    assert.equal(fx.db.prepare("SELECT count(*) n FROM ai_tasks t JOIN answers a ON a.id=t.answer_id WHERE a.submission_id=?").get(firstRow.id).n,1);
+    const post=async(body,token=fx.tokS)=>{const r=await original(fx.base+'/api/student/assignments/'+aid+'/submit',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)});return {status:r.status,data:await r.json()};};
+    const altered={...requestBody,answers:{...requestBody.answers,[Object.keys(requestBody.answers)[0]]:'不同内容'}};
+    assert.equal((await post(altered)).status,400);
+    assert.equal((await post({...requestBody,requestKey:'new-initial-request-key'})).status,400);
+    assert.equal((await post({...requestBody,kind:'revision'})).status,400);
+    fx.db.prepare('UPDATE assignments SET revision_open=1 WHERE id=?').run(aid);
+    const login=await original(fx.base+'/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:'s2',password:'pw'})});
+    const tokOther=(await login.json()).token;
+    const otherItem=fx.db.prepare("SELECT id FROM assignment_items WHERE assignment_id=? AND variant_key='A'").get(aid);
+    assert.equal((await post({answers:{[otherItem.id]:'没有初答'},kind:'revision',requestKey:'other-invalid-revision'},tokOther)).status,400);
+    // Restore transport and view the stored actual feedback.
+    sandbox.fetch=original;
+    await $('detailBody').querySelector('#backToList').onclick();
+    const card2=[...$('listView').querySelectorAll('.item-row')].find(el=>el.textContent.includes('分层学生卷面'));
+    await card2.querySelector('button').onclick();
+    assert.match($('detailBody').textContent,/待教师批改/);
+    assert.match($('detailBody').textContent,/本轮未作答/);
+    const data=await(await original(fx.base+'/api/student/assignments/'+aid,{headers:{authorization:'Bearer '+fx.tokS}})).json();
+    assert.deepEqual(data.items.map(i=>i.paperOrdinal),[1,2,3,4,5,6,7,8]);
+    assert.equal(data.items[7].ordinal,10);
   }finally{fx.server.close();}
 });

@@ -147,7 +147,7 @@ function studentDetail(ctx, { studentId, assignmentId }) {
     'SELECT * FROM submissions WHERE assignment_id = ? AND student_id = ? ORDER BY received_at,rowid',
   ).all(a.id, studentId);
   const items = db.prepare("SELECT * FROM assignment_items WHERE assignment_id=? AND (variant_key='base' OR variant_key=?) ORDER BY ordinal").all(a.id,rec.variant_key);
-  const detailItems = items.map((item) => {
+  const detailItems = items.map((item,index) => {
     const rounds = subs.map((sub) => {
       const ans = db.prepare('SELECT * FROM answers WHERE submission_id = ? AND assignment_item_id = ?')
         .get(sub.id, item.id);
@@ -160,7 +160,7 @@ function studentDetail(ctx, { studentId, assignmentId }) {
         corrections: corrections.map((c) => ({ verdict: c.verdict, reason: c.reason, at: c.created_at })),
       };
     }).filter(Boolean);
-    return { itemId: item.id, ordinal: item.ordinal, prompt: item.prompt, referenceAnswer:item.reference_answer??'', variantKey: item.variant_key,currentRound:rounds.find(r=>r.submissionId===subs.at(-1)?.id)??null, rounds };
+    return { itemId: item.id, ordinal:item.ordinal,paperOrdinal:index+1,prompt: item.prompt, referenceAnswer:item.reference_answer??'', variantKey: item.variant_key,currentRound:rounds.find(r=>r.submissionId===subs.at(-1)?.id)??null, rounds };
   });
   return { assignmentId: a.id, studentId, variantKey: rec.variant_key, items: detailItems };
 }

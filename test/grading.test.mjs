@@ -7,7 +7,7 @@ import { createDispatcher } from '../src/tools/dispatch.mjs';
 import { buildHandlers } from '../src/build.mjs';
 import { assignHandlers } from '../src/assign.mjs';
 import { gradingHandlers, applyTeacherCorrection, getEffectiveJudgment, failTask, retryTask } from '../src/grading.mjs';
-import { submitAnswers } from '../src/submissions.mjs';
+import { submitAnswers,setRevisionOpen } from '../src/submissions.mjs';
 
 function fixture() {
   const db = openDb(':memory:');
@@ -71,8 +71,9 @@ test('G4 教师改判后，迟到的自动判断不覆盖；失败任务可重�
   assert.equal(late.recorded, false);
   assert.equal(late.reason, 'teacher_corrected');
   assert.equal(getEffectiveJudgment(db, answerId).verdict, 'wrong');
-  // 失败/重试
-  submitAnswers(db, s1.id, pub.assignmentId, { [paper[1].id]: '第二题作答 xyz' });
+  // 失败/重试：初次作答已经完成，通过实际开放订正创建下一轮任务。
+  setRevisionOpen(db,t.id,pub.assignmentId,true);
+  submitAnswers(db, s1.id, pub.assignmentId, { [paper[1].id]: '第二题作答 xyz' },{kind:'revision'});
   const second = db.prepare('SELECT * FROM ai_tasks WHERE status = ?').all('pending')[0];
   failTask(db, second.answer_id, '模型超时');
   assert.equal(db.prepare('SELECT status FROM ai_tasks WHERE answer_id = ?').get(second.answer_id).status, 'failed');

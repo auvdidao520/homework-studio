@@ -63,12 +63,19 @@ function finishTask(db, answerId, error = null) {
 
 // 站内通知（I-36）：一份作答有了判断结果（自动判断落库、暂无法判断、
 // 教师手判都算批改完成），通知作答的学生本人；不落库的迟到判断不发。
+function paperOrdinal(db,answer,assignment) {
+  return db.prepare(`SELECT COUNT(*) AS ordinal FROM assignment_items ai
+    JOIN assignment_recipients ar ON ar.assignment_id=ai.assignment_id AND ar.student_id=?
+    JOIN assignment_items target ON target.id=? AND target.assignment_id=ai.assignment_id
+    WHERE ai.assignment_id=? AND (ai.variant_key='base' OR ai.variant_key=ar.variant_key) AND ai.ordinal<=target.ordinal`)
+    .get(answer.student_id,answer.assignment_item_id,assignment.id)?.ordinal||null;
+}
 function notifyJudgmentDone(db, answer, assignment) {
-  const item = db.prepare('SELECT ordinal FROM assignment_items WHERE id = ?').get(answer.assignment_item_id);
+  const ordinal=paperOrdinal(db,answer,assignment);
   notify(db, answer.student_id, {
     type: 'judgment_done',
     title: `批改完成：${assignment.title}`,
-    body: item ? `第 ${item.ordinal} 题已有批改结果，去看看反馈` : '已有批改结果，去看看反馈',
+    body: ordinal ? `第 ${ordinal} 题已有批改结果，去看看反馈` : '已有批改结果，去看看反馈',
     assignmentId: assignment.id,
   });
 }
@@ -77,11 +84,11 @@ function notifyJudgmentDone(db, answer, assignment) {
 // 同口径：通知只是指针，改判理由（cause）是学生端反馈里看的内容，
 // 不抄进通知正文。
 function notifyCorrection(db, answer, assignment) {
-  const item = db.prepare('SELECT ordinal FROM assignment_items WHERE id = ?').get(answer.assignment_item_id);
+  const ordinal=paperOrdinal(db,answer,assignment);
   notify(db, answer.student_id, {
     type: 'judgment_corrected',
     title: `教师改判：${assignment.title}`,
-    body: item ? `第 ${item.ordinal} 题已被教师改判，去看看最新反馈` : '有一道题已被教师改判，去看看最新反馈',
+    body: ordinal ? `第 ${ordinal} 题已被教师改判，去看看最新反馈` : '有一道题已被教师改判，去看看最新反馈',
     assignmentId: assignment.id,
   });
 }

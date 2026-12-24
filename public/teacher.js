@@ -6,7 +6,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
 let conversationId = null;
 let replyCursor=0, waiting=false, loadingReplies=false, sendEpoch=0;
 const shownExpired=new Set();
-let viewEpoch=0,sending=false,attaching=false,switching=false;
+let viewEpoch=0,sending=false,attaching=false,switching=false,composing=false;
 const statusById=new Map(),draftInputs=new Map();
 const historyKey=()=> 'hs_conversation:'+currentClassId;
 const workflowErrors=new Map();
@@ -40,7 +40,8 @@ async function boot() {
 
 
 function setComposerBusy(busy) {
-  $('sendBtn').disabled=busy;$('newConversation').disabled=busy;$('conversationSelect').disabled=busy;$('attachBtn').disabled=busy;
+  $('sendBtn').disabled=busy;$('newConversation').disabled=busy;$('conversationSelect').disabled=busy;$('attachBtn').disabled=busy;$('input').disabled=busy;
+  for(const b of document.querySelectorAll('#quickChips button'))b.disabled=busy;
 }
 async function listConversations() {
   const {conversations}=await api('/api/conversations');
@@ -81,7 +82,7 @@ function userBubble(content,id=null) {
 }
 function updateJob(id,state,connected=true) {
   const status=statusById.get(id);if(!status)return;
-  status.textContent=state==='queued'?(connected?'已排队，等待 Vika 回复。':'已排队；连接器未在线。'):state==='delivered'?'已交给 Vika，等待回复。':state==='expired'?'超时：结果未知，不会自动重做。':state==='replied'?'已收到回复。':state==='local'?'仅本地保存；未交给 AI。':'';
+  status.textContent=state==='queued'?(connected?'已排队，等待 Vika 回复。':'已排队；连接器未在线。'):state==='delivered'?'连接器已领取，等待 Vika 回复（未确认执行）。':state==='expired'?'超时：结果未知，不会自动重做。':state==='replied'?'已收到回复。':state==='local'?'仅本地保存；未交给 AI。':'';
 }
 
 async function ensureConversation() {
@@ -246,7 +247,8 @@ function addToolResult(command, result, meta={}) {
 }
 
 async function send() {
-  const content = $('input').value.trim();
+  const submittedInput=$('input').value;
+  const content=submittedInput.trim();
   if (!content||sending||switching||attaching) return;
   sending=true;setComposerBusy(true);
   $('sendStatus').textContent = '正在提交…';
@@ -257,7 +259,7 @@ async function send() {
       method: 'POST', body: JSON.stringify({ content }),
     });
     userBubble(content,data.messageId||null);
-    $('input').value = '';
+    if($('input').value===submittedInput)$('input').value='';
     $('sendStatus').textContent = '';
     if(data.messageId&&data.routed==='queued')updateJob(data.messageId,'queued',data.connected);
     if(data.messageId&&data.routed==='stored')updateJob(data.messageId,'local');
@@ -270,7 +272,7 @@ async function send() {
       addMsg('note','仅保存：本班未配置教学连接器。可使用本地页面工具。');
     }
   } catch (e) {
-    $('input').value = content;
+    if($('input').value===submittedInput)$('input').value=submittedInput;
     $('sendStatus').textContent = `发送未确认：${e.message}。内容已保留；刷新记录核实后再重试。`;
     addMsg('note', `发送失败：${e.message}（输入已保留）`);
   } finally {
@@ -278,8 +280,10 @@ async function send() {
   }
 }
 $('sendBtn').onclick = send;
+$('input').addEventListener('compositionstart',()=>{composing=true;});
+$('input').addEventListener('compositionend',()=>{composing=false;});
 $('input').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !composing && e.keyCode!==229) { e.preventDefault(); send(); }
 });
 document.querySelectorAll('#quickChips button').forEach((b) => {
   b.onclick = () => { $('input').value = b.dataset.fill; $('input').focus(); };

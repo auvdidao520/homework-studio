@@ -207,6 +207,22 @@ function renderRecipients(students,variants) {
 function markDraftDirty() {
   draftDirty=true;invalidatePublication();$('publishBtn').disabled=true;
   $('saveContentBtn').disabled=false;$('contentStatus').textContent='有未保存的修改；保存后才能发布。';
+  $('tierPreview').textContent='保存修改后重新查看各层实际卷面。';
+}
+function renderTierPreview(variants) {
+  const wrap=$('tierPreview');wrap.innerHTML='';
+  for(const v of variants) {
+    const rows=draftRows.filter(i=>i.variantKey==='base'||i.variantKey===v.variant);
+    const details=document.createElement('details');details.className='card';details.setAttribute('data-tier',v.variant);
+    const summary=document.createElement('summary');
+    const mix=['基础','中等','困难'].map(k=>k+' '+rows.filter(i=>i.difficulty===k).length).join(' / ');
+    summary.textContent=(v.variant==='base'?'公共卷':v.variant+' 卷')+' · '+v.count+' 题（'+mix+'）';
+    details.appendChild(summary);
+    const order=document.createElement('ol');
+    for(const it of rows){const li=document.createElement('li');li.textContent=it.prompt+' · '+it.difficulty+(it.variantKey==='base'?' · 公共题':' · 本层专属');order.appendChild(li);}
+    details.appendChild(order);wrap.appendChild(details);
+  }
+  if(!variants.length)wrap.textContent='没有符合冻结配额的完整卷面，暂不能发布。';
 }
 function renderDraftRows() {
   $('detailItems').innerHTML=draftRows.map((it,i)=>`<div class="qrow" data-draft-row="${i}">
@@ -275,7 +291,7 @@ async function openDraft(id) {
   $('editorCard').style.display = 'none';
   $('detailCard').style.display = '';
   $('detailTitle').textContent = draft.title;
-  renderDraftRows();
+  renderDraftRows();renderTierPreview(publishableVariants);
 }
 
 function renderCompose() {
@@ -306,6 +322,9 @@ function renderCompose() {
           <div style="display:flex;gap:8px;margin-top:6px;align-items:center;flex-wrap:wrap">
             <label>截止时间 <input type="datetime-local" id="dueIn" style="width:200px"></label>
           </div>
+          <h4 style="margin-top:14px">各层实际卷面预览</h4>
+          <p class="muted">以下完整卷面包含公共题及本层专属题，题号从 1 开始。展开核对后再分配给学生。</p>
+          <div id="tierPreview" class="grid" style="gap:6px"></div>
           <h4 style="margin-top:14px">分配学生与卷面</h4>
           <p class="muted">逐位选择收件人及变体；base 为共享题。提示支持关闭时不向该生展示题目提示。未选学生不会收到。</p>
           <div style="display:flex;gap:8px;margin:6px 0">

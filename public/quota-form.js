@@ -47,7 +47,13 @@ function hsMountQuotaForm(root, { getClassId, onChanged=()=>{} }) {
       loaded={cid,quotas:result.quotas};fill(result.quotas);onChanged(result.quotas);
       field('quotaSaved').textContent='已保存班级默认。';
     }catch(e){if(version===epoch&&cid===getClassId())field('quotaErr').textContent=e.message;}
-    finally{saving=false;if(loaded&&loaded.cid===getClassId())busy(false);}
+    finally{
+      saving=false;
+      // A -> B -> A while PUT is pending may have loaded A before its commit.
+      // Refresh only the active original class; never overwrite the other class.
+      if(version!==epoch&&cid===getClassId())await load();
+      else if(loaded&&loaded.cid===getClassId())busy(false);
+    }
   };
   return {load};
 }

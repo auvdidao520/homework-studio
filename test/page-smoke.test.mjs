@@ -1146,3 +1146,23 @@ test('单班聊天无上下文下拉；多班不自动绑定和发送，业务�
     assert.ok(compose.$('hsClassSelect'));
   }finally{fx.server.close();}
 });
+
+test('切班往返期间保存默认配额，回到原班后必须重新读取实际提交的新值',async()=>{
+  const fx=await fixture();
+  try{
+    const teacher=fx.db.prepare("SELECT id FROM users WHERE role='teacher'").get(),other=A.createClass(fx.db,teacher.id,'另一个班');
+    const {$,sandbox}=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),ready:({$})=>$('totalIn')?.value==='8'&&!$('saveBtn').disabled});
+    let release,started;
+    const gate=new Promise(r=>release=r),hasStarted=new Promise(r=>started=r),original=sandbox.fetch;
+    sandbox.fetch=async(url,opts)=>{if(String(url).endsWith('/api/teacher/quotas')&&opts?.method==='PUT'){started();await gate;}return original(url,opts);};
+    $('totalIn').value='10';$('minIn').value='9';$('maxIn').value='12';
+    const saving=$('saveBtn').onclick();await hasStarted;
+    $('hsClassSelect').value=other.id;$('hsClassSelect').onchange();await sleep(80);
+    $('hsClassSelect').value=fx.cls.id;$('hsClassSelect').onchange();await sleep(80);
+    assert.equal($('totalIn').value,'8');assert.equal($('saveBtn').disabled,true);
+    release();await saving;
+    assert.equal($('totalIn').value,'10');assert.equal($('minIn').value,'9');assert.equal($('saveBtn').disabled,false);
+    const otherSettings=await fetch(fx.base+'/api/teacher/quotas?classId='+other.id,{headers:{authorization:'Bearer '+fx.tokT}}).then(r=>r.json());
+    assert.equal(otherSettings.quotas.total,8);
+  }finally{fx.server.close();}
+});

@@ -143,3 +143,24 @@ test('teacher edit after model proposal invalidates confirmation and preserves m
   assert.equal(fx.db.prepare('SELECT prompt FROM draft_items WHERE id=?').get(fx.rows[0].id).prompt,'Manual change');
   assert.equal(fx.checked(),1);
 });
+test('AI revision leaves unselected rows and unchanged fields byte-identical',async(t)=>{
+  const fx=await fixture(t);
+  fx.db.prepare('UPDATE draft_items SET prompt=?,exam_method=NULL WHERE id=?').run('  untouched  ',fx.rows[1].id);
+  fx.db.prepare('UPDATE drafts SET title=? WHERE id=?').run('  Synthetic  ',fx.id);
+  const before=fx.db.prepare('SELECT * FROM draft_items WHERE draft_id=? ORDER BY ordinal,id').all(fx.id);
+  const q=await fx.request(),event=(await fx.poll()).event,input=JSON.parse(event.text);
+  await fx.reply(event,response(input,[{itemId:fx.rows[0].id,prompt:'Revised prompt'}]));
+  const p=(await fx.view(q.proposalId)).proposal;
+  assert.equal(p.state,'pending');
+  assert.equal((await fx.call('/api/teacher/revision-proposals/'+p.id+'/confirm',fx.auth,{confirmation:p.confirmation})).http,200);
+  before[0].prompt='Revised prompt';
+  assert.deepEqual(fx.db.prepare('SELECT * FROM draft_items WHERE draft_id=? ORDER BY ordinal,id').all(fx.id),before);
+  assert.equal(fx.db.prepare('SELECT title FROM drafts WHERE id=?').get(fx.id).title,'  Synthetic  ');
+});
+test('queued revision expires without execution',async(t)=>{
+  const fx=await fixture(t),q=await fx.request();
+  const old=new Date(Date.now()-6*60*1000).toISOString();
+  fx.db.prepare('UPDATE ai_proposal_requests SET created_at=? WHERE job_id=?').run(old,q.proposalId);
+  assert.equal((await fx.view(q.proposalId)).proposal.state,'expired');
+  assert.equal(fx.checked(),0);
+});

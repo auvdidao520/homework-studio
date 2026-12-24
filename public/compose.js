@@ -250,7 +250,7 @@ async function loadRevisionProposal(id) {
   const panel=$('revisionProposalPanel');panel.hidden=false;panel.innerHTML='';
   const title=document.createElement('h3');title.textContent='AI 修订建议';panel.appendChild(title);
   const text=document.createElement('p');
-  text.textContent=({queued:'等待模型回复。原草稿未变。',pending:'仅为待确认建议，确认后才修改当前草稿；不会发布。',confirmed:'已应用修订。原版本已留痕。',discarded:'已放弃；没有修改草稿。',failed:'建议未通过校验；没有修改草稿。',stale:'草稿版本已改变，建议失效。'})[proposal.state]||'状态未知';
+  text.textContent=({queued:'等待模型回复。原草稿未变。',pending:'仅为待确认建议，确认后才修改当前草稿；不会发布。',confirmed:'已应用修订。原版本已留痕。',discarded:'已放弃；没有修改草稿。',failed:'建议未通过校验；没有修改草稿。',expired:'请求已超过等待时限；未修改草稿。可重新请求。',stale:'草稿版本已改变，建议失效。'})[proposal.state]||'状态未知';
   panel.appendChild(text);
   const labels={prompt:'题面',referenceAnswer:'教师参考答案',hint:'提示',itemType:'题型',difficulty:'难度',examMethod:'考法'};
   for(const row of proposal.diff||[]){

@@ -2,13 +2,14 @@
 // ever used to choose a teacher, class, or mutable resource.
 import {createHash,randomUUID} from 'node:crypto';
 import {isClassTeacher} from './accounts.mjs';
-import {validateItems,reviseDraftContent} from './build.mjs';
+import {validateItems} from './build.mjs';
 import {ToolError} from './tools/dispatch.mjs';
 
 const fail=(code,message)=>{throw new ToolError(code,message);};
 const own=(value,keys)=>value!==null&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).every(k=>keys.includes(k));
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const fields=['prompt','itemType','difficulty','examMethod','hint','referenceAnswer'];
+const columns={prompt:'prompt',itemType:'item_type',difficulty:'difficulty',examMethod:'exam_method',hint:'hint',referenceAnswer:'reference_answer'};
+const fields=Object.keys(columns);
 const asItem=row=>({id:row.id,prompt:row.prompt,itemType:row.item_type,difficulty:row.difficulty,examMethod:row.exam_method??'',hint:row.hint??'',referenceAnswer:row.reference_answer??'',goalId:row.goal_id??'',variantKey:row.variant_key});
 const time=()=>new Date().toISOString();
 const MAX_REQUEST_BYTES=48*1024;
@@ -69,21 +70,26 @@ function normalizedRevision(db,p,response) {
     !response.changes.length||response.changes.length>20)fail('invalid_proposal','模型未返回与当前请求绑定的合法修订建议');
   const {draft,rows,hash}=currentDraft(db,p.teacher_id,p.class_id,p.target_id);
   if(draft.revision!==p.base_version||hash!==p.snapshot_hash)fail('stale_draft','原草稿已更新或已发布，修订建议失效');
-  const selected=new Set(JSON.parse(p.selected_ids)),items=rows.map(asItem),map=new Map(items.map(x=>[x.id,x])),seen=new Set(),diff=[];
+  const selected=new Set(JSON.parse(p.selected_ids)),expectedRows=rows.map(row=>({...row})),map=new Map(expectedRows.map(x=>[x.id,x])),seen=new Set(),diff=[];
   for(const change of response.changes){
     if(!own(change,['itemId',...fields])||typeof change.itemId!=='string'||!selected.has(change.itemId)||seen.has(change.itemId)||!map.has(change.itemId))fail('invalid_proposal','提案只能修改本次选择的原题');
     seen.add(change.itemId);const item=map.get(change.itemId);const patches=[];
     for(const key of fields)if(Object.hasOwn(change,key)){
       const value=key==='prompt'&&typeof change[key]==='string'?change[key].trim():change[key],limit={prompt:8000,itemType:80,difficulty:8,examMethod:500,hint:2000,referenceAnswer:8000}[key];
       if(typeof value!=='string'||value.length>limit||(['prompt','itemType'].includes(key)&&!value.trim())||(key==='difficulty'&&!['基础','中等','困难'].includes(value)))fail('invalid_proposal','提案字段无效');
-      if(value!==item[key]){patches.push({field:key,before:item[key],after:value});item[key]=value;}
+      const column=columns[key],normalizedValue=key==='examMethod'&&!value?null:value;
+      if(normalizedValue!==item[column]){patches.push({field:key,before:item[column],after:normalizedValue});item[column]=normalizedValue;}
     }
-    if(patches.length)diff.push({itemId:item.id,ordinal:rows.find(r=>r.id===item.id).ordinal,variantKey:item.variantKey,changes:patches});
+    if(patches.length){
+      const classification=patches.filter(x=>['itemType','difficulty','examMethod'].includes(x.field));
+      if(classification.length){const final=JSON.parse(item.final_classification);for(const x of classification)final[x.field]=x.after;item.final_classification=JSON.stringify(final);}
+      diff.push({itemId:item.id,ordinal:item.ordinal,variantKey:item.variant_key,changes:patches});
+    }
   }
   if(!diff.length)fail('invalid_proposal','提案未产生实际变更');
-  const validation=validateItems(items,JSON.parse(draft.quotas));
+  const validation=validateItems(expectedRows.map(asItem),JSON.parse(draft.quotas));
   if(validation.length)fail('invalid_proposal','修订卷面未通过校验：'+validation.join('；'));
-  return {items,diff};
+  return {draft,rows,expectedRows,diff};
 }
 export function parseRevisionResponse(db,p,text){
   let response;try{response=JSON.parse(text);}catch{fail('invalid_proposal','模型未返回结构化修订建议');}
@@ -94,7 +100,7 @@ export function revisionProposalView(db,user,id){
   const p=proposalRequest(db,id);
   if(!p||p.kind!=='revision'||p.teacher_id!==user.id||!isClassTeacher(db,p.class_id,user.id))return null;
   const result=p.proposal_json?JSON.parse(p.proposal_json):null;
-  const state=p.state==='pending'&&!revisionStillCurrent(db,p)?'stale':p.state;
+  const state=p.state==='queued'&&Date.parse(p.created_at)<=Date.now()-5*60*1000?'expired':p.state==='pending'&&!revisionStillCurrent(db,p)?'stale':p.state;
   return {id:p.job_id,draftId:p.target_id,baseRevision:p.base_version,state,diff:result?.diff??[],
     confirmation:state==='pending'?result?.confirmation:undefined,applied:p.applied_json?JSON.parse(p.applied_json):null};
 }
@@ -109,9 +115,30 @@ export function confirmRevisionProposal(db,bridge,user,id,confirmation){
     if(p.state!=='pending')fail('invalid_state','没有待确认修订提案');
     // Same transaction covers old draft snapshot, editable items, version CAS,
     // and proposal consumption. A failed transaction leaves it pending.
-    const {items}=normalizedRevision(db,p,stored.response);
-    const draft=db.prepare('SELECT title FROM drafts WHERE id=?').get(p.target_id);
-    const applied=reviseDraftContent({db,actor:user,inTransaction:true},{draftId:p.target_id,expectedRevision:p.base_version,title:draft.title,items});
+    const {draft,rows,expectedRows,diff}=normalizedRevision(db,p,stored.response);
+    if(digest(diff)!==digest(stored.diff))fail('stale_draft','提案差异已变化，请重新查看');
+    const stamp=time();
+    db.prepare('INSERT INTO draft_revisions(draft_id,revision,snapshot,created_at) VALUES(?,?,?,?)').run(draft.id,draft.revision,JSON.stringify({draft,items:rows}),stamp);
+    const prior=new Map(rows.map(r=>[r.id,r]));
+    const allowed=new Set([...Object.values(columns),'final_classification']);
+    for(const expected of expectedRows){
+      const old=prior.get(expected.id);
+      const changed=Object.keys(expected).filter(k=>expected[k]!==old[k]);
+      if(changed.some(k=>!allowed.has(k)))fail('invalid_proposal','提案尝试更新未授权字段');
+      if(changed.length){
+        const updated=db.prepare('UPDATE draft_items SET '+changed.map(k=>k+'=?').join(',')+' WHERE draft_id=? AND id=?')
+          .run(...changed.map(k=>expected[k]),draft.id,expected.id);
+        if(updated.changes!==1)fail('stale_draft','原题已变化');
+      }
+    }
+    const updatedDraft=db.prepare("UPDATE drafts SET revision=revision+1,updated_at=? WHERE id=? AND teacher_id=? AND class_id=? AND revision=? AND status='draft'")
+      .run(stamp,draft.id,user.id,p.class_id,draft.revision);
+    if(updatedDraft.changes!==1)fail('stale_draft','草稿版本已改变');
+    const actualRows=db.prepare('SELECT * FROM draft_items WHERE draft_id=? ORDER BY ordinal,id').all(draft.id);
+    const actualDraft=db.prepare('SELECT * FROM drafts WHERE id=?').get(draft.id);
+    if(digest(actualRows)!==digest(expectedRows)||digest(actualDraft)!==digest({...draft,revision:draft.revision+1,updated_at:stamp}))
+      fail('invalid_proposal','实际全卷差异超出已确认变更');
+    const applied={draftId:draft.id,status:'draft',revision:draft.revision+1,itemCount:expectedRows.length,published:false};
     const updated=db.prepare("UPDATE ai_proposal_requests SET state='confirmed',applied_json=? WHERE job_id=? AND state='pending'").run(JSON.stringify(applied),id);
     if(updated.changes!==1)fail('stale_draft','修订提案已改变');
     db.exec('COMMIT');return applied;

@@ -217,14 +217,15 @@ function showArtifact(turn,result,artifact) {
   if(!result?.draftId||turn.artifacts.has(result.draftId))return;
   turn.artifacts.add(result.draftId);
   const card=document.createElement('div');card.className='draft-artifact';
-  const label=document.createElement('div');label.className='artifact-label';label.textContent=!artifact?'历史草稿记录':artifact.status==='published'?'已发布的作业':'草稿已保存';card.appendChild(label);
-  const title=document.createElement('strong');title.textContent=artifact?.title||'作业草稿';card.appendChild(title);
+  const header=document.createElement('div');header.className='artifact-header';
+  const title=document.createElement('strong');title.textContent=artifact?.title||'作业草稿';header.appendChild(title);
+  const label=document.createElement('span');label.className='artifact-label';label.textContent=!artifact?'历史草稿记录':artifact.status==='published'?'已发布的作业':'草稿已保存 · 未发布';header.appendChild(label);card.appendChild(header);
   if(artifact){
     const detail=document.createElement('div');detail.className='artifact-detail';
-    const tiers=artifact.papers.map(p=>(p.variant==='base'?'基础卷':p.variant+' 层')+' '+p.count+' 题');
-    detail.textContent=(artifact.sharedCount?'公共题 '+artifact.sharedCount+' 道 · ':'')+tiers.join(' · ');
+    const papers=artifact.papers,tiers=papers.map(p=>(p.variant==='base'?'基础卷':p.variant+' 层')+' '+p.count+' 题');
+    const compact=papers.length>1&&papers.every(p=>/^[A-Z]$/.test(p.variant)&&p.count===papers[0].count);
+    detail.textContent=(artifact.sharedCount?'公共题 '+artifact.sharedCount+' 道 · ':'')+(compact?'每生 '+papers[0].count+' 题（'+papers.map(p=>p.variant).join('/')+'）':tiers.join(' · '));
     card.appendChild(detail);
-    const total=document.createElement('div');total.className='artifact-total';total.textContent='题库共 '+artifact.itemCount+' 条';card.appendChild(total);
   }
   if(artifact?.assignmentId)appendLink(card,'/assignments.html?assignmentId='+encodeURIComponent(artifact.assignmentId),'查看已发布作业');else if(artifact?.status==='draft')appendLink(card,'/compose.html?draftId='+encodeURIComponent(result.draftId),'查看草稿并编辑');else if(artifact)appendLink(card,'/assignments.html','查看已发布作业');else{const unavailable=document.createElement('div');unavailable.textContent='当前草稿不可访问或不存在。';card.appendChild(unavailable);}
   turn.response.appendChild(card);

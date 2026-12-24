@@ -6,14 +6,14 @@
 <title>homework-studio · 教师会话</title>
 <link rel="stylesheet" href="/app.css">
 </head>
-<body>
+<body class="chat-page">
 <div class="shell">
   <aside class="sidebar" id="sidebar"></aside>
 
   <div class="main-col">
     <div class="topbar">
-      <button class="icon-btn" id="toggleSidebar" title="收起/展开左栏">☰</button>
-      <span class="title">教师会话</span>
+      <button class="icon-btn" id="toggleSidebar" title="收起/展开左栏"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M5.8 9h.4M5.8 12h.4"/></svg></button>
+      <span class="title">作业助手</span>
       
     </div>
 
@@ -36,7 +36,7 @@
         <div class="composer">
           <button class="attach-btn" id="attachBtn" title="添加本地附件（Vika 暂不读取附件内容）">＋</button>
           <input id="attach" type="file" hidden>
-          <textarea id="input" rows="1" placeholder="输入你想处理的作业任务…" aria-label="消息（Enter发送；Shift+Enter换行）" list="cmdList"></textarea>
+          <textarea id="input" rows="1" placeholder="输入消息…" aria-label="消息（Enter发送；Shift+Enter换行）" list="cmdList"></textarea>
           <datalist id="cmdList"></datalist>
           <button id="sendBtn">发送</button>
         </div>

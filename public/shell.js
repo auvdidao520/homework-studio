@@ -45,15 +45,26 @@ const HS_NAV = [
   ] },
 ];
 
+const HS_CHAT_ICONS={
+  chat:'<path d="M4 5h16v11H10l-5 4v-4H4z"/>',
+  compose:'<path d="M5 4h10l4 4v12H5zM14 4v5h5M8 13h8M8 17h5"/>',
+  dashboard:'<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 16v-4m4 4V8m4 8v-6"/>',
+  assignments:'<rect x="5" y="5" width="14" height="16" rx="2"/><path d="M9 5V3h6v2M8 12h8M8 16h6"/>',
+  notifications:'<path d="M18 9a6 6 0 0 0-12 0c0 5-2 6-2 7h16c0-1-2-2-2-7M10 20h4"/>',
+  classes:'<circle cx="10" cy="8" r="3"/><path d="M4 19v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2M16 5a3 3 0 0 1 0 6m2 2a4 4 0 0 1 3 4v2"/>',
+  criteria:'<circle cx="12" cy="12" r="8"/><path d="m8.5 12 2.5 2.5 4.5-5"/>',
+  quotas:'<path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="17" r="2" fill="currentColor"/>'
+};
+function hsChatIcon(key){return '<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">'+(HS_CHAT_ICONS[key]||'')+'</svg>';}
 function hsSidebarHtml(active, extraHtml = '') {
   const blocks = HS_NAV.map((b) => `
     <div class="nav-block"><h3>${b.block}</h3>
-      ${b.items.map((i) => `<button class="nav-item ${i.key === active ? 'active' : ''}" data-href="${i.href}"><span class="ic">${i.icon}</span>${i.label}</button>`).join('')}
+      ${b.items.map((i) => `<button class="nav-item ${i.key === active ? 'active' : ''}" data-href="${i.href}"><span class="ic">${active==='chat'?hsChatIcon(i.key):i.icon}</span>${i.label}</button>`).join('')}
     </div>`).join('');
   return `
     <div class="brand"><div class="logo">分</div><div><div class="name">分层作业</div><div class="tag">homework-studio</div></div></div>
     <div class="nav-block"><h3>上下文</h3>
-      <label style="padding:0 8px">当前班级（召回范围）
+      <label style="padding:0 8px">${active==='chat'?'当前班级':'当前班级（召回范围）'}
         <select id="hsClassSelect" style="margin-top:6px"></select>
       </label>
     </div>

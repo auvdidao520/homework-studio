@@ -11,7 +11,8 @@ import * as A from '../src/accounts.mjs';
 import * as C from '../src/criteria.mjs';
 import {createAppServer} from '../src/server.mjs';
 import {createDispatcher} from '../src/tools/dispatch.mjs';
-import {buildHandlers} from '../src/build.mjs';
+import {buildHandlers,MAX_DRAFT_ITEMS} from '../src/build.mjs';
+import {setQuotas} from '../src/config.mjs';
 import {assignHandlers} from '../src/assign.mjs';
 import {checkHandlers} from '../src/check.mjs';
 import {gradingHandlers} from '../src/grading.mjs';
@@ -47,6 +48,7 @@ function draftItems(itemId,goalId){
 
 test('teacher HTTP → connector → real Core route → actual check data → verified differentiated draft; no auto-publish', {timeout:30000},async(t)=>{
   const fx=fixture(),{db,cfg}=fx;
+  setQuotas(db,fx.cls.id,{total:8,minItems:8,maxItems:8});
   const server=createAppServer({db,vika:cfg});
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
   const origin='http://127.0.0.1:'+server.address().port,dir=await mkdtemp(join(tmpdir(),'hs-steps-'));
@@ -209,5 +211,31 @@ test('review evidence must match current judgments, actual per-tier quota, real 
   dispatcher.dispatch(teacher,'homework_check','correct',{answerId:answer.id,verdict:'correct',reason:'reviewed correction'},{classId:cls.id});
   assert.throws(()=>save(valid),/本次已判错题/);
   assert.equal(db.prepare("SELECT count(*) n FROM drafts WHERE status='draft'").get().n,0);
+  db.close();
+});
+
+
+test('fixed per-paper quotas 8/8 and 60/60 are compatible with two/three tiers and independent storage limit',()=>{
+  const {db,dispatcher,teacher,cls,source,goal}=fixture();
+  const command=JSON.parse(call('homework_check','review_summary',{}));
+  const review=executeWorkflow(db,dispatcher,teacher,cls.id,[],command);
+  const steps=[{status:'done',result_id:'trusted-review',result_json:JSON.stringify({ok:true,tool:'homework_check',action:'review_summary',result:review})}];
+  const save=(title,items)=>executeWorkflow(db,dispatcher,teacher,cls.id,steps,JSON.parse(call('homework_build','save_draft',{reviewId:'trusted-review',title,items})));
+  setQuotas(db,cls.id,{total:8,minItems:8,maxItems:8});
+  const fixed=save('Two 8-item papers',draftItems(source,goal.id));
+  assert.equal(fixed.itemCount,10);
+  const counts=(id)=>db.prepare('SELECT variant_key,COUNT(*) n FROM draft_items WHERE draft_id=? GROUP BY variant_key ORDER BY variant_key').all(id).map(r=>[r.variant_key,r.n]);
+  assert.deepEqual(counts(fixed.draftId),[['base',6],['challenge',2],['foundation',2]]);
+  setQuotas(db,cls.id,{total:60,minItems:60,maxItems:60});
+  const items=Array.from({length:MAX_DRAFT_ITEMS},(_,i)=>({prompt:'Eq '+i,itemType:'解答',difficulty:'基础',
+    variantKey:i<60?'A':i<120?'B':'C',sourceItemId:source,goalId:goal.id}));
+  const invoke=call('homework_build','save_draft',{reviewId:'trusted-review',title:'Three 60-item papers',items});
+  assert.ok(Buffer.byteLength(invoke,'utf8')<=65536,'compact boundary fits real connector bytes');
+  const full=save('Three 60-item papers',items);
+  assert.equal(full.itemCount,180);assert.deepEqual(counts(full.draftId),[['A',60],['B',60],['C',60]]);
+  assert.throws(()=>save('Too many',[...items,{...items[0],prompt:'One too many'}]),/保存前须引用/);
+  assert.throws(()=>save('Wrong per-tier',[...items.slice(0,179)]),/实际题量/);
+  // Independent storage cap does not relax an ordinary single-paper quota.
+  assert.throws(()=>dispatcher.dispatch(teacher,'homework_build','save_draft',{title:'One oversized paper',items:items.slice(0,61).map(i=>({...i,variantKey:'base'}))},{classId:cls.id}),/超过上限/);
   db.close();
 });

@@ -2,6 +2,7 @@
 // envelope is consumed only at the authenticated reply boundary; its genuine
 // dispatched result is returned as a new, explicitly service-authored event.
 import { ToolError } from './tools/dispatch.mjs';
+import { MAX_DRAFT_ITEMS } from './build.mjs';
 export const MAX_STEPS = 4;
 export const CALL_TYPE = 'homework.tool_call';
 const bad = message => { throw new ToolError('invalid_workflow',message); };
@@ -31,7 +32,8 @@ export function executeWorkflow(db, dispatcher, actor, classId, steps, call) {
     // No student identifiers, names, representative answers, grading quotes,
     // or free-text causes (which may contain raw student data). Counts are
     // actual latest-submission judgments; never infer mastery from blanks.
-    const items=r.items.slice(0,60).map(i=>({itemId:i.itemId,ordinal:i.ordinal,prompt:clip(i.prompt,120),
+    const ordered=[...r.items].sort((a,b)=>Number(b.wrongCount+b.partialCount>0)-Number(a.wrongCount+a.partialCount>0));
+    const items=ordered.slice(0,60).map(i=>({itemId:i.itemId,ordinal:i.ordinal,prompt:clip(i.prompt,120),
       promptTruncated:i.prompt.length>120,goalId:i.goalId??null,answeredCount:i.answeredCount,
       wrongCount:i.wrongCount,partialCount:i.partialCount,blank:i.blank,pending:i.pending,unjudgeable:i.unjudgeable}));
     return {assignmentId:r.assignmentId,title:clip(r.title,120),unit:r.unit,recipientCount:r.recipientCount,
@@ -42,7 +44,7 @@ export function executeWorkflow(db, dispatcher, actor, classId, steps, call) {
   }
   if(name==='homework_build.save_draft') {
     if(!checked||!exact(p,['reviewId','title','items'])||p.reviewId!==checked.id||!short(p.title,120)||
-      !Array.isArray(p.items)||!p.items.length||p.items.length>60) bad('保存前须引用同一请求的有效讲评结果');
+      !Array.isArray(p.items)||!p.items.length||p.items.length>MAX_DRAFT_ITEMS) bad('保存前须引用同一请求的有效讲评结果');
     const source=new Map(checked.result.items.filter(i=>i.wrongCount+i.partialCount>0).map(i=>[i.itemId,i]));
     if(!source.size) bad('讲评未发现已判错题，不能声称按错题生成');
     const variants=new Set();
@@ -63,13 +65,8 @@ export function executeWorkflow(db, dispatcher, actor, classId, steps, call) {
       return {...item,goalId:evidence.goalId};
     });
     if(variants.size<2) bad('分层草稿至少需要两个独立变体（base 为共有题）');
-    const currentContext=dispatcher.dispatch(actor,'homework_build','context',{unit:checked.result.unit,mode:'reinforcement'},{classId});
-    for(const key of variants) {
-      const count=items.filter(i=>i.variantKey==='base'||i.variantKey===key).length;
-      if(count<currentContext.quotas.minItems||count>currentContext.quotas.maxItems) bad('每个分层卷面的实际题量须符合班级上下限');
-    }
     // This uses the real existing save handler: class quotas, goal IDs, unique
-    // prompts, and difficulty requirements are checked before any draft insert.
+    // prompts, per-paper quotas, independent storage limit, and difficulty requirements are checked before any draft insert.
     return dispatcher.dispatch(actor,'homework_build','save_draft',
       {title:p.title,unit:checked.result.unit,mode:'reinforcement',items},{classId});
   }

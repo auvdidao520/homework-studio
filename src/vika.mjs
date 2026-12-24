@@ -147,7 +147,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       if (path !== 'reply') return [404,{}];
       const {id,key,text}=data;
       if (typeof id!=='string'||typeof key!=='string'||!key.length||key.length>512||
-          typeof text!=='string'||!text.trim()||text.length>65536) return [400,{error:'无效回执'}];
+          typeof text!=='string'||!text.trim()||Buffer.byteLength(text,'utf8')>65536) return [400,{error:'无效回执'}];
       // Both root and continuation IDs must resolve to a job in the bound
       // class. Model-supplied IDs do not select a principal, class, or route.
       const from=db.prepare('SELECT * FROM vika_tool_steps WHERE result_id=?').get(id);

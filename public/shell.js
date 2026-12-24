@@ -53,7 +53,7 @@ function hsSidebarHtml(active, extraHtml = '') {
   return `
     <div class="brand"><div class="logo">分</div><div><div class="name">分层作业</div><div class="tag">homework-studio</div></div></div>
     <div class="nav-block"><h3>上下文</h3>
-      <label style="padding:0 8px">${active==='chat'?'当前班级':'当前班级（召回范围）'}
+      <label style="padding:0 8px">当前班级（召回范围）
         <select id="hsClassSelect" style="margin-top:6px"></select>
       </label>
     </div>

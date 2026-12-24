@@ -127,7 +127,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
     db,
     handlers: [buildHandlers(), assignHandlers(), gradingHandlers(), checkHandlers()],
   });
-  const bridge = createBridge(db,vika);
+  const bridge = createBridge(db,vika,{dispatcher});
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const path = url.pathname;
@@ -565,7 +565,8 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           if (!Number.isSafeInteger(cursor) || cursor<0) return sendJson(res,400,{error:'无效游标'});
           const rows = db.prepare(`SELECT m.*,m.rowid AS seq,j.applied
             FROM messages m LEFT JOIN vika_jobs j ON j.reply_id=m.id
-            WHERE m.conversation_id=? AND m.rowid>? ${repliesOnly ? "AND m.role='assistant'" : ''}
+            LEFT JOIN vika_tool_steps s ON s.result_message_id=m.id
+            WHERE m.conversation_id=? AND m.rowid>? ${repliesOnly ? "AND (m.role='assistant' OR s.result_message_id IS NOT NULL)" : ''}
             ORDER BY m.rowid`).all(conv.id,cursor);
           return sendJson(res, 200, {
             ...bridge.delivery(conv), messages: rows.map((m) => ({

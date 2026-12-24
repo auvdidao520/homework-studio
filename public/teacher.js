@@ -92,15 +92,12 @@ async function loadHistory(onlyReplies=false) {
           } catch(e) { addMsg('note',e.message); button.disabled=false; }
         };
         bubble.appendChild(button);
+      } else if (m.role === 'tool') {
+        try { const t=JSON.parse(m.content);addToolResult(TOOL_LABEL[t.tool]||t.tool,t.result); } catch { /* 损坏记录 */ }
       } else if(onlyReplies) continue;
       else if (m.role === 'user') {
         if (m.content) addMsg('user', m.content);
         for (const a of m.attachments || []) addMsg('user', `📎 附件：${a.name}（${a.size} 字节，已随会话保存）`);
-      } else if (m.role === 'tool') {
-        try {
-          const t = JSON.parse(m.content);
-          addToolResult(TOOL_LABEL[t.tool] || t.tool, t.result);
-        } catch { /* 损坏的历史工具消息跳过 */ }
       }
     }
     for(const e of expired) if(!shownExpired.has(e.id)) {

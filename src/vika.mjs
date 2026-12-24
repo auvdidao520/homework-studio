@@ -3,14 +3,18 @@
 // supplied by a runtime or the browser to select a principal.
 import { timingSafeEqual, randomUUID, createHash } from 'node:crypto';
 import { isClassTeacher } from './accounts.mjs';
+import { workflowCall, executeWorkflow, MAX_STEPS } from './vika-workflow.mjs';
+import { ToolError } from './tools/dispatch.mjs';
 import { parseDueAt } from './assign.mjs';
 import { TOOL_DEFINITIONS } from './tools/definitions.mjs';
 
 export function bridgeConfig(env) {
   const fields = [env.HS_VIKA_TOKEN, env.HS_VIKA_TEACHER, env.HS_VIKA_CLASS];
-  if (!fields.some(Boolean)) return null;
+  const auto=env.HS_VIKA_AUTO_DRAFT;
+  if (auto!==undefined && !['','0','1'].includes(auto)) throw Error('HS_VIKA_AUTO_DRAFT must be 0 or 1');
+  if (!fields.some(Boolean) && auto!=='1') return null;
   if (!/^[!-~]{32,512}$/.test(fields[0] || '') || !fields[1] || !fields[2]) throw Error('Incomplete HS_VIKA_* configuration');
-  return { token: fields[0], teacher: fields[1], classroom: fields[2] };
+  return { token: fields[0], teacher: fields[1], classroom: fields[2], autoDraft:auto==='1' };
 }
 
 const permitted = new Set(['homework_check.review_summary', 'homework_build.save_draft', 'homework_assign.publish']);
@@ -67,7 +71,7 @@ function publication(db, teacher, classId, p) {
   return {...plan,confirmation};
 }
 
-export function createBridge(db, cfg, { now=Date.now }={}) {
+export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
   let lastPoll = 0;
   const scope = (teacher, classroom) => !!cfg && teacher === cfg.teacher && classroom === cfg.classroom
     && isClassTeacher(db, classroom, teacher);
@@ -78,6 +82,19 @@ export function createBridge(db, cfg, { now=Date.now }={}) {
   };
   const scopeSql = ' JOIN messages m ON m.id=j.id JOIN conversations c ON c.id=m.conversation_id WHERE c.teacher_id=? AND c.class_id=? ';
   const replyMessage = db.prepare('INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES(?,?,?,?,?)');
+  const stepsFor=id=>db.prepare('SELECT * FROM vika_tool_steps WHERE job_id=? ORDER BY ordinal').all(id);
+  const rootFor=id=>db.prepare('SELECT j.*,m.conversation_id,m.content,m.created_at,c.teacher_id,c.class_id FROM vika_jobs j'+scopeSql+' AND j.id=?').get(cfg.teacher,cfg.classroom,id);
+  const cutoff=()=>new Date(now()-DELIVERY_WINDOW_MS).toISOString();
+  function finish(row,eventId,key,text,input=text) {
+    const rid=randomUUID();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      replyMessage.run(rid,row.conversation_id,'assistant',text,new Date(now()).toISOString());
+      db.prepare('UPDATE vika_jobs SET reply=?,delivery_key=?,reply_id=?,reply_event_id=?,reply_input=? WHERE id=?').run(text,key,rid,eventId,input,row.id);
+      db.exec('COMMIT');
+    } catch(e){db.exec('ROLLBACK');throw e;}
+    return [200,{message_id:rid}];
+  }
   return {
     scope, authorized,
     queue(id) { db.prepare('INSERT INTO vika_jobs(id) VALUES(?)').run(id); return lastPoll!==0 && now()-lastPoll < 15000; },
@@ -98,28 +115,87 @@ export function createBridge(db, cfg, { now=Date.now }={}) {
       if (path === 'health') return [200,{ok:true}];
       if (path === 'poll') {
         lastPoll = now();
-        const row = db.prepare('SELECT j.id,m.content,m.created_at,m.conversation_id,c.teacher_id FROM vika_jobs j'+scopeSql+
-          ' AND j.reply IS NULL AND j.lease_until<=? AND m.created_at>? ORDER BY j.lease_until,m.rowid LIMIT 1').get(cfg.teacher,cfg.classroom,lastPoll,new Date(lastPoll-DELIVERY_WINDOW_MS).toISOString());
-        if (!row) return [200,{event:null}];
-        // No inbound ACK in 0.2. Stable id on every lease renewal allows Core deduplication.
+        // One in-flight root per bound teacher/class, including across browser
+        // conversations. Otherwise a newer message may invalidate the Core's
+        // freshness fence before its prior tool call has been answered.
+        const next=db.prepare('SELECT j.id FROM vika_jobs j'+scopeSql+
+          ' AND j.reply IS NULL AND m.created_at>? ORDER BY CASE WHEN j.lease_until<>0 THEN 0 ELSE 1 END,m.rowid LIMIT 1')
+          .get(cfg.teacher,cfg.classroom,cutoff());
+        if(!next) return [200,{event:null}];
+        const row=rootFor(next.id);
+        const latest=stepsFor(row.id).at(-1);
+        if(latest && !cfg.autoDraft) {
+          finish(row,latest.event_id,'disabled:'+latest.event_id,'工作台：已停用自动流程，不再发送工具结果；请检查作业看板。');
+          return [200,{event:null}];
+        }
+        if(latest?.status==='pending') {
+          // SQLite handler may have committed before process interruption; no
+          // retry can prove it didn't. Close without inventing a result.
+          return [200,{event:null}];
+        }
+        if(latest) {
+          if(latest.lease_until>lastPoll) return [200,{event:null}];
+          db.prepare('UPDATE vika_tool_steps SET lease_until=? WHERE event_id=?').run(lastPoll+60000,latest.event_id);
+          return [200,{event:{id:latest.result_id,text:latest.result_json,at:latest.created_at,
+            conversationId:row.conversation_id,teacherId:row.teacher_id,toolResult:true}}];
+        }
+        if(row.lease_until>lastPoll) return [200,{event:null}];
         db.prepare('UPDATE vika_jobs SET lease_until=? WHERE id=?').run(lastPoll+60000,row.id);
-        return [200,{event:{id:row.id,text:row.content,at:Date.parse(row.created_at),conversationId:row.conversation_id,teacherId:row.teacher_id}}];
+        return [200,{event:{id:row.id,text:row.content,at:Date.parse(row.created_at),
+          conversationId:row.conversation_id,teacherId:row.teacher_id,automation:cfg.autoDraft===true}}];
       }
       if (path !== 'reply') return [404,{}];
-      const {id, key, text} = data;
-      if (typeof id!=='string' || typeof key!=='string' || !key.length || key.length>512 ||
-          typeof text!=='string' || !text.trim() || text.length>65536) return [400,{error:'无效回执'}];
-      const row=db.prepare('SELECT j.*,m.conversation_id FROM vika_jobs j'+scopeSql+' AND j.id=?').get(cfg.teacher,cfg.classroom,id);
-      if (!row || !row.lease_until) return [404,{error:'非本接入的已投递请求'}];
-      if (row.reply !== null) return row.delivery_key===key && row.reply===text ? [200,{message_id:row.reply_id}] : [409,{error:'回执不一致'}];
-      const rid=randomUUID();
+      const {id,key,text}=data;
+      if (typeof id!=='string'||typeof key!=='string'||!key.length||key.length>512||
+          typeof text!=='string'||!text.trim()||text.length>65536) return [400,{error:'无效回执'}];
+      // Both root and continuation IDs must resolve to a job in the bound
+      // class. Model-supplied IDs do not select a principal, class, or route.
+      const from=db.prepare('SELECT * FROM vika_tool_steps WHERE result_id=?').get(id);
+      const row=rootFor(from?.job_id??id);
+      if(!row||!(from?from.lease_until:row.lease_until)) return [404,{error:'非本接入的已投递请求'}];
+      const replay=db.prepare('SELECT * FROM vika_tool_steps WHERE event_id=? AND job_id=?').get(id,row.id);
+      if(replay) {
+        return replay.delivery_key===key&&replay.call_json===text ? [200,{message_id:replay.receipt_id}] : [409,{error:'回执不一致'}];
+      }
+      if(row.reply!==null) return (row.reply_event_id??row.id)===id&&row.delivery_key===key&&(row.reply_input??row.reply)===text
+        ? [200,{message_id:row.reply_id}] : [409,{error:'回执不一致'}];
+      const steps=stepsFor(row.id);
+      if(id!==(steps.at(-1)?.result_id??row.id)) return [409,{error:'请求已进入下一轮'}];
+      const call=workflowCall(text);
+      if(!call) return finish(row,id,key,text);
+      if(row.created_at<=cutoff()||!cfg.autoDraft||!dispatcher||steps.length>=MAX_STEPS) {
+        return finish(row,id,key,'工作台：自动工具流程已停用、超时或达到轮次上限；未执行此操作。',text);
+      }
+      const step={receipt:randomUUID(),resultId:randomUUID()};
+      // A durable reservation precedes the business handler. If the process
+      // dies after a draft commit, it is deliberately unknown, never retried.
+      db.prepare("INSERT INTO vika_tool_steps(event_id,job_id,ordinal,delivery_key,call_json,status,receipt_id,result_id,created_at) VALUES(?,?,?,?,?,'pending',?,?,?)")
+        .run(id,row.id,steps.length+1,key,text,step.receipt,step.resultId,now());
+      let outcome;
+      const tool=typeof call.tool==='string'&&call.tool.length<60?call.tool:'invalid';
+      const action=typeof call.action==='string'&&call.action.length<60?call.action:'invalid';
+      try {
+        const actor=db.prepare("SELECT id,role FROM users WHERE id=? AND role='teacher'").get(cfg.teacher);
+        const result=executeWorkflow(db,dispatcher,actor,cfg.classroom,steps,call);
+        outcome={ok:true,result};
+      } catch(e) {
+        if(!(e instanceof ToolError)) throw e; // reserved pending, outcome unknown
+        outcome={ok:false,error:e.code,message:String(e.message).slice(0,500)};
+      }
+      const result={type:'homework.tool_result',version:1,resultId:step.resultId,requestId:row.id,
+        tool,action,...outcome};
+      const messageId=randomUUID();
       db.exec('BEGIN IMMEDIATE');
       try {
-        replyMessage.run(rid,row.conversation_id,'assistant',text,new Date().toISOString());
-        db.prepare('UPDATE vika_jobs SET reply=?,delivery_key=?,reply_id=? WHERE id=?').run(text,key,rid,id);
+        // The page sees the platform result itself, not a model's claim.
+        replyMessage.run(messageId,row.conversation_id,'tool',
+          JSON.stringify({tool,action,result:outcome.ok?outcome.result:{error:outcome.error,message:outcome.message}}),
+          new Date(now()).toISOString());
+        db.prepare("UPDATE vika_tool_steps SET status='done',result_json=?,result_message_id=? WHERE event_id=?")
+          .run(JSON.stringify(result),messageId,id);
         db.exec('COMMIT');
-      } catch(e){ db.exec('ROLLBACK'); throw e; }
-      return [200,{message_id:rid}];
+      } catch(e){db.exec('ROLLBACK');throw e;}
+      return [200,{message_id:step.receipt}];
     },
     confirm(user,conv,id,dispatcher,confirmation) {
       if (!scope(user.id,conv.class_id)) return [403,{}];

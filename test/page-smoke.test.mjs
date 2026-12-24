@@ -16,6 +16,7 @@ import { buildHandlers } from '../src/build.mjs';
 import { assignHandlers } from '../src/assign.mjs';
 import { gradingHandlers } from '../src/grading.mjs';
 import { checkHandlers } from '../src/check.mjs';
+import {submitAnswers} from '../src/submissions.mjs';
 import { createAppServer } from '../src/server.mjs';
 
 // vm 里 async boot 抛错不会同步冒出来，而是变成未捕获的 rejection；
@@ -299,7 +300,7 @@ function makeStorage(initial = {}) {
   };
 }
 
-async function fixture(bridgeToken) {
+async function fixture(bridgeToken,autoDraft=false) {
   const db = openDb(':memory:');
   importQuestionBank(db);
   const t = A.createUser(db, { role: 'teacher', username: 't1', displayName: '师一', password: 'pw1' });
@@ -312,7 +313,7 @@ async function fixture(bridgeToken) {
   const items = Array.from({ length: 8 }, (_, i) => ({ prompt: `题 ${i + 1}`, itemType: '解答', difficulty: '基础' }));
   const draft = d.dispatch(t, 'homework_build', 'save_draft', { title: '练习', unit: '一元一次方程', items }, { classId: cls.id });
   d.dispatch(t, 'homework_assign', 'publish', { draftId: draft.draftId }, { classId: cls.id });
-  const server = createAppServer({ db, vika: bridgeToken ? {teacher:t.id,classroom:cls.id,token:bridgeToken} : null });
+  const server = createAppServer({ db, vika: bridgeToken ? {teacher:t.id,classroom:cls.id,token:bridgeToken,autoDraft} : null });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   const login = async (u, p) => (await (await fetch(`${base}/api/login`, {
@@ -594,5 +595,40 @@ test('教师聊天真实页面：发送、查看 AI 建议、确认保存草稿�
     assert.match($('messages').textContent,/结果未知/);
     assert.match($('messages').textContent,/不会自动重做/);
 
+  } finally {fx.server.close();}
+});
+
+
+test('教师实际会话脚本：自动讲评结果和已存草稿可见，不自动发布',async()=>{
+  const token='test-only-automatic-workflow-token';
+  const fx=await fixture(token,true);
+  try {
+    const teacher=fx.db.prepare("SELECT id,role FROM users WHERE role='teacher'").get();
+    const student=fx.db.prepare("SELECT id FROM users WHERE role='student'").get();
+    const assignment=fx.db.prepare('SELECT id FROM assignments LIMIT 1').get();
+    const item=fx.db.prepare('SELECT id FROM assignment_items WHERE assignment_id=? ORDER BY ordinal LIMIT 1').get(assignment.id);
+    submitAnswers(fx.db,student.id,assignment.id,{[item.id]:'Incorrect answer'});
+    const d=createDispatcher({db:fx.db,handlers:[buildHandlers(),assignHandlers(),gradingHandlers(),checkHandlers()]});
+    const answer=fx.db.prepare('SELECT id FROM answers LIMIT 1').get();
+    d.dispatch(teacher,'homework_check','manual_judge',{answerId:answer.id,verdict:'wrong',cause:'synthetic error'},{classId:fx.cls.id});
+    const {doc,$}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),
+      ready:({$})=>!$('chatView').hidden && $('cmdList').innerHTML.includes('/check')});
+    const post=async(path,body)=>(await fetch(fx.base+'/api/vika/'+path,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)})).json();
+    const call=(tool,action,params)=>JSON.stringify({type:'homework.tool_call',version:1,tool,action,params});
+    $('input').value='看看错题并出两份分层作业';await $('sendBtn').onclick();
+    let e=(await post('poll',{})).event;
+    await post('reply',{id:e.id,key:'check',text:call('homework_check','review_summary',{})});
+    e=(await post('poll',{})).event;
+    const r=JSON.parse(e.text);assert.ok(r.ok);
+    const items=Array.from({length:10},(_,i)=>({prompt:'新题'+i,itemType:'解答',difficulty:'基础',sourceItemId:item.id,variantKey:i<6?'base':i<8?'support':'challenge'}));
+    await post('reply',{id:e.id,key:'save',text:call('homework_build','save_draft',{reviewId:r.resultId,title:'自动分层草稿',items})});
+    e=(await post('poll',{})).event;
+    const saved=JSON.parse(e.text);assert.ok(saved.ok);
+    await post('reply',{id:e.id,key:'end',text:'已根据错题保存草稿，尚未发布'});
+    for(let i=0;i<100&&!$('messages').textContent.includes('草稿已保存');i++) await sleep(60);
+    assert.match($('messages').textContent,/应交 1 人 · 已交 1 人/);
+    assert.match($('messages').textContent,/草稿已保存/);
+    assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE id=?").get(saved.result.draftId).status,'draft');
+    assert.equal(fx.db.prepare("SELECT count(*) n FROM assignments WHERE draft_id=?").get(saved.result.draftId).n,0);
   } finally {fx.server.close();}
 });

@@ -29,8 +29,10 @@ async function poll() {
   try {
     const {event:e}=await api('poll');
     if (e && g===generation && timer) write({type:'EVENT',id:e.id,connector:name,instance:name,kind:'message.created',
-      occurred_at:e.at,subject:{type:'message',id:e.id},content:{text:e.text},
-      actor:{type:'user',id:e.teacherId},conversation:{type:'p2p',id:e.conversationId},
+      occurred_at:e.at,subject:{type:'message',id:e.id},content:{title:e.toolResult?'Homework Studio authenticated tool result':e.automation?'Homework Studio automatic workflow enabled':'Homework Studio manual confirmation mode',text:e.text},
+      actor:e.toolResult?{type:'app',id:'homework-studio-tool-results',name:'Homework Studio tool service'}:{type:'user',id:e.teacherId},
+      conversation:{type:'p2p',id:e.conversationId},
+      data:e.toolResult?{homework_tool_result:true}:{homework_automation:e.automation===true},
       message:{type:'text',id:e.id},
       reply_route:{action:'message.reply',input:{message_id:e.id}}});
   } catch { if (timer && g===generation) console.error('Homework Studio poll unavailable'); } finally {polling=false;}

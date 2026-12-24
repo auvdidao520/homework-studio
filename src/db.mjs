@@ -242,6 +242,20 @@ export const MIGRATIONS = [
       reply_id TEXT UNIQUE REFERENCES messages(id), reply TEXT, delivery_key TEXT, applied TEXT
     ); CREATE INDEX vika_pending ON vika_jobs(lease_until) WHERE reply IS NULL;`,
   },
+  {
+    version: 7, name: 'vika-tool-roundtrip',
+    sql: `ALTER TABLE vika_jobs ADD COLUMN reply_event_id TEXT;
+    ALTER TABLE vika_jobs ADD COLUMN reply_input TEXT;
+    CREATE TABLE vika_tool_steps (
+      event_id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES vika_jobs(id),
+      ordinal INTEGER NOT NULL, delivery_key TEXT NOT NULL, call_json TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('pending','done')),
+      receipt_id TEXT UNIQUE NOT NULL, result_id TEXT UNIQUE NOT NULL,
+      result_json TEXT, result_message_id TEXT UNIQUE REFERENCES messages(id),
+      created_at INTEGER NOT NULL, lease_until INTEGER NOT NULL DEFAULT 0,
+      UNIQUE(job_id,ordinal)
+    );`,
+  },
 ];
 
 export function openDb(path) {

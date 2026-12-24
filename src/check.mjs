@@ -70,7 +70,9 @@ function reviewSummary(ctx, { assignmentId } = {}) {
         })),
       }));
     return {
-      itemId: item.id, ordinal: item.ordinal, prompt: item.prompt,
+      itemId: item.id, ordinal: item.ordinal, prompt: item.prompt, goalId:item.goal_id,
+      wrongCount:answers.filter(x=>x.judgment?.verdict==='wrong').length,
+      partialCount:answers.filter(x=>x.judgment?.verdict==='partial').length,
       answeredCount: answers.length, blank, pending, unjudgeable, groups: topGroups,
     };
   });
@@ -93,7 +95,7 @@ function reviewSummary(ctx, { assignmentId } = {}) {
   }
 
   return {
-    assignmentId: a.id, title: a.title, status: a.status,
+    assignmentId: a.id, title: a.title, status: a.status, unit:a.unit,
     dueAt: a.due_at ?? null, expired: assignmentExpired(a),
     recipientCount: recipients.length, submittedCount: latest.size,
     items: itemSummaries, priorityReview: priority,

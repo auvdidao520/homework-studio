@@ -299,7 +299,7 @@ function makeStorage(initial = {}) {
   };
 }
 
-async function fixture() {
+async function fixture(bridgeToken) {
   const db = openDb(':memory:');
   importQuestionBank(db);
   const t = A.createUser(db, { role: 'teacher', username: 't1', displayName: '师一', password: 'pw1' });
@@ -312,7 +312,7 @@ async function fixture() {
   const items = Array.from({ length: 8 }, (_, i) => ({ prompt: `题 ${i + 1}`, itemType: '解答', difficulty: '基础' }));
   const draft = d.dispatch(t, 'homework_build', 'save_draft', { title: '练习', unit: '一元一次方程', items }, { classId: cls.id });
   d.dispatch(t, 'homework_assign', 'publish', { draftId: draft.draftId }, { classId: cls.id });
-  const server = createAppServer({ db });
+  const server = createAppServer({ db, vika: bridgeToken ? {teacher:t.id,classroom:cls.id,token:bridgeToken} : null });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   const login = async (u, p) => (await (await fetch(`${base}/api/login`, {
@@ -548,4 +548,27 @@ test('S10 冒烟网自证：把出题页的 hsInitShell 换成不存在的 hsMou
     assert.ok(threw, '换成不存在的接口后冒烟必须失败，否则这张网是摆设');
     assert.match(threw.message, /hsMount|未就绪|未捕获错误/, '失败原因应指向不存在的接口或未就绪');
   } finally { fx.server.close(); }
+});
+
+test('教师聊天真实页面：发送、查看 AI 建议、确认保存草稿而不发布',async()=>{
+  const token='dedicated-test-connector-token-not-production';
+  const fx=await fixture(token);
+  try {
+    const {doc,$}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),
+      ready:({$})=>!$('chatView').hidden && $('cmdList').innerHTML.includes('/check')});
+    const post=async(path,body)=>(await fetch(fx.base+'/api/vika/'+path,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)})).json();
+    $('input').value='拟一份分层作业'; await $('sendBtn').onclick();
+    const {event}=await post('poll',{}); assert.equal(event.text,'拟一份分层作业');
+    const items=Array.from({length:8},(_,i)=>({prompt:'Q'+i,itemType:'解答',difficulty:'基础'}));
+    await post('reply',{id:event.id,key:'ui-check',text:JSON.stringify({tool:'homework_build',action:'save_draft',params:{title:'测试提议',items}})});
+    const until=Date.now()+8000; let button;
+    while (Date.now()<until && !button) {
+      button=doc.querySelectorAll('#messages button').find(x=>x.textContent.includes('确认执行'));
+      if (!button) await sleep(60);
+    }
+    assert.ok(button,'收到有审阅按钮的提议');
+    assert.equal(fx.db.prepare("SELECT count(*) AS n FROM drafts WHERE title='测试提议'").get().n,0);
+    await button.onclick();
+    assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE title='测试提议'").get().status,'draft');
+  } finally {fx.server.close();}
 });

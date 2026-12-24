@@ -70,7 +70,7 @@ test('TC2 自然语言只落库不假装执行；切班后 /check 召回范围�
   const nl = await call(fx.base, `/api/conversations/${convB.data.conversation.id}/messages`, {
     method: 'POST', token: fx.token, body: { content: '看看最近的作业' },
   });
-  assert.equal(nl.data.routed, 'vika');
+  assert.equal(nl.data.routed, 'stored');
   assert.equal(nl.data.toolResult, null);
   // 二班没有已发布作业 → /check 在该班范围下找不到作业
   const chk = await call(fx.base, `/api/conversations/${convB.data.conversation.id}/messages`, {

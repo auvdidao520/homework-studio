@@ -87,3 +87,20 @@ npm test   # node --test，跑 test/ 下全部测试（含页面启动冒烟）
 旧平台（8080 证据工作台等四个旧入口、旧页面、旧数据库）已于 I-15 统一归档至
 `archive/`（只读），主线不再引用；`npm start` 即新平台服务 `src/server.mjs`。
 旧平台的完整说明在 archive/docs/legacy-platform-readme.md。
+
+## 接入已有 OVSA / Vika 部署（可选）
+
+通用的 [外部连接器 0.2](https://github.com/volcengine/OpenViking/blob/af644c391375898692b8bdd3c16be9e9e8f67561/superagent/docs/external-connector.md)，不是某个 Bot 的私有 API。**由连接器向工作台拉取消息**；不用公开 OVSA 端口，也不用在工作台启动模型 CLI。未配置时自然语言只保存，三个斜杠命令照常使用。
+
+1. 为教学配一个**独立 Core/agent 身份**，独立工作目录、数据目录和最小权限 OV 用户。可复用同一安装、OV 服务和模型供应商；不要复用个人 Core 的数据、会话、工具或 IM 凭据。[同一个 Core 的所有连接器共享会话](https://github.com/volcengine/OpenViking/blob/af644c391375898692b8bdd3c16be9e9e8f67561/superagent/docs/connector-protocol.md)。选无 shell/个人文件/跨空间检索能力的受限教学运行环境；不具备隔离条件就不要启用。此版每个工作台绑定一位教师、一个班级，不是多租户网关。
+2. 工作台进程设置 `HS_VIKA_TEACHER` 和 `HS_VIKA_CLASS` 为班级所属的真实教师和班级 ID，`HS_VIKA_TOKEN` 为专用随机口令（例如本地生成 32 随机字节的十六进制串）。只保存在受保护的服务配置中；不要放入前端、仓库或提交命令参数。重启工作台以生效。
+3. 将 `scripts/vika-connector.mjs` 和 `docs/vika-prompt.md` 安装在教育 agent 可访问的位置，按以下片段给该 agent 的 `externalConnectors` **追加**一项，并把同一 id 加入其 `connectors`。保留教学环境现有的主通道。此适配器只支持对已投递消息做定向回复，不能作发主动通知的主通道，不接收个人 IM。请使用机器上的实际绝对路径：
+
+   ```json
+   {"id":"homework","command":"/usr/bin/node","args":["/srv/homework/scripts/vika-connector.mjs","/run/secrets/homework-connector.json"],"prompt":"/srv/homework/docs/vika-prompt.md"}
+   ```
+
+   第二个参数是仅连接器可读、权限 0600 的配置文件，内容形如 `{"url":"https://<工作台内网域名>","token":"<与工作台相同的专用令牌>"}`。地址必须是工作台根地址，不是 OV 数据库 URL；同机可用 `http://127.0.0.1:<工作台端口>`。工作台默认只监听回环；跨机用受控的 HTTPS 反代或私有隧道，不要把数据库、管理端口或接口直接暴露到公网。重启**教育 agent**加载连接器；不用重启个人服务。
+4. 用绑定教师登录，选绑定班级，在教师聊天页发一句普通消息。“已排队”不代表执行完成；浏览器会显示回执。可让 AI 提出查看班级讲评、保存草稿或发布指定草稿的操作：参数先展示，点击确认后才调用平台已有业务逻辑。未授权的动作仅为文本，绝不会执行。不会把成绩、附件、全班名册或工具结果自动回传模型。没有模型凭据、模型没答复或连接器离线时，不会伪造回复。
+
+停用：移除工作台三个环境变量并重启，移除教学 agent 对应连接器。未完成的队列保留；重新绑定同一身份后可能继续投递。令牌轮换需更新两端。这里验证的是平台、协议进程与回执的集成，不代表任一生产模型或 IM 已实测。

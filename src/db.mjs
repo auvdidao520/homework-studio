@@ -235,6 +235,13 @@ export const MIGRATIONS = [
     CREATE INDEX idx_notifications_user ON notifications(user_id, read_at);
     `,
   },
+  {
+    version: 6, name: 'vika-message-delivery',
+    sql: `CREATE TABLE vika_jobs (
+      id TEXT PRIMARY KEY REFERENCES messages(id), lease_until INTEGER NOT NULL DEFAULT 0,
+      reply_id TEXT UNIQUE REFERENCES messages(id), reply TEXT, delivery_key TEXT, applied TEXT
+    ); CREATE INDEX vika_pending ON vika_jobs(lease_until) WHERE reply IS NULL;`,
+  },
 ];
 
 export function openDb(path) {

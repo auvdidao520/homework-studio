@@ -1,5 +1,6 @@
 // 平台唯一服务端（I-12 起）：node:http，无框架。
 // 本 Issue 落地学生端 API 与页面；教师会话页在 I-13 扩展同一服务。
+import { bridgeConfig, createBridge, proposal } from './vika.mjs';
 import { createServer } from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
 import { join, extname } from 'node:path';
@@ -121,15 +122,23 @@ export function parseSlashCommand(content) {
   }
 }
 
-export function createAppServer({ db, uploadDir = 'data/uploads', loginThrottle = createLoginThrottle(LOGIN_THROTTLE) }) {
+export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeConfig(process.env), loginThrottle = createLoginThrottle(LOGIN_THROTTLE) }) {
   const dispatcher = createDispatcher({
     db,
     handlers: [buildHandlers(), assignHandlers(), gradingHandlers(), checkHandlers()],
   });
+  const bridge = createBridge(db,vika);
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const path = url.pathname;
     try {
+      if (path.startsWith('/api/vika/')) {
+        if (!vika) return sendJson(res,404,{});
+        if (!bridge.authorized(req.headers.authorization)) return sendJson(res,401,{error:'Unauthorized'});
+        if (req.method !== 'POST') return sendJson(res,405,{});
+        const [status,data] = bridge.handle(path.slice('/api/vika/'.length),await readJson(req));
+        return sendJson(res,status,data);
+      }
       if (req.method === 'POST' && path === '/api/login') {
         const { username, password } = await readJson(req);
         // 登录限流（I-37）：按「账号+来源」计连续失败，锁定期间连正确密码也拒
@@ -539,15 +548,31 @@ export function createAppServer({ db, uploadDir = 'data/uploads', loginThrottle 
           const rows = db.prepare('SELECT * FROM conversations WHERE teacher_id = ? ORDER BY created_at DESC').all(user.id);
           return sendJson(res, 200, { conversations: rows });
         }
+        const confirmMatch = /^\/api\/conversations\/([\w-]+)\/confirm\/([\w-]+)$/.exec(path);
+        if (req.method === 'POST' && confirmMatch) {
+          const conv = db.prepare('SELECT * FROM conversations WHERE id=? AND teacher_id=?').get(confirmMatch[1],user.id);
+          if (!conv) return sendJson(res,404,{error:'会话不存在'});
+          const [status,data] = bridge.confirm(user,conv,confirmMatch[2],dispatcher);
+          return sendJson(res,status,data);
+        }
         const msgMatch = /^\/api\/conversations\/([\w-]+)\/messages$/.exec(path);
         if (req.method === 'GET' && msgMatch) {
           const conv = db.prepare('SELECT * FROM conversations WHERE id = ? AND teacher_id = ?').get(msgMatch[1], user.id);
           if (!conv) return sendJson(res, 404, { error: '会话不存在' });
-          const rows = db.prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at, rowid').all(conv.id);
+          const repliesOnly = url.searchParams.get('replies') === '1';
+          const cursor = Number(url.searchParams.get('after') || 0);
+          if (!Number.isSafeInteger(cursor) || cursor<0) return sendJson(res,400,{error:'无效游标'});
+          const rows = db.prepare(`SELECT m.*,m.rowid AS seq,j.applied
+            FROM messages m LEFT JOIN vika_jobs j ON j.reply_id=m.id
+            WHERE m.conversation_id=? AND m.rowid>? ${repliesOnly ? "AND m.role='assistant'" : ''}
+            ORDER BY m.rowid`).all(conv.id,cursor);
+          const pending=!!db.prepare(`SELECT 1 FROM vika_jobs j JOIN messages m ON j.id=m.id
+            WHERE m.conversation_id=? AND j.reply IS NULL LIMIT 1`).get(conv.id);
           return sendJson(res, 200, {
-            messages: rows.map((m) => ({
-              id: m.id, role: m.role, content: m.content,
+            pending, messages: rows.map((m) => ({
+              id: m.id, seq:m.seq, role: m.role, content: m.content,
               attachments: JSON.parse(m.attachments || '[]'), createdAt: m.created_at,
+              ...(m.role==='assistant' ? {proposal:proposal(m.content),applied:!!m.applied && m.applied!=='pending'} : {}),
             })),
           });
         }
@@ -557,6 +582,20 @@ export function createAppServer({ db, uploadDir = 'data/uploads', loginThrottle 
           const body = await readJson(req);
           const content = String(body.content ?? '');
           const attachments = body.attachments ?? [];
+          const id = randomUUID();
+          const canQueue = !content.trim().startsWith('/') && bridge.scope(user.id,conv.class_id);
+          if (canQueue && (!content.trim() || content.length>6000))
+            return sendJson(res,400,{error:'消息需为 1–6000 字符'});
+          if (canQueue) {
+            db.exec('BEGIN');
+            try {
+              db.prepare('INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES(?,?,?,?,?)')
+                .run(id,conv.id,'user',content,new Date().toISOString());
+              const connected=bridge.queue(id);
+              db.exec('COMMIT');
+              return sendJson(res,202,{ok:true,routed:'queued',connected,messageId:id});
+            } catch(e) { db.exec('ROLLBACK'); throw e; }
+          }
           db.prepare('INSERT INTO messages (id, conversation_id, role, content, attachments, created_at) VALUES (?,?,?,?,?,?)')
             .run(randomUUID(), conv.id, 'user', content, JSON.stringify(attachments), new Date().toISOString());
           let toolResult = null;
@@ -568,7 +607,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', loginThrottle 
                 '[]', new Date().toISOString());
           }
           // 自然语言消息只落库：意图判断与执行归 Vika 运行时（未联调时不假装执行）
-          return sendJson(res, 200, { ok: true, toolResult, routed: toolResult ? 'tool' : 'vika' });
+          return sendJson(res, 200, { ok: true, toolResult, routed: toolResult ? 'tool' : 'stored' });
         }
         const attMatch = /^\/api\/conversations\/([\w-]+)\/attachments$/.exec(path);
         if (req.method === 'POST' && attMatch) {

@@ -15,3 +15,25 @@ jobs:
           node-version: '22'
       # 仓库零第三方依赖，无需 install；直接跑全量测试
       - run: npm test
+
+  ovsa-protocol:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: volcengine/OpenViking
+          ref: af644c391375898692b8bdd3c16be9e9e8f67561
+          path: ovsa-upstream
+          sparse-checkout: superagent
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: ovsa-upstream/superagent
+      - run: node --test test/vika.test.mjs test/vika-workflow.test.mjs
+        env:
+          HS_OVSA_TEST_ROOT: ${{ github.workspace }}/ovsa-upstream/superagent/packages/daemon

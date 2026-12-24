@@ -6,6 +6,8 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
 let conversationId = null;
+let replyCursor=0, waiting=false, loadingReplies=false, sendEpoch=0;
+const shownExpired=new Set();
 let currentClassId = localStorage.getItem('hs_current_class') || '';
 
 async function api(path, options = {}) {
@@ -20,7 +22,7 @@ async function api(path, options = {}) {
 
 async function boot() {
   const shell = await hsInitShell('chat', {
-    onClassChange: (id) => { currentClassId = id; },
+    onClassChange: (id) => { if(currentClassId!==id){ currentClassId=id; location.reload(); } },
   });
   if (!shell.loggedIn) { hsRenderLogin($('gate'), boot); return; }
   $('gate').innerHTML = '';
@@ -30,6 +32,7 @@ async function boot() {
   $('cmdList').innerHTML = commands.map((c) => `<option value="${esc(c.command)} ">${esc(c.description)}</option>`).join('');
   await ensureConversation();
   await loadHistory();
+  scheduleReplies();
 }
 
 
@@ -37,7 +40,8 @@ async function boot() {
 async function ensureConversation() {
   if (conversationId) return;
   const { conversations } = await api('/api/conversations');
-  if (conversations.length) { conversationId = conversations[0].id; return; }
+  const match = conversations.find(c => (c.class_id || '') === currentClassId);
+  if (match) { conversationId=match.id; return; }
   const { conversation } = await api('/api/conversations', {
     method: 'POST',
     body: JSON.stringify({ classId: currentClassId || null, title: '会话' }),
@@ -46,22 +50,61 @@ async function ensureConversation() {
 }
 
 // 历史回显（I-22）：用户消息与工具结果卡按落库原样重现；客户端临时气泡不落库、不回显。
-async function loadHistory() {
+function scheduleReplies() {
+  if (!waiting || window.hsVikaPoll) return;
+  window.hsVikaPoll=setTimeout(async()=>{
+    window.hsVikaPoll=null;
+    if (!loadingReplies && !document.hidden) await loadHistory(true);
+    scheduleReplies();
+  },2000);
+}
+async function loadHistory(onlyReplies=false) {
   if (!conversationId) return;
+  const epoch=sendEpoch;
+  loadingReplies=true;
   try {
-    const { messages } = await api(`/api/conversations/${conversationId}/messages`);
+    const { messages, pending, expired=[] } = await api(`/api/conversations/${conversationId}/messages`+(onlyReplies?'?replies=1&after='+replyCursor:''));
+    if(epoch===sendEpoch) waiting=pending;
     for (const m of messages) {
-      if (m.role === 'user') {
+      replyCursor=Math.max(replyCursor,m.seq);
+      if (m.role === 'assistant') {
+        if (!m.proposal) { addMsg('note',m.content); continue; }
+        const bubble=addMsg('note',(m.applied?'已执行：':'Vika 建议（尚未执行）：')+m.proposal.tool+'.'+m.proposal.action+'\n'+JSON.stringify(m.proposal.params,null,2));
+        if(m.applied) continue;
+        const button=document.createElement('button');
+        if(m.proposal.action==='publish') {
+          if(!m.publication) {
+            const warning=document.createElement('div');
+            warning.textContent='发布范围无效，请重新提出有效操作。';
+            bubble.appendChild(warning);
+            continue;
+          }
+          const p=m.publication;
+          const detail=document.createElement('div');
+          detail.textContent='草稿：'+p.draftTitle+'\n班级：'+p.className+'\n收件人：'+(p.allClass?'全班 ':'')+p.recipients.length+' 人\n'+p.recipients.map(r=>r.displayName+'（'+r.variantKey+'）').join('、');
+          bubble.appendChild(detail);
+          button.textContent='确认发布给 '+p.recipients.length+' 人';
+        } else button.textContent='确认执行以上操作';
+        button.onclick=async()=>{
+          button.disabled=true;
+          try { const r=await api('/api/conversations/'+conversationId+'/confirm/'+m.id,{method:'POST',body:JSON.stringify({confirmation:m.publication?.confirmation})});
+            addToolResult(TOOL_LABEL[m.proposal.tool],r.toolResult);
+          } catch(e) { addMsg('note',e.message); button.disabled=false; }
+        };
+        bubble.appendChild(button);
+      } else if (m.role === 'tool') {
+        try { const t=JSON.parse(m.content);addToolResult(TOOL_LABEL[t.tool]||t.tool,t.result); } catch { /* 损坏记录 */ }
+      } else if(onlyReplies) continue;
+      else if (m.role === 'user') {
         if (m.content) addMsg('user', m.content);
         for (const a of m.attachments || []) addMsg('user', `📎 附件：${a.name}（${a.size} 字节，已随会话保存）`);
-      } else if (m.role === 'tool') {
-        try {
-          const t = JSON.parse(m.content);
-          addToolResult(TOOL_LABEL[t.tool] || t.tool, t.result);
-        } catch { /* 损坏的历史工具消息跳过 */ }
       }
     }
-  } catch { /* 历史加载失败不挡当前会话 */ }
+    for(const e of expired) if(!shownExpired.has(e.id)) {
+      shownExpired.add(e.id);
+      addMsg('note','请求「'+e.content.slice(0,80)+'」未收到回复，结果未知。已停止等待；不会自动重做。刷新会话可查看迟到回执。');
+    }
+  } catch { /* 下次轮询可重试 */ } finally { loadingReplies=false; }
 }
 
 function addMsg(cls, text) {
@@ -71,6 +114,7 @@ function addMsg(cls, text) {
   div.textContent = text;
   $('messages').appendChild(div);
   div.scrollIntoView({ block: 'end' });
+  return div;
 }
 
 const TOOL_LABEL = { homework_check: '/check 检查批改', homework_build: '/build 构建分层作业', homework_assign: '/assign 分发作业' };
@@ -128,11 +172,14 @@ async function send() {
     });
     $('input').value = '';
     $('sendStatus').textContent = '';
+    if (data.routed==='queued') { sendEpoch++; waiting=true; scheduleReplies(); }
     if (data.toolResult) {
       const cmd = content.trim().split(/\s+/)[0];
       addToolResult(cmd, data.toolResult);
     } else {
-      addMsg('note', '已记录。这句话的意图判断与执行由 Vika 运行时完成（本机未联调时不会假装执行）。');
+      addMsg('note',data.routed==='queued'
+        ? (data.connected?'已排队，等待 Vika 回复。':'已排队，教学连接器尚未在线；未执行。')
+        : '仅保存：本班未配置教学连接器。可继续使用 /check、/build、/assign。');
     }
   } catch (e) {
     $('input').value = content;

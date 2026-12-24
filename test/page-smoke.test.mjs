@@ -16,6 +16,7 @@ import { buildHandlers } from '../src/build.mjs';
 import { assignHandlers } from '../src/assign.mjs';
 import { gradingHandlers } from '../src/grading.mjs';
 import { checkHandlers } from '../src/check.mjs';
+import {submitAnswers} from '../src/submissions.mjs';
 import { createAppServer } from '../src/server.mjs';
 
 // vm 里 async boot 抛错不会同步冒出来，而是变成未捕获的 rejection；
@@ -299,7 +300,7 @@ function makeStorage(initial = {}) {
   };
 }
 
-async function fixture() {
+async function fixture(bridgeToken,autoDraft=false) {
   const db = openDb(':memory:');
   importQuestionBank(db);
   const t = A.createUser(db, { role: 'teacher', username: 't1', displayName: '师一', password: 'pw1' });
@@ -312,7 +313,7 @@ async function fixture() {
   const items = Array.from({ length: 8 }, (_, i) => ({ prompt: `题 ${i + 1}`, itemType: '解答', difficulty: '基础' }));
   const draft = d.dispatch(t, 'homework_build', 'save_draft', { title: '练习', unit: '一元一次方程', items }, { classId: cls.id });
   d.dispatch(t, 'homework_assign', 'publish', { draftId: draft.draftId }, { classId: cls.id });
-  const server = createAppServer({ db });
+  const server = createAppServer({ db, vika: bridgeToken ? {teacher:t.id,classroom:cls.id,token:bridgeToken,autoDraft} : null });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   const login = async (u, p) => (await (await fetch(`${base}/api/login`, {
@@ -397,7 +398,7 @@ async function runPage(fx, spec) {
   const snapshot = `gate=${($('gate')?.textContent || '').slice(0, 80)} body=${doc.body.textContent.replace(/\s+/g, ' ').slice(0, 160)}`;
   assert.ok(ok, `${page} 启动 3s 内未就绪（${snapshot}；启动错误：${newErrors.map((e) => e.message).join(' | ') || '无'}）`);
   assert.equal(newErrors.length, 0, `${page} 启动期有未捕获错误：${newErrors.map((e) => e.message).join(' | ')}（${snapshot}）`);
-  return { doc, $ };
+  return { doc, $, sandbox };
 }
 
 const TEACHER_SCRIPTS = (page) => ['/shell.js', `/${page}.js`];
@@ -548,4 +549,130 @@ test('S10 冒烟网自证：把出题页的 hsInitShell 换成不存在的 hsMou
     assert.ok(threw, '换成不存在的接口后冒烟必须失败，否则这张网是摆设');
     assert.match(threw.message, /hsMount|未就绪|未捕获错误/, '失败原因应指向不存在的接口或未就绪');
   } finally { fx.server.close(); }
+});
+
+test('教师聊天真实页面：发送、查看 AI 建议、确认保存草稿而不发布',async()=>{
+  const token='dedicated-test-connector-token-not-production';
+  const fx=await fixture(token);
+  try {
+    const {doc,$}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),
+      ready:({$})=>!$('chatView').hidden && $('cmdList').innerHTML.includes('/check')});
+    const post=async(path,body)=>(await fetch(fx.base+'/api/vika/'+path,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)})).json();
+    $('input').value='拟一份分层作业'; await $('sendBtn').onclick();
+    const {event}=await post('poll',{}); assert.equal(event.text,'拟一份分层作业');
+    const items=Array.from({length:8},(_,i)=>({prompt:'Q'+i,itemType:'解答',difficulty:'基础'}));
+    await post('reply',{id:event.id,key:'ui-check',text:JSON.stringify({tool:'homework_build',action:'save_draft',params:{title:'测试提议',items}})});
+    const until=Date.now()+8000; let button;
+    while (Date.now()<until && !button) {
+      button=doc.querySelectorAll('#messages button').find(x=>x.textContent.includes('确认执行'));
+      if (!button) await sleep(60);
+    }
+    assert.ok(button,'收到有审阅按钮的提议');
+    assert.equal(fx.db.prepare("SELECT count(*) AS n FROM drafts WHERE title='测试提议'").get().n,0);
+    await button.onclick();
+    assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE title='测试提议'").get().status,'draft');
+    const draftId=fx.db.prepare("SELECT id FROM drafts WHERE title='测试提议'").get().id;
+    $('input').value='发布这份草稿'; await $('sendBtn').onclick();
+    const publishEvent=(await post('poll',{})).event;
+    await post('reply',{id:publishEvent.id,key:'ui-publish',text:JSON.stringify({tool:'homework_assign',action:'publish',params:{draftId}})});
+    let publishButton;
+    for(let i=0;i<100&&!publishButton;i++) {
+      publishButton=doc.querySelectorAll('#messages button').find(x=>x.textContent.includes('确认发布给 1 人'));
+      if(!publishButton) await sleep(60);
+    }
+    assert.ok(publishButton,'确认按钮必须标明实际人数');
+    assert.match($('messages').textContent,/草稿：测试提议/);
+    assert.match($('messages').textContent,/班级：一班/);
+    assert.match($('messages').textContent,/全班 1 人/);
+    assert.match($('messages').textContent,/学生甲/);
+    assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE id=?").get(draftId).status,'draft');
+    await publishButton.onclick();
+    assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE id=?").get(draftId).status,'published');
+    $('input').value='一个无回执请求';await $('sendBtn').onclick();
+    const missing=(await post('poll',{})).event;
+    fx.db.prepare('UPDATE messages SET created_at=? WHERE id=?').run(new Date(Date.now()-6*60*1000).toISOString(),missing.id);
+    for(let i=0;i<100&&!$('messages').textContent.includes('结果未知');i++) await sleep(60);
+    assert.match($('messages').textContent,/结果未知/);
+    assert.match($('messages').textContent,/不会自动重做/);
+
+  } finally {fx.server.close();}
+});
+
+
+test('教师实际会话脚本：自动讲评结果和已存草稿可见，不自动发布',async()=>{
+  const token='test-only-automatic-workflow-token';
+  const fx=await fixture(token,true);
+  try {
+    const teacher=fx.db.prepare("SELECT id,role FROM users WHERE role='teacher'").get();
+    const student=fx.db.prepare("SELECT id FROM users WHERE role='student'").get();
+    const assignment=fx.db.prepare('SELECT id FROM assignments LIMIT 1').get();
+    const item=fx.db.prepare('SELECT id FROM assignment_items WHERE assignment_id=? ORDER BY ordinal LIMIT 1').get(assignment.id);
+    submitAnswers(fx.db,student.id,assignment.id,{[item.id]:'Incorrect answer'});
+    const d=createDispatcher({db:fx.db,handlers:[buildHandlers(),assignHandlers(),gradingHandlers(),checkHandlers()]});
+    const answer=fx.db.prepare('SELECT id FROM answers LIMIT 1').get();
+    d.dispatch(teacher,'homework_check','manual_judge',{answerId:answer.id,verdict:'wrong',cause:'synthetic error'},{classId:fx.cls.id});
+    const {doc,$}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),
+      ready:({$})=>!$('chatView').hidden && $('cmdList').innerHTML.includes('/check')});
+    const post=async(path,body)=>(await fetch(fx.base+'/api/vika/'+path,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)})).json();
+    const call=(tool,action,params)=>JSON.stringify({type:'homework.tool_call',version:1,tool,action,params});
+    $('input').value='看看错题并出两份分层作业';await $('sendBtn').onclick();
+    let e=(await post('poll',{})).event;
+    await post('reply',{id:e.id,key:'check',text:call('homework_check','review_summary',{})});
+    e=(await post('poll',{})).event;
+    const r=JSON.parse(e.text);assert.ok(r.ok);
+    const items=Array.from({length:10},(_,i)=>({prompt:'新题'+i,itemType:'解答',difficulty:'基础',sourceItemId:item.id,variantKey:i<6?'base':i<8?'support':'challenge'}));
+    await post('reply',{id:e.id,key:'save',text:call('homework_build','save_draft',{reviewId:r.resultId,title:'自动分层草稿',items})});
+    e=(await post('poll',{})).event;
+    const saved=JSON.parse(e.text);assert.ok(saved.ok);
+    await post('reply',{id:e.id,key:'end',text:'已根据错题保存草稿，尚未发布'});
+    for(let i=0;i<100&&!$('messages').textContent.includes('草稿已保存');i++) await sleep(60);
+    assert.match($('messages').textContent,/应交 1 人 · 已交 1 人/);
+    assert.match($('messages').textContent,/草稿已保存/);
+    assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE id=?").get(saved.result.draftId).status,'draft');
+    assert.equal(fx.db.prepare("SELECT count(*) n FROM assignments WHERE draft_id=?").get(saved.result.draftId).n,0);
+  } finally {fx.server.close();}
+});
+
+test('教师真实出题页：选择 A/B/C 学生，预览、取消、修改和确认，未选学生不发布',async()=>{
+  const fx=await fixture();
+  try {
+    const teacher=fx.db.prepare("SELECT id,role FROM users WHERE role='teacher'").get();
+    A.importStudents(fx.db,teacher.id,fx.cls.id,[{username:'s2',displayName:'学生乙',password:'pw'},{username:'s3',displayName:'学生丙',password:'pw'},{username:'s4',displayName:'学生丁',password:'pw'}]);
+    const d=createDispatcher({db:fx.db,handlers:[buildHandlers(),assignHandlers()]});
+    const items=Array.from({length:12},(_,i)=>({prompt:'分层题'+i,itemType:'解答',difficulty:'基础',hint:'提示'+i,variantKey:i<6?'base':i<8?'A':i<10?'B':'C'}));
+    const draftId=d.dispatch(teacher,'homework_build','save_draft',{title:'逐生分配',items},{classId:fx.cls.id}).draftId;
+    const {doc,$}=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),
+      ready:({$})=>!!$('draftList')?.querySelector('[data-open="'+draftId+'"]')});
+    await $('draftList').querySelector('[data-open="'+draftId+'"]').onclick();
+    const rows=[...$('recipientList').querySelectorAll('[data-recipient]')];
+    assert.equal(rows.length,4);
+    assert.ok(rows.every(r=>!r.querySelector('[data-selected]').checked));
+    assert.ok(rows.every(r=>!r.querySelector('[data-variant]').innerHTML.includes('value="base"')));
+    const count=()=>fx.db.prepare('SELECT count(*) n FROM assignments WHERE draft_id=?').get(draftId).n;
+    // Empty and missing variant cannot open a confirm view.
+    await $('publishBtn').onclick();assert.ok($('publishPreview').hidden);assert.equal(count(),0);
+    rows[0].querySelector('[data-selected]').checked=true;
+    await $('publishBtn').onclick();assert.ok($('publishPreview').hidden);assert.equal(count(),0);
+    for(let i=0;i<3;i++){
+      rows[i].querySelector('[data-selected]').checked=true;
+      rows[i].querySelector('[data-variant]').value=['A','B','C'][i];
+      rows[i].querySelector('[data-hints]').checked=i!==1;
+    }
+    await $('publishBtn').onclick();assert.equal(count(),0);
+    assert.equal($('publishPreview').hidden,false);assert.match($('publicationSummary').textContent,/逐生分配.*3 人/);
+    assert.match($('publicationSummary').textContent,/B · 8 题 · 无提示支持/);
+    await $('cancelPublish').onclick();
+    await $('confirmPublish').onclick();assert.equal(count(),0);
+    await $('publishBtn').onclick();
+    rows[0].querySelector('[data-variant]').value='C';
+    await rows[0].querySelector('[data-variant]').onchange();
+    assert.ok($('publishPreview').hidden);await $('confirmPublish').onclick();assert.equal(count(),0);
+    rows[0].querySelector('[data-variant]').value='A';
+    await $('publishBtn').onclick();await $('confirmPublish').onclick();
+    assert.equal(count(),1);
+    const recipients=fx.db.prepare('SELECT student_id,variant_key,support FROM assignment_recipients WHERE assignment_id=(SELECT id FROM assignments WHERE draft_id=?) ORDER BY variant_key').all(draftId);
+    assert.deepEqual(recipients.map(r=>r.variant_key),['A','B','C']);
+    assert.deepEqual(recipients.map(r=>JSON.parse(r.support).hints),[true,false,true]);
+    assert.ok(!recipients.some(r=>r.student_id===rows[3].dataset.recipient));
+  } finally {fx.server.close();}
 });

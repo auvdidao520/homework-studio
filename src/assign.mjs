@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { ToolError } from './tools/dispatch.mjs';
 import { isClassMember } from './accounts.mjs';
 import { notifyUsers } from './notifications.mjs';
+import {publishableVariants} from './variants.mjs';
 
 const now = () => new Date().toISOString();
 
@@ -33,16 +34,29 @@ function publish(ctx, { draftId, recipients, dueAt }) {
   const db = ctx.db;
   const draft = db.prepare('SELECT * FROM drafts WHERE id = ?').get(draftId);
   if (!draft) throw new ToolError('not_found', '草稿不存在');
-  if (draft.teacher_id !== ctx.actor.id) throw new ToolError('forbidden', '无权发布他人草稿');
+  if (draft.teacher_id !== ctx.actor.id || (ctx.classId&&draft.class_id!==ctx.classId)) throw new ToolError('forbidden', '无权发布他人草稿');
   if (draft.status !== 'draft') throw new ToolError('invalid_state', '该草稿已发布，不可重复发布');
   const due = parseDueAt(dueAt);
 
   const items = db.prepare('SELECT * FROM draft_items WHERE draft_id = ? ORDER BY ordinal').all(draftId);
   if (!items.length) throw new ToolError('invalid_state', '草稿没有题目');
   const variantKeys = [...new Set(items.map((i) => i.variant_key))];
+  const validKeys=publishableVariants(items,JSON.parse(draft.quotas)).map(x=>x.variant);
+  if(!validKeys.length) throw new ToolError('invalid_state','没有满足冻结配额的完整卷面');
+  const named=variantKeys.some(k=>k!=='base');
 
   let targets;
+  if(recipients!==undefined&&(!Array.isArray(recipients)||!recipients.length))
+    throw new ToolError('invalid_params','显式收件人列表不得为空');
   if (recipients?.length) {
+    const ids=new Set();
+    for(const r of recipients) {
+      if(!r||typeof r.studentId!=='string'||!r.studentId||ids.has(r.studentId))
+        throw new ToolError('invalid_params','收件人无效或重复');
+      ids.add(r.studentId);
+    }
+    if(named&&recipients.some(r=>typeof r?.variantKey!=='string'))
+      throw new ToolError('invalid_params','有命名变体时必须显式指定每人的完整卷面');
     targets = recipients.map((r) => ({
       studentId: r.studentId,
       variantKey: r.variantKey ?? 'base',
@@ -59,8 +73,8 @@ function publish(ctx, { draftId, recipients, dueAt }) {
     if (!isClassMember(db, draft.class_id, t.studentId)) {
       throw new ToolError('invalid_params', `收件人 ${t.studentId} 不是该班成员`);
     }
-    if (!variantKeys.includes(t.variantKey)) {
-      throw new ToolError('invalid_params', `变体 ${t.variantKey} 不在草稿中`);
+    if (!validKeys.includes(t.variantKey)) {
+      throw new ToolError('invalid_params', `变体 ${t.variantKey} 不在草稿中或不是满足冻结配额的完整卷面`);
     }
   }
 

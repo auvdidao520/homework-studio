@@ -1,5 +1,8 @@
 // 平台唯一服务端（I-12 起）：node:http，无框架。
 // 本 Issue 落地学生端 API 与页面；教师会话页在 I-13 扩展同一服务。
+import { bridgeConfig, createBridge, proposal } from './vika.mjs';
+import {publicationPreview,publicationRecipients,guiPublicationParams,createPublicationTickets} from './publication.mjs';
+import {publishableVariants} from './variants.mjs';
 import { createServer } from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
 import { join, extname } from 'node:path';
@@ -75,6 +78,7 @@ function studentAssignmentDetail(db, studentId, assignmentId) {
       };
     }),
   }));
+  const support=JSON.parse(recipient.support);
   return {
     assignment: {
       id: assignment.id, title: assignment.title, unit: assignment.unit,
@@ -82,10 +86,10 @@ function studentAssignmentDetail(db, studentId, assignmentId) {
       dueAt: assignment.due_at ?? null, expired: assignmentExpired(assignment),
     },
     variantKey: recipient.variant_key,
-    support: JSON.parse(recipient.support),
+    support,
     items: items.map((i) => ({
       id: i.id, ordinal: i.ordinal, prompt: i.prompt,
-      itemType: i.item_type, difficulty: i.difficulty, hint: i.hint ?? '',
+      itemType: i.item_type, difficulty: i.difficulty, hint: support?.hints===false?'':(i.hint ?? ''),
     })),
     rounds,
   };
@@ -121,15 +125,24 @@ export function parseSlashCommand(content) {
   }
 }
 
-export function createAppServer({ db, uploadDir = 'data/uploads', loginThrottle = createLoginThrottle(LOGIN_THROTTLE) }) {
+export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeConfig(process.env), loginThrottle = createLoginThrottle(LOGIN_THROTTLE) }) {
   const dispatcher = createDispatcher({
     db,
     handlers: [buildHandlers(), assignHandlers(), gradingHandlers(), checkHandlers()],
   });
+  const bridge = createBridge(db,vika,{dispatcher});
+  const publicationTickets=createPublicationTickets();
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const path = url.pathname;
     try {
+      if (path.startsWith('/api/vika/')) {
+        if (!vika) return sendJson(res,404,{});
+        if (!bridge.authorized(req.headers.authorization)) return sendJson(res,401,{error:'Unauthorized'});
+        if (req.method !== 'POST') return sendJson(res,405,{});
+        const [status,data] = bridge.handle(path.slice('/api/vika/'.length),await readJson(req));
+        return sendJson(res,status,data);
+      }
       if (req.method === 'POST' && path === '/api/login') {
         const { username, password } = await readJson(req);
         // 登录限流（I-37）：按「账号+来源」计连续失败，锁定期间连正确密码也拒
@@ -306,12 +319,12 @@ export function createAppServer({ db, uploadDir = 'data/uploads', loginThrottle 
           }, { classId: body.classId });
           return sendJson(res, 200, data);
         }
-        const draftMatch = /^\/api\/teacher\/drafts\/([\w-]+)(?:\/(revise|publish))?$/.exec(path);
+        const draftMatch = /^\/api\/teacher\/drafts\/([\w-]+)(?:\/(revise|publish|preview-publish|publish-confirmed|cancel-publish))?$/.exec(path);
         if (draftMatch) {
           const [, draftId, action] = draftMatch;
           const draft = db.prepare('SELECT * FROM drafts WHERE id = ?').get(draftId);
           if (!draft) return sendJson(res, 404, { error: '草稿不存在' });
-          if (draft.teacher_id !== user.id) return sendJson(res, 403, { error: '无权访问他人草稿' });
+          if (draft.teacher_id !== user.id || !A.isClassTeacher(db,draft.class_id,user.id)) return sendJson(res, 403, { error: '无权访问他人草稿或班级' });
           if (req.method === 'GET' && !action) {
             const items = db.prepare('SELECT * FROM draft_items WHERE draft_id = ? ORDER BY ordinal').all(draftId)
               .map((it) => ({
@@ -319,7 +332,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', loginThrottle 
                 original_classification: JSON.parse(it.original_classification),
                 final_classification: JSON.parse(it.final_classification),
               }));
-            return sendJson(res, 200, { draft, items });
+            return sendJson(res, 200, {draft,items,publishableVariants:publishableVariants(items,JSON.parse(draft.quotas))});
           }
           if (req.method === 'POST' && action === 'revise') {
             const body = await readJson(req);
@@ -328,8 +341,28 @@ export function createAppServer({ db, uploadDir = 'data/uploads', loginThrottle 
             }, { classId: draft.class_id });
             return sendJson(res, 200, data);
           }
+          if(req.method==='POST'&&action==='cancel-publish'){
+            const body=await readJson(req);
+            publicationTickets.cancel(user.id,draftId,body?.confirmation);
+            return sendJson(res,200,{ok:true});
+          }
+          if (req.method === 'POST' && (action === 'preview-publish'||action === 'publish-confirmed')) {
+            const body=await readJson(req);
+            const params=guiPublicationParams(draftId,body);
+            if(!params) return sendJson(res,400,{error:'请明确选择学生、变体及提示支持，收件人不能为空'});
+            const preview=publicationPreview(db,user.id,draft.class_id,params);
+            if(action==='preview-publish') return preview
+              ? sendJson(res,200,{preview:publicationTickets.issue(user.id,draftId,preview)}) : sendJson(res,400,{error:'草稿、班级名单、变体或截止时间无效'});
+            if(!publicationTickets.consume(user.id,draftId,body.confirmation,preview))
+              return sendJson(res,409,{error:'发布范围已变更或未确认，请重新预览'});
+            const data=dispatcher.dispatch(user,'homework_assign','publish',
+              {draftId,recipients:publicationRecipients(preview),dueAt:preview.dueAt??undefined},{classId:draft.class_id});
+            return sendJson(res,200,data);
+          }
           if (req.method === 'POST' && action === 'publish') {
             const body = await readJson(req);
+            if(!body||typeof body!=='object'||Array.isArray(body)) return sendJson(res,400,{error:'无效发布参数'});
+            if(Object.hasOwn(body,'recipients')) return sendJson(res,400,{error:'指定名单须先预览并确认'});
             const data = dispatcher.dispatch(user, 'homework_assign', 'publish', { draftId, dueAt: body.dueAt }, { classId: draft.class_id });
             return sendJson(res, 200, data);
           }
@@ -539,15 +572,31 @@ export function createAppServer({ db, uploadDir = 'data/uploads', loginThrottle 
           const rows = db.prepare('SELECT * FROM conversations WHERE teacher_id = ? ORDER BY created_at DESC').all(user.id);
           return sendJson(res, 200, { conversations: rows });
         }
+        const confirmMatch = /^\/api\/conversations\/([\w-]+)\/confirm\/([\w-]+)$/.exec(path);
+        if (req.method === 'POST' && confirmMatch) {
+          const conv = db.prepare('SELECT * FROM conversations WHERE id=? AND teacher_id=?').get(confirmMatch[1],user.id);
+          if (!conv) return sendJson(res,404,{error:'会话不存在'});
+          const body=await readJson(req);
+          const [status,data] = bridge.confirm(user,conv,confirmMatch[2],dispatcher,body.confirmation);
+          return sendJson(res,status,data);
+        }
         const msgMatch = /^\/api\/conversations\/([\w-]+)\/messages$/.exec(path);
         if (req.method === 'GET' && msgMatch) {
           const conv = db.prepare('SELECT * FROM conversations WHERE id = ? AND teacher_id = ?').get(msgMatch[1], user.id);
           if (!conv) return sendJson(res, 404, { error: '会话不存在' });
-          const rows = db.prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at, rowid').all(conv.id);
+          const repliesOnly = url.searchParams.get('replies') === '1';
+          const cursor = Number(url.searchParams.get('after') || 0);
+          if (!Number.isSafeInteger(cursor) || cursor<0) return sendJson(res,400,{error:'无效游标'});
+          const rows = db.prepare(`SELECT m.*,m.rowid AS seq,j.applied
+            FROM messages m LEFT JOIN vika_jobs j ON j.reply_id=m.id
+            LEFT JOIN vika_tool_steps s ON s.result_message_id=m.id
+            WHERE m.conversation_id=? AND m.rowid>? ${repliesOnly ? "AND (m.role='assistant' OR s.result_message_id IS NOT NULL)" : ''}
+            ORDER BY m.rowid`).all(conv.id,cursor);
           return sendJson(res, 200, {
-            messages: rows.map((m) => ({
-              id: m.id, role: m.role, content: m.content,
+            ...bridge.delivery(conv), messages: rows.map((m) => ({
+              id: m.id, seq:m.seq, role: m.role, content: m.content,
               attachments: JSON.parse(m.attachments || '[]'), createdAt: m.created_at,
+              ...(m.role==='assistant' ? {proposal:proposal(m.content),publication:bridge.publication(user,conv,proposal(m.content)),applied:!!m.applied && m.applied!=='pending'} : {}),
             })),
           });
         }
@@ -557,6 +606,20 @@ export function createAppServer({ db, uploadDir = 'data/uploads', loginThrottle 
           const body = await readJson(req);
           const content = String(body.content ?? '');
           const attachments = body.attachments ?? [];
+          const id = randomUUID();
+          const canQueue = !content.trim().startsWith('/') && bridge.scope(user.id,conv.class_id);
+          if (canQueue && (!content.trim() || content.length>6000))
+            return sendJson(res,400,{error:'消息需为 1–6000 字符'});
+          if (canQueue) {
+            db.exec('BEGIN');
+            try {
+              db.prepare('INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES(?,?,?,?,?)')
+                .run(id,conv.id,'user',content,new Date().toISOString());
+              const connected=bridge.queue(id);
+              db.exec('COMMIT');
+              return sendJson(res,202,{ok:true,routed:'queued',connected,messageId:id});
+            } catch(e) { db.exec('ROLLBACK'); throw e; }
+          }
           db.prepare('INSERT INTO messages (id, conversation_id, role, content, attachments, created_at) VALUES (?,?,?,?,?,?)')
             .run(randomUUID(), conv.id, 'user', content, JSON.stringify(attachments), new Date().toISOString());
           let toolResult = null;
@@ -568,7 +631,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', loginThrottle 
                 '[]', new Date().toISOString());
           }
           // 自然语言消息只落库：意图判断与执行归 Vika 运行时（未联调时不假装执行）
-          return sendJson(res, 200, { ok: true, toolResult, routed: toolResult ? 'tool' : 'vika' });
+          return sendJson(res, 200, { ok: true, toolResult, routed: toolResult ? 'tool' : 'stored' });
         }
         const attMatch = /^\/api\/conversations\/([\w-]+)\/attachments$/.exec(path);
         if (req.method === 'POST' && attMatch) {

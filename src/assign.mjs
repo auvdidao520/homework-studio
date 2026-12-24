@@ -88,12 +88,12 @@ function publish(ctx, { draftId, recipients, dueAt }) {
     ).run(assignment.id, draft.class_id, draft.teacher_id, draft.id, draft.title, draft.unit,
       draft.criteria_version_id, due, t, t);
     const insertItem = db.prepare(
-      `INSERT INTO assignment_items (id, assignment_id, ordinal, variant_key, prompt, item_type, difficulty, exam_method, hint, goal_id, original_classification, final_classification)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO assignment_items (id, assignment_id, ordinal, variant_key, prompt, item_type, difficulty, exam_method, hint, reference_answer, goal_id, original_classification, final_classification)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     );
     for (const it of items) {
       insertItem.run(randomUUID(), assignment.id, it.ordinal, it.variant_key, it.prompt,
-        it.item_type, it.difficulty, it.exam_method, it.hint ?? '', it.goal_id,
+        it.item_type, it.difficulty, it.exam_method, it.hint ?? '', it.reference_answer ?? '', it.goal_id,
         it.original_classification, it.final_classification);
     }
     const insertRecipient = db.prepare(

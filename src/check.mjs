@@ -160,7 +160,7 @@ function studentDetail(ctx, { studentId, assignmentId }) {
         corrections: corrections.map((c) => ({ verdict: c.verdict, reason: c.reason, at: c.created_at })),
       };
     }).filter(Boolean);
-    return { itemId: item.id, ordinal: item.ordinal, prompt: item.prompt, variantKey: item.variant_key, rounds };
+    return { itemId: item.id, ordinal: item.ordinal, prompt: item.prompt, referenceAnswer:item.reference_answer??'', variantKey: item.variant_key, rounds };
   });
   return { assignmentId: a.id, studentId, variantKey: rec.variant_key, items: detailItems };
 }

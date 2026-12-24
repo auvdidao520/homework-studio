@@ -256,6 +256,19 @@ export const MIGRATIONS = [
       UNIQUE(job_id,ordinal)
     );`,
   },
+  {
+    version: 8, name: 'draft-content-revisions',
+    sql: `ALTER TABLE drafts ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE draft_items ADD COLUMN reference_answer TEXT NOT NULL DEFAULT '';
+      ALTER TABLE assignment_items ADD COLUMN reference_answer TEXT NOT NULL DEFAULT '';
+      CREATE TABLE draft_revisions (
+        draft_id TEXT NOT NULL REFERENCES drafts(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        snapshot TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY(draft_id,revision)
+      );`,
+  },
 ];
 
 export function openDb(path) {

@@ -8,7 +8,7 @@ import {publishableVariants} from './variants.mjs';
 // back to that handler so a changed roster cannot silently broaden the operation.
 export function publicationPreview(db,teacher,classId,params) {
   if (typeof params?.draftId!=='string'||!isClassTeacher(db,classId,teacher)) return null;
-  const draft=db.prepare("SELECT id,title,status,updated_at,quotas FROM drafts WHERE id=? AND teacher_id=? AND class_id=?")
+  const draft=db.prepare("SELECT id,title,status,updated_at,revision,quotas FROM drafts WHERE id=? AND teacher_id=? AND class_id=?")
     .get(params.draftId ?? '',teacher,classId);
   if (!draft || draft.status!=='draft') return null;
   const items=db.prepare('SELECT * FROM draft_items WHERE draft_id=? ORDER BY ordinal,id').all(draft.id);

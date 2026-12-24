@@ -18,7 +18,7 @@ import { listQuestionBank, createQuestion, updateQuestion, deleteQuestion } from
 import { getEffectiveJudgment } from './grading.mjs';
 import { buildScoreCsv } from './score-export.mjs';
 import { ToolError, createDispatcher } from './tools/dispatch.mjs';
-import { buildHandlers } from './build.mjs';
+import { buildHandlers, reviseDraftContent } from './build.mjs';
 import { assignHandlers } from './assign.mjs';
 import { gradingHandlers } from './grading.mjs';
 import { checkHandlers } from './check.mjs';
@@ -34,9 +34,13 @@ function sendJson(res, status, data) {
   res.end(body);
 }
 
-async function readJson(req) {
-  const chunks = [];
-  for await (const c of req) chunks.push(c);
+async function readJson(req,limit=Infinity) {
+  const chunks = [];let size=0;
+  for await (const c of req) {
+    size+=c.length;
+    if(size>limit)throw new ToolError('invalid_params','请求内容过大');
+    chunks.push(c);
+  }
   if (!chunks.length) return {};
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
@@ -333,6 +337,15 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
                 final_classification: JSON.parse(it.final_classification),
               }));
             return sendJson(res, 200, {draft,items,publishableVariants:publishableVariants(items,JSON.parse(draft.quotas))});
+          }
+          if (req.method === 'PUT' && !action) {
+            if(draft.status!=='draft') return sendJson(res,409,{error:'已发布草稿不可修改'});
+            const body=await readJson(req,8*1024*1024);
+            if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['expectedRevision','title','items'].includes(k)))return sendJson(res,400,{error:'无效草稿编辑参数'});
+            try{
+              const result=reviseDraftContent({db,actor:user},{draftId,...body});
+              return sendJson(res,200,result);
+            }catch(e){if(e instanceof ToolError&&e.code==='stale_draft')return sendJson(res,409,{error:e.message,code:e.code});throw e;}
           }
           if (req.method === 'POST' && action === 'revise') {
             const body = await readJson(req);

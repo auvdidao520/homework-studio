@@ -213,6 +213,7 @@ async function openStudent(studentId) {
       card.style.padding = '14px 16px';
       const last = item.rounds.at(-1);
       let html = `<div style="font-weight:600">第 ${item.ordinal} 题</div><div class="muted" style="margin:2px 0 8px">${hsEsc(item.prompt)}</div>`;
+      if(item.referenceAnswer)html+=`<div class="muted" style="margin:4px 0 10px">教师参考答案：${hsEsc(item.referenceAnswer)}</div>`;
       if (!last) html += '<span class="muted">未作答</span>';
       else {
         html += `<div class="answer-text" style="background:#fafafc;border:1px solid var(--line);border-radius:10px;padding:10px 12px;white-space:pre-wrap"></div>`;

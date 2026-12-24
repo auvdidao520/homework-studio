@@ -8,6 +8,7 @@ let items = [];
 let goals = [];
 let quotas = null;
 let editingDraft = null;
+let draftRows=[],draftGoals=[],draftDirty=false,savingContent=false;
 let detailEpoch=0, selectionEpoch=0, previewState=null, publishing=false, previewing=false;
 
 const sel = (options, value) => options.map((o) =>
@@ -16,6 +17,7 @@ const sel = (options, value) => options.map((o) =>
 function itemRow(it, i) {
   return `<div class="qrow" data-i="${i}">
     <textarea data-f="prompt" placeholder="题面">${hsEsc(it.prompt)}</textarea>
+    <textarea data-f="referenceAnswer" placeholder="教师参考答案（学生不可见；可空）">${hsEsc(it.referenceAnswer||'')}</textarea>
     <input data-f="hint" value="${hsEsc(it.hint || '')}" placeholder="提示（分层支持，学生可见；可空）" style="width:100%;margin-top:6px">
     <div class="qmeta">
       <select data-f="itemType">${sel(TYPES, it.itemType)}</select>
@@ -173,6 +175,7 @@ function invalidatePublication() {
 }
 
 function closeDetail() {
+  if(savingContent||draftDirty){hsToast('请先保存草稿或放弃未保存的修改');return;}
   detailEpoch++;
   invalidatePublication();
   editingDraft=null;
@@ -201,8 +204,54 @@ function renderRecipients(students,variants) {
   $('clearRecipients').onclick=()=>{for(const row of $('recipientList').querySelectorAll('[data-recipient]')) row.querySelector('[data-selected]').checked=false;invalidatePublication();};
 }
 
+function markDraftDirty() {
+  draftDirty=true;invalidatePublication();$('publishBtn').disabled=true;
+  $('saveContentBtn').disabled=false;$('contentStatus').textContent='有未保存的修改；保存后才能发布。';
+}
+function renderDraftRows() {
+  $('detailItems').innerHTML=draftRows.map((it,i)=>`<div class="qrow" data-draft-row="${i}">
+    <strong>题目 ${i+1}</strong>
+    <textarea data-draft-field="prompt" placeholder="题面">${hsEsc(it.prompt)}</textarea>
+    <label>教师参考答案（学生不可见，可空）</label><textarea data-draft-field="referenceAnswer" placeholder="标准答案、参考步骤或判分要点">${hsEsc(it.referenceAnswer||'')}</textarea>
+    <label>学生提示（仅在提示支持开启时显示）</label><textarea data-draft-field="hint">${hsEsc(it.hint||'')}</textarea>
+    <div class="qmeta">
+      <label>题型 <select data-draft-field="itemType">${sel([...new Set([...TYPES,it.itemType])],it.itemType)}</select></label>
+      <label>难度 <select data-draft-field="difficulty">${sel([...new Set([...DIFFS,it.difficulty])],it.difficulty)}</select></label>
+      <label>层级 <input data-draft-field="variantKey" value="${hsEsc(it.variantKey)}" style="width:85px"></label>
+      <label>目标 <select data-draft-field="goalId"><option value="">不挂目标</option>${draftGoals.map(g=>`<option value="${hsEsc(g.id)}" ${g.id===it.goalId?'selected':''}>${hsEsc(g.name)}</option>`).join('')}</select></label>
+      <label>考法 <input data-draft-field="examMethod" value="${hsEsc(it.examMethod||'')}"></label>
+      <button class="secondary" data-draft-delete>删除此题</button>
+    </div></div>`).join('')||'<p class="muted">暂无题目</p>';
+  for(const row of $('detailItems').querySelectorAll('[data-draft-row]')){
+    const i=Number(row.dataset.draftRow);
+    for(const control of row.querySelectorAll('[data-draft-field]')){
+      const key=control.dataset.draftField;
+      if(control.tagName.toLowerCase()==='select')control.value=draftRows[i][key]||'';
+      control.oninput=control.onchange=()=>{draftRows[i][key]=control.value;markDraftDirty();};
+    }
+    row.querySelector('[data-draft-delete]').onclick=()=>{draftRows.splice(i,1);markDraftDirty();renderDraftRows();};
+  }
+}
+async function saveDraftContent() {
+  if(!editingDraft||!draftDirty||savingContent||publishing)return;
+  const draft=editingDraft,epoch=detailEpoch;
+  savingContent=true;$('saveContentBtn').disabled=true;
+  const controls=[$('editDraftTitle'),$('addDraftItem'),$('discardContentBtn'),...$('detailItems').querySelectorAll('textarea,input,select,button')];
+  controls.forEach(c=>c.disabled=true);
+  let saved=false;
+  try {
+    await hsApi('/api/teacher/drafts/'+draft.id,{method:'PUT',body:JSON.stringify({expectedRevision:draft.revision,title:$('editDraftTitle').value.trim(),items:draftRows})});
+    saved=true;
+    if(epoch!==detailEpoch)return;
+    draftDirty=false;savingContent=false;
+    await openDraft(draft.id);$('contentStatus').textContent='草稿已保存，旧版本已保留。请重新确认分配。';await loadDrafts();
+  }catch(e){$('contentStatus').textContent=saved?'草稿已保存，但刷新失败：'+e.message+'。请重新打开草稿。':'保存失败：'+e.message+'。修改仍保留。';}
+  finally{savingContent=false;if(draftDirty&&epoch===detailEpoch){$('saveContentBtn').disabled=false;controls.forEach(c=>c.disabled=false);}}
+}
+
 async function openDraft(id) {
-  if(publishing) return;
+  if(publishing||savingContent) return;
+  if(draftDirty){hsToast('请先保存草稿或放弃未保存的修改');return;}
   const epoch=++detailEpoch;
   invalidatePublication();
   editingDraft=null;
@@ -212,41 +261,21 @@ async function openDraft(id) {
   if(draft.status!=='draft') throw new Error('此草稿已发布，请在作业页查看。');
   const {students}=await hsApi(`/api/teacher/classes/${draft.class_id}/students`);
   if(epoch!==detailEpoch||draft.class_id!==classId) return;
-  editingDraft=draft;
+  let goalOptions=[];
+  if(draft.unit)goalOptions=(await hsApi('/api/teacher/build-context?classId='+encodeURIComponent(classId)+'&unit='+encodeURIComponent(draft.unit))).goals||[];
+  if(epoch!==detailEpoch||draft.class_id!==classId)return;
+  editingDraft=draft;draftDirty=false;draftGoals=goalOptions;
+  draftRows=rows.map(it=>({id:it.id,prompt:it.prompt,referenceAnswer:it.reference_answer||'',hint:it.hint||'',itemType:it.item_type,difficulty:it.difficulty,variantKey:it.variant_key,goalId:it.goal_id||'',examMethod:it.exam_method||''}));
+  for(const it of draftRows)if(it.goalId&&!draftGoals.some(g=>g.id===it.goalId))draftGoals.push({id:it.goalId,name:'原目标（旧记录）'});
+  $('editDraftTitle').value=draft.title;
+  $('contentStatus').textContent='已保存版本 '+(draft.revision+1)+' · 单元与判据版本保持冻结';
+  $('saveContentBtn').disabled=true;$('publishBtn').disabled=false;
   $('dueIn').value='';
   renderRecipients(students,publishableVariants);
   $('editorCard').style.display = 'none';
   $('detailCard').style.display = '';
   $('detailTitle').textContent = draft.title;
-  $('detailItems').innerHTML = rows.map((it) => `<div class="qrow" data-item="${it.id}">
-      <div>${hsEsc(it.prompt)}</div>
-      <span class="chip plain">变体：${hsEsc(it.variant_key)}</span>
-      ${it.hint ? `<div class="muted" style="margin-top:4px">提示：${hsEsc(it.hint)}</div>` : ''}
-      <div class="qmeta">
-        <select data-f="itemType">${sel(TYPES, it.final_classification.itemType)}</select>
-        <select data-f="difficulty">${sel(DIFFS, it.final_classification.difficulty)}</select>
-        <button class="secondary" data-act="revise">保存分类</button>
-      </div>
-    </div>`).join('');
-  $('detailItems').querySelectorAll('.qrow').forEach((row) => {
-    row.querySelector('[data-act="revise"]').onclick = async () => {
-      try {
-        invalidatePublication();
-        await hsApi(`/api/teacher/drafts/${id}/revise`, {
-          method: 'POST',
-          body: JSON.stringify({
-            itemId: row.dataset.item,
-            classification: {
-              itemType: row.querySelector('[data-f="itemType"]').value,
-              difficulty: row.querySelector('[data-f="difficulty"]').value,
-            },
-          }),
-        });
-        invalidatePublication();
-        hsToast('分类已保存');
-      } catch (e) { hsToast(`保存失败：${e.message}`); }
-    };
-  });
+  renderDraftRows();
 }
 
 function renderCompose() {
@@ -268,7 +297,12 @@ function renderCompose() {
         </div>
         <div class="card" id="detailCard" style="display:none">
           <h3 style="margin-top:0;font-size:16px" id="detailTitle"></h3>
+          <label>作业标题 <input id="editDraftTitle" style="width:100%"></label>
           <div id="detailItems"></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0">
+            <button class="secondary" id="addDraftItem">＋ 添加题目</button><button class="secondary" id="discardContentBtn">放弃未保存修改</button>
+            <button id="saveContentBtn" disabled>保存草稿修改</button>
+          </div><p class="muted" id="contentStatus"></p>
           <div style="display:flex;gap:8px;margin-top:6px;align-items:center;flex-wrap:wrap">
             <label>截止时间 <input type="datetime-local" id="dueIn" style="width:200px"></label>
           </div>
@@ -357,7 +391,7 @@ function renderCompose() {
             classId, title: $('titleIn').value.trim(), unit: $('unitIn').value.trim(),
             items: items.map((it) => ({
               prompt: it.prompt, itemType: it.itemType, difficulty: it.difficulty,
-              examMethod: it.examMethod || undefined, hint: it.hint ?? '',
+              examMethod: it.examMethod || undefined, hint: it.hint ?? '', referenceAnswer:it.referenceAnswer??'',
               variantKey: it.variantKey || 'base',
               goalId: it.goalId || undefined,
             })),
@@ -369,12 +403,16 @@ function renderCompose() {
         loadDrafts();
       } catch (e) { $('saveMsg').textContent = `存草稿失败：${e.message}`; }
     };
+    $('editDraftTitle').oninput=$('editDraftTitle').onchange=markDraftDirty;
+    $('addDraftItem').onclick=()=>{draftRows.push({prompt:'',referenceAnswer:'',hint:'',itemType:'解答',difficulty:'基础',variantKey:'base',goalId:'',examMethod:''});markDraftDirty();renderDraftRows();};
+    $('discardContentBtn').onclick=async()=>{if(!editingDraft||savingContent)return;const id=editingDraft.id;draftDirty=false;await openDraft(id).catch(e=>hsToast(e.message));};
+    $('saveContentBtn').onclick=saveDraftContent;
     $('backBtn').onclick=()=>{if(!publishing) closeDetail();};
     $('dueIn').onchange=invalidatePublication;
     $('dueIn').oninput=invalidatePublication;
     $('cancelPublish').onclick=()=>{if(!publishing) return invalidatePublication();};
     $('publishBtn').onclick=async()=>{
-      if(!editingDraft||publishing||previewing) return;
+      if(!editingDraft||draftDirty||savingContent||publishing||previewing) return;
       invalidatePublication();
       const draftId=editingDraft.id, epoch=selectionEpoch;
       const recipients=selectedRecipients();
@@ -402,7 +440,7 @@ function renderCompose() {
     };
     $('confirmPublish').onclick=async()=>{
       const snapshot=previewState;
-      if(!snapshot||publishing||editingDraft?.id!==snapshot.draftId) return;
+      if(!snapshot||draftDirty||savingContent||publishing||editingDraft?.id!==snapshot.draftId) return;
       publishing=true;
       $('confirmPublish').disabled=true;
       try{
@@ -435,7 +473,7 @@ function renderCompose() {
 }
 
 async function boot() {
-  const shell = await hsInitShell('compose', { onClassChange: (id) => { if(classId!==id){if($('detailCard'))closeDetail();classId=id;} loadContext(); loadDrafts(); } });
+  const shell = await hsInitShell('compose', { onClassChange: (id) => { if(classId!==id){if(draftDirty||savingContent){localStorage.setItem('hs_current_class',classId);$('hsClassSelect').value=classId;hsToast('请先保存或放弃草稿修改，再切换班级');return;}if($('detailCard'))closeDetail();classId=id;} loadContext(); loadDrafts(); } });
   if (!shell.loggedIn) { hsRenderLogin($('gate'), boot); return; }
   $('gate').innerHTML = '';
   classId = shell.classId || classId;
@@ -448,4 +486,5 @@ async function boot() {
   }
 }
 
+window.addEventListener('beforeunload',e=>{if(draftDirty||savingContent){e.preventDefault();e.returnValue='';}});
 boot();

@@ -728,3 +728,61 @@ test('教师真实出题页：选择 A/B/C 学生，预览、取消、修改和�
     assert.ok(!recipients.some(r=>r.student_id===rows[3].dataset.recipient));
   } finally {fx.server.close();}
 });
+
+test('教师真实草稿编辑：修改题面和参考答案、删除新增题、版本保护及预览冻结',async()=>{
+  const fx=await fixture();
+  try {
+    const teacher=fx.db.prepare("SELECT id,role FROM users WHERE role='teacher'").get();
+    const student=fx.db.prepare("SELECT id FROM users WHERE role='student'").get();
+    const d=createDispatcher({db:fx.db,handlers:[buildHandlers(),assignHandlers()]});
+    const items=Array.from({length:8},(_,i)=>({prompt:'待修改 '+i,itemType:'解答',difficulty:'基础'}));
+    const draftId=d.dispatch(teacher,'homework_build','save_draft',{title:'原始草稿',unit:'一元一次方程',items},{classId:fx.cls.id}).draftId;
+    const request=async(path,method='GET',body,token=fx.tokT)=>{const r=await fetch(fx.base+path,{method,headers:{authorization:'Bearer '+token,'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});return {status:r.status,data:await r.json()};};
+    const path='/api/teacher/drafts/'+draftId;
+    const before=(await request(path)).data;
+    const {$}=await runPage(fx,{page:'compose',search:'?draftId='+draftId,scripts:TEACHER_SCRIPTS('compose'),ready:({$})=>$('detailTitle')?.textContent==='原始草稿'});
+    $('editDraftTitle').value='教师修订后的草稿';$('editDraftTitle').oninput();
+    let row=$('detailItems').querySelector('[data-draft-row="0"]');
+    const prompt=row.querySelector('[data-draft-field="prompt"]');prompt.value='替换题面';prompt.oninput();
+    const answer=row.querySelector('[data-draft-field="referenceAnswer"]');answer.value='仅教师可见的参考答案';answer.oninput();
+    const hint=row.querySelector('[data-draft-field="hint"]');hint.value='学生可见提示';hint.oninput();
+    $('detailItems').querySelector('[data-draft-row="7"]').querySelector('[data-draft-delete]').onclick();
+    $('addDraftItem').onclick();
+    row=$('detailItems').querySelector('[data-draft-row="7"]');
+    const add=row.querySelector('[data-draft-field="prompt"]');add.value='新增题目';add.oninput();
+    assert.ok($('publishBtn').disabled,'未保存内容时禁止发布');
+    await $('saveContentBtn').onclick();
+    const after=(await request(path)).data;
+    assert.equal(after.draft.title,'教师修订后的草稿');
+    assert.equal(after.draft.revision,1);assert.equal(after.items.length,8);
+    assert.equal(after.draft.criteria_version_id,before.draft.criteria_version_id);
+    assert.equal(after.draft.quotas,before.draft.quotas);
+    assert.equal(after.items[0].id,before.items[0].id);assert.equal(after.items[0].prompt,'替换题面');
+    assert.equal(after.items[0].reference_answer,'仅教师可见的参考答案');
+    assert.equal(after.items[7].prompt,'新增题目');assert.notEqual(after.items[7].id,before.items[7].id);
+    const old=JSON.parse(fx.db.prepare('SELECT snapshot FROM draft_revisions WHERE draft_id=? AND revision=0').get(draftId).snapshot);
+    assert.equal(old.items[0].prompt,'待修改 0');
+    const payload={expectedRevision:0,title:'旧页面修改',items};
+    assert.equal((await request(path,'PUT',payload)).status,409);
+    const normalized=after.items.map(it=>({id:it.id,prompt:it.prompt,itemType:it.item_type,difficulty:it.difficulty,variantKey:it.variant_key,hint:it.hint,referenceAnswer:it.reference_answer}));
+    assert.equal((await request(path,'PUT',{expectedRevision:1,title:'删除至配额不足',items:normalized.slice(0,1)})).status,400);
+    assert.equal(fx.db.prepare('SELECT revision FROM drafts WHERE id=?').get(draftId).revision,1);
+    const pubParams={recipients:[{studentId:student.id,variantKey:'base',support:{hints:true}}]};
+    const pubPreview=await request(path+'/preview-publish','POST',pubParams);
+    assert.equal(pubPreview.status,200);
+    // A later edit invalidates the previous publication confirmation.
+    const updated=await request(path,'PUT',{expectedRevision:1,title:'再修订草稿',items:normalized});
+    assert.equal(updated.status,200);
+    assert.equal((await request(path+'/publish-confirmed','POST',{...pubParams,confirmation:pubPreview.data.preview.confirmation})).status,409);
+    const preview2=await request(path+'/preview-publish','POST',pubParams);
+    const pub=await request(path+'/publish-confirmed','POST',{...pubParams,confirmation:preview2.data.preview.confirmation});
+    assert.equal(pub.status,200);
+    assert.equal(fx.db.prepare("SELECT reference_answer FROM assignment_items WHERE assignment_id=? ORDER BY ordinal LIMIT 1").get(pub.data.assignmentId).reference_answer,'仅教师可见的参考答案');
+    const paper=await request('/api/student/assignments/'+pub.data.assignmentId,'GET',undefined,fx.tokS);
+    assert.equal(paper.status,200);
+    assert.equal(paper.data.items[0].hint,'学生可见提示');
+    assert.ok(!JSON.stringify(paper.data).includes('仅教师可见的参考答案'));
+    assert.equal((await request(path,'GET',undefined,fx.tokS)).status,403);
+    assert.equal((await request(path,'PUT',{expectedRevision:2,title:'发布后不可改',items:normalized})).status,409);
+  }finally{fx.server.close();}
+});

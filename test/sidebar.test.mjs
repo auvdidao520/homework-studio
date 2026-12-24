@@ -16,7 +16,8 @@ test('SB1 共享壳左栏：班级切换置顶、无近期作业、账号不在�
   try {
     const shell = await (await fetch(`${fx.base}/shell.js`)).text();
     // 渲染顺序：品牌 → 上下文（当前班级）→ 导航块（${blocks}）→ 用户卡
-    assert.ok(shell.indexOf('当前班级') < shell.indexOf('${blocks}'), '上下文应在导航块之前');
+    assert.ok(!shell.includes('hsClassSelect')&&!shell.includes('hs_current_class')&&!shell.includes('class-switcher'), '共享导航不得包含全局班级选择器');
+    assert.ok(shell.includes('hsMountClassScope'), '业务页面复用独立班级范围选择');
     assert.ok(!shell.includes('hsRecent'), '左栏不应再有近期作业块');
     assert.ok(!shell.includes("label: '账号'"), '账号不应出现在导航组（入口收敛到用户卡）');
     assert.ok(shell.includes('hsUserCard'), '用户卡应作为账号入口');

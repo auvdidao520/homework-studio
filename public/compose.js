@@ -3,12 +3,13 @@
 const TYPES = ['计算', '解答', '证明', '填空', '选择'];
 const DIFFS = ['基础', '中等', '困难'];
 const $ = (id) => document.getElementById(id);
-let classId = hsClassId();
+let classId = '';
 let items = [];
 let goals = [];
 let quotas = null, quotaEditor = null;
 let editingDraft = null;
 let draftRows=[],draftGoals=[],draftDirty=false,savingContent=false,aiRevisionEnabled=false;
+let draftListEpoch=0,savingNewDraft=false;
 let detailEpoch=0, selectionEpoch=0, previewState=null, publishing=false, previewing=false;
 
 const sel = (options, value) => options.map((o) =>
@@ -126,14 +127,20 @@ async function loadContext() {
   if (!classId) return;
   const unit = $('unitIn').value.trim();
   if (!unit) return; // 未填单元时不调接口：服务端要求 unit 必填，空着调只会报参错
-  const data = await hsApi(`/api/teacher/build-context?classId=${encodeURIComponent(classId)}&unit=${encodeURIComponent(unit)}`);
+
+  const requestedClass=classId;
+  const data = await hsApi(`/api/teacher/build-context?classId=${encodeURIComponent(requestedClass)}&unit=${encodeURIComponent(unit)}`);
+  if(requestedClass!==classId||unit!==$('unitIn').value.trim())return;
   goals = data.goals ?? [];
   renderItems();
 }
 
 async function loadDrafts() {
-  if (!classId) { $('draftList').innerHTML = '<p class="muted">先在左栏选择班级。</p>'; return; }
-  const { drafts } = await hsApi(`/api/teacher/drafts?classId=${encodeURIComponent(classId)}`);
+  const scope=classId,epoch=++draftListEpoch;
+  $('draftList').innerHTML='';
+  if (!classId) { $('draftList').innerHTML = '<p class="muted">先在本页选择班级。</p>'; return; }
+  const { drafts } = await hsApi(`/api/teacher/drafts?classId=${encodeURIComponent(scope)}`);
+  if(epoch!==draftListEpoch||scope!==classId)return;
   $('draftList').innerHTML = drafts.map((d) => `<div class="card" style="margin-bottom:8px">
       <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
         <div><strong>${hsEsc(d.title)}</strong> <span class="muted">${hsEsc(d.unit || '')} · ${d.item_count} 题</span></div>
@@ -271,7 +278,7 @@ async function loadRevisionProposal(id) {
     if(proposal.state==='pending'){
       const approve=document.createElement('button');approve.setAttribute('id','applyRevisionProposal');approve.textContent='确认应用修订（不发布）';
       approve.onclick=async()=>{
-        if(draftDirty||savingContent||publishing){hsToast('请先保存或放弃手工修改，再处理提案。');return;}
+        if(draftDirty||savingContent||savingNewDraft||publishing){hsToast('请先保存或放弃手工修改，再处理提案。');return;}
         approve.disabled=true;discard.disabled=true;
         try{
           await hsApi('/api/teacher/revision-proposals/'+id+'/confirm',{method:'POST',body:JSON.stringify({confirmation:proposal.confirmation})});
@@ -332,7 +339,7 @@ async function openDraft(id) {
   editingDraft=null;
   const {draft,items:rows,publishableVariants,aiRevisionEnabled:enabled}=await hsApi(`/api/teacher/drafts/${id}`);
   if(epoch!==detailEpoch) return;
-  if(draft.class_id!==classId) throw new Error('此草稿不在当前班级，请切换班级后重新打开。');
+  if(draft.class_id!==classId) throw new Error('此草稿不属于所选班级，请选择草稿所在班级。');
   if(draft.status!=='draft') throw new Error('此草稿已发布，请在作业页查看。');
   const {students}=await hsApi(`/api/teacher/classes/${draft.class_id}/students`);
   if(epoch!==detailEpoch||draft.class_id!==classId) return;
@@ -468,7 +475,9 @@ function renderCompose() {
     };
     $('unitIn').onchange = loadContext;
     $('saveDraft').onclick = async () => {
-      if (!classId) { hsToast('先在左栏选择班级'); return; }
+      if(savingNewDraft)return;
+      if (!classId) { hsToast('先在本页选择班级'); return; }
+      savingNewDraft=true;$('saveDraft').disabled=true;
       try {
         const out = await hsApi('/api/teacher/drafts', {
           method: 'POST',
@@ -487,6 +496,7 @@ function renderCompose() {
         renderItems();
         loadDrafts();
       } catch (e) { $('saveMsg').textContent = `存草稿失败：${e.message}`; }
+      finally{savingNewDraft=false;$('saveDraft').disabled=false;}
     };
     $('editDraftTitle').oninput=$('editDraftTitle').onchange=markDraftDirty;
     $('addDraftItem').onclick=()=>{draftRows.push({prompt:'',referenceAnswer:'',hint:'',itemType:'解答',difficulty:'基础',variantKey:'base',goalId:'',examMethod:''});markDraftDirty();renderDraftRows();};
@@ -561,14 +571,22 @@ function renderCompose() {
 }
 
 async function boot() {
-  const shell = await hsInitShell('compose', { onClassChange: (id) => { if(classId!==id){if(draftDirty||savingContent){localStorage.setItem('hs_current_class',classId);$('hsClassSelect').value=classId;hsToast('请先保存或放弃草稿修改，再切换班级');return;}if($('detailCard'))closeDetail();classId=id;} quotaEditor?.load(); loadContext(); loadDrafts(); } });
+  const shell = await hsInitShell('compose');
   if (!shell.loggedIn) { hsRenderLogin($('gate'), boot); return; }
   $('gate').innerHTML = '';
-  classId = shell.classId || '';
+  const draftId=new URLSearchParams(location.search||'').get('draftId');
+  let preferredId='';
+  if(draftId&&/^[\w-]+$/.test(draftId)&&shell.classes.length>1){
+    try{const {draft}=await hsApi('/api/teacher/drafts/'+encodeURIComponent(draftId));preferredId=draft.class_id;}catch(e){hsToast('无法打开草稿：'+e.message);}
+  }
+  classId=hsMountClassScope($('taskClassScope'),shell.classes,{preferredId,onChange:id=>{
+    if(draftDirty||savingContent||savingNewDraft||publishing){hsToast('请先保存或放弃草稿修改，再选择班级');return false;}
+    if($('detailCard'))closeDetail();
+    classId=id;quotas=null;goals=[];renderItems();quotaEditor?.load();loadContext();loadDrafts();
+  }});
   $('wrap').hidden = false;
   renderCompose();
   if(new URLSearchParams(location.search||'').get('settings')==='quota') $('quotaSettings').open=true;
-  const draftId=new URLSearchParams(location.search||'').get('draftId');
   if(draftId) {
     if(!/^[\w-]+$/.test(draftId)) hsToast('草稿链接无效。');
     else {await openDraft(draftId).catch(e=>hsToast('打开草稿失败：'+e.message));const proposalId=new URLSearchParams(location.search||'').get('revisionProposalId');if(proposalId&&/^[\w-]+$/.test(proposalId)&&editingDraft?.id===draftId)await loadRevisionProposal(proposalId).catch(e=>hsToast('打开提案失败：'+e.message));}

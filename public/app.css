@@ -168,9 +168,6 @@ body.sb-dragging .sidebar { transition: none; }
   display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 17px;
 }
 .brand .name { font-weight: 700; font-size: 16px; line-height: 1.15; }
-.class-switcher { padding: 0 8px; }
-.class-switcher label { font-size: 14px; font-weight: 500; }
-.class-switcher select { margin-top: 4px; padding: 7px 10px; min-height: 40px; }
 .nav-block h3 {
   font-size: 13px; color: var(--sub); margin: 0 10px 4px;
   text-transform: uppercase; letter-spacing: .06em; font-weight: 700;
@@ -467,3 +464,6 @@ body:has(#chatView:not([hidden])) .sidebar{overflow-x:hidden}
 .quota-fields label{font-size:14px}
 .quota-fields input{padding:7px 10px;min-height:40px}
 .quota-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0 4px}
+.task-class-scope{color:var(--sub);font-size:14px}
+.task-class-scope label{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--text)}
+.task-class-scope select{margin:0;min-width:160px;max-width:260px;min-height:40px;padding:7px 10px}

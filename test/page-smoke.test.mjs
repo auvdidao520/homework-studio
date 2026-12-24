@@ -1142,8 +1142,8 @@ test('单班聊天无上下文下拉；多班不自动绑定和发送，业务�
     multiple.$('input').value='发送测试';await multiple.$('sendBtn').onclick();
     assert.equal(fx.db.prepare('SELECT count(*) n FROM conversations').get().n,1);
     assert.equal(fx.db.prepare('SELECT count(*) n FROM messages').get().n,0);
-    const compose=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),ready:({$})=>!!$('hsClassSelect')&&$('hsClassSelect').children.length===2});
-    assert.ok(compose.$('hsClassSelect'));
+    const compose=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),ready:({$})=>!!$('taskClassSelect')&&$('taskClassSelect').children.length===3});
+    assert.equal(compose.$('taskClassSelect').value,'');assert.equal(compose.$('sidebar').querySelector('select'),null);
   }finally{fx.server.close();}
 });
 
@@ -1151,18 +1151,46 @@ test('切班往返期间保存默认配额，回到原班后必须重新读取�
   const fx=await fixture();
   try{
     const teacher=fx.db.prepare("SELECT id FROM users WHERE role='teacher'").get(),other=A.createClass(fx.db,teacher.id,'另一个班');
-    const {$,sandbox}=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),ready:({$})=>$('totalIn')?.value==='8'&&!$('saveBtn').disabled});
+    const {$,sandbox}=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),ready:({$})=>!!$('taskClassSelect')&&!!$('saveBtn')});
+    $('taskClassSelect').value=fx.cls.id;$('taskClassSelect').onchange();
+    for(let i=0;i<50&&$('saveBtn').disabled;i++)await sleep(20);
+    assert.equal($('totalIn').value,'8');
     let release,started;
     const gate=new Promise(r=>release=r),hasStarted=new Promise(r=>started=r),original=sandbox.fetch;
     sandbox.fetch=async(url,opts)=>{if(String(url).endsWith('/api/teacher/quotas')&&opts?.method==='PUT'){started();await gate;}return original(url,opts);};
     $('totalIn').value='10';$('minIn').value='9';$('maxIn').value='12';
     const saving=$('saveBtn').onclick();await hasStarted;
-    $('hsClassSelect').value=other.id;$('hsClassSelect').onchange();await sleep(80);
-    $('hsClassSelect').value=fx.cls.id;$('hsClassSelect').onchange();await sleep(80);
+    $('taskClassSelect').value=other.id;$('taskClassSelect').onchange();await sleep(80);
+    $('taskClassSelect').value=fx.cls.id;$('taskClassSelect').onchange();await sleep(80);
     assert.equal($('totalIn').value,'8');assert.equal($('saveBtn').disabled,true);
     release();await saving;
     assert.equal($('totalIn').value,'10');assert.equal($('minIn').value,'9');assert.equal($('saveBtn').disabled,false);
     const otherSettings=await fetch(fx.base+'/api/teacher/quotas?classId='+other.id,{headers:{authorization:'Bearer '+fx.tokT}}).then(r=>r.json());
     assert.equal(otherSettings.quotas.total,8);
+  }finally{fx.server.close();}
+});
+
+test('全教师页面共享导航无全局范围；单班隐藏，多班仅真实业务页面显示一个班级选择',async()=>{
+  const fx=await fixture();
+  try{
+    for(const page of ['compose','dashboard','assignments','quotas']){
+      const {$}=await runPage(fx,{page,scripts:TEACHER_SCRIPTS(page),ready:({$})=>!!$('hsUserName')&&$('taskClassScope').hidden&&(
+        page==='compose'?$('totalIn')?.value==='8':page==='dashboard'?!!$('assignmentSelect').children.length:page==='assignments'?!!$('list').textContent:!!$('totalIn')?.value)});
+      assert.equal($('sidebar').querySelector('select'),null);assert.equal($('taskClassSelect'),null);
+    }
+    const teacher=fx.db.prepare("SELECT * FROM users WHERE role='teacher'").get(),other=A.createClass(fx.db,teacher.id,'二班');
+    for(const page of ['compose','dashboard','assignments','quotas']){
+      const {$}=await runPage(fx,{page,scripts:TEACHER_SCRIPTS(page),ready:({$})=>!!$('taskClassSelect')});
+      assert.equal($('sidebar').querySelector('select'),null);assert.equal($('taskClassSelect').value,'');
+      assert.equal($('taskClassScope').querySelectorAll('select').length,1);
+      $('taskClassSelect').value=other.id;$('taskClassSelect').onchange();
+      if(page==='compose'||page==='quotas'){for(let i=0;i<100&&$('saveBtn').disabled;i++)await sleep(20);assert.equal($('totalIn').value,'8');}
+      if(page==='dashboard')assert.equal($('assignmentSelect').disabled,true);
+    }
+    for(const page of ['classes','criteria','notifications','account']){
+      const {$}=await runPage(fx,{page,scripts:TEACHER_SCRIPTS(page),ready:({$})=>!$('wrap').hidden});
+      assert.equal($('sidebar').querySelector('select'),null);assert.equal($('taskClassSelect'),null);
+      if(page==='classes'){assert.equal($('setCurrentBtn'),null);assert.ok(!$('classList').textContent.includes('当前班级'));}
+    }
   }finally{fx.server.close();}
 });

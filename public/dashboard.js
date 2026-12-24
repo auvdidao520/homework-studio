@@ -2,16 +2,17 @@
 // 数据层；本页可登录、可切班；学生详情用抽屉面板，不再用 alert。
 const $ = (id) => document.getElementById(id);
 const VERDICT_TEXT = { correct: '达到要求', wrong: '未达到', partial: '部分达到', unjudgeable: '暂无法判断' };
-let classId = hsClassId();
+let classId = '';
 let currentAssignment = null;
 let nameByStudent = new Map();
 let loadEpoch=0, drawerEpoch=0;
 
 async function boot() {
-  const shell = await hsInitShell('dashboard', { onClassChange: (id) => { classId = id; loadAssignments(); } });
+  const shell = await hsInitShell('dashboard');
   if (!shell.loggedIn) { hsRenderLogin($('gate'), boot); return; }
   $('gate').innerHTML = '';
-  classId = shell.classId || classId;
+  const requested=new URLSearchParams(location.search).get('classId')||'';
+  classId=hsMountClassScope($('taskClassScope'),shell.classes,{preferredId:requested,onChange:id=>{classId=id;loadAssignments();}});
   await loadAssignments();
 }
 
@@ -23,12 +24,14 @@ async function loadAssignments() {
   $('studentReviewList').innerHTML='';
   $('priorityList').innerHTML='';
   $('pendingList').innerHTML='';
-  $('matrixWrap').innerHTML='';
-  if (!classId) { $('boardWrap').hidden = false; $('statRow').innerHTML = ''; $('itemList').innerHTML = '<div class="empty"><div class="big">还没有班级</div>先去班级管理创建班级、导入学生。<div class="act"><a class="btn" href="/classes.html">去班级管理</a></div></div>'; return; }
+  $('matrixWrap').innerHTML='';$('statRow').innerHTML='';$('itemList').innerHTML='';$('progressText').textContent='';$('progressBar').style.width='0%';
+  $('assignmentSelect').innerHTML='';$('assignmentSelect').disabled=true;$('exportBtn').disabled=true;
+  if (!classId) { $('boardWrap').hidden = false; $('statRow').innerHTML = ''; $('itemList').innerHTML = '<div class="empty"><div class="big">请选择班级</div>选择本页班级后查看作业。<div class="act"><a class="btn" href="/classes.html">去班级管理</a></div></div>'; return; }
   const { assignments } = await hsApi(`/api/teacher/assignments?classId=${classId}`);
   if(epoch!==loadEpoch||requestedClass!==classId)return;
   const sel = $('assignmentSelect');
   sel.innerHTML = assignments.map((a) => `<option value="${a.id}">${hsEsc(a.title)}${a.unit ? ` · ${hsEsc(a.unit)}` : ''}</option>`).join('');
+  sel.disabled=!assignments.length;$('exportBtn').disabled=!assignments.length;
   sel.onchange = () => {document.body.classList.remove('drawer-open');load(sel.value);};
   if (!assignments.length) {
     $('boardWrap').hidden = false;

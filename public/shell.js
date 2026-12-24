@@ -1,7 +1,6 @@
-// 教师端共享壳（I-17）：侧栏导航、班级切换（OV 召回范围）、登录门、toast。
+// 教师端共享壳（I-17）：侧栏导航、登录门、toast。
 // 各教师页只需放 <aside class="sidebar" id="sidebar"></aside> 并调用 hsInitShell(当前页)。
 const hsToken = () => localStorage.getItem('hs_teacher_token') || '';
-const hsClassId = () => localStorage.getItem('hs_current_class') || '';
 const hsFormatDate = (value) => value ? new Date(value).toLocaleString('zh-CN',{hour12:false}) : '';
 const hsEsc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -51,12 +50,6 @@ function hsSidebarHtml(active, extraHtml = '') {
     </div>`).join('');
   return `
     <div class="brand"><div class="logo">分</div><div><div class="name">分层作业</div></div></div>
-    ${active==='chat'?'':`
-    <div class="nav-block class-switcher">
-      <label>当前班级
-        <select id="hsClassSelect"></select>
-      </label>
-    </div>`}
     ${blocks}
     ${extraHtml}
     <div class="bottom">
@@ -101,7 +94,7 @@ function hsRenderLogin(mount, onDone) {
   };
 }
 
-async function hsInitShell(active, { onClassChange, extraHtml = '' } = {}) {
+async function hsInitShell(active, { extraHtml = '' } = {}) {
   // 恢复拖动改过的左栏宽度（I-20）。
   const savedW = parseInt(localStorage.getItem('hs_sidebar_width') || '', 10);
   if (savedW >= 200 && savedW <= 420) document.documentElement.style.setProperty('--sidebar-w', `${savedW}px`);
@@ -174,22 +167,31 @@ async function hsInitShell(active, { onClassChange, extraHtml = '' } = {}) {
         }
       }
     } catch { /* 通知数取不到不挡壳 */ }
-    const sel = document.getElementById('hsClassSelect');
-    let current = active==='chat'?(classes.length===1?classes[0].id:''):hsClassId();
-    if (sel) {
-      sel.innerHTML = classes.map((c) => `<option value="${c.id}">${hsEsc(c.name)}</option>`).join('')
-        || '<option value="">（暂无班级）</option>';
-      if (!classes.some((c) => c.id === current)) current = classes[0]?.id || '';
-      sel.value = current;
-      if (current) localStorage.setItem('hs_current_class', current);
-      sel.onchange = () => {
-        localStorage.setItem('hs_current_class', sel.value);
-        if (onClassChange) onClassChange(sel.value);
-        else location.reload();
-      };
-    }
-    return { loggedIn: true, user, classes, classId: current };
+    return { loggedIn: true, user, classes, classId: classes.length===1?classes[0].id:'' };
   } catch {
     return { loggedIn: false, classes: [] };
   }
+}
+
+// Business scope belongs to the page that uses it, not the global navigation.
+// Single class needs no picker; multi-class writes require an explicit choice
+// (or a specific authorized record link supplied by that page).
+function hsMountClassScope(root,classes,{preferredId='',onChange=()=>{}}={}){
+  const valid=id=>classes.some(c=>c.id===id);
+  let current=classes.length===1?classes[0].id:valid(preferredId)?preferredId:'';
+  root.innerHTML='';root.hidden=classes.length===1;
+  if(classes.length===0){root.textContent='请先创建班级。';return '';}
+  if(classes.length===1)return current;
+  const label=document.createElement('label');label.textContent='班级';
+  const select=document.createElement('select');select.setAttribute('id','taskClassSelect');
+  select.setAttribute('aria-label','本页任务班级');
+  select.innerHTML='<option value="">请选择班级</option>'+classes.map(c=>`<option value="${hsEsc(c.id)}">${hsEsc(c.name)}</option>`).join('');
+  select.value=current;label.appendChild(select);root.appendChild(label);
+  select.onchange=()=>{
+    const next=valid(select.value)?select.value:'';
+    if(next===current)return;
+    if(onChange(next)===false){select.value=current;return;}
+    current=next;
+  };
+  return current;
 }

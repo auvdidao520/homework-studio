@@ -1,6 +1,7 @@
 // 平台唯一服务端（I-12 起）：node:http，无框架。
 // 本 Issue 落地学生端 API 与页面；教师会话页在 I-13 扩展同一服务。
 import { bridgeConfig, createBridge, proposal } from './vika.mjs';
+import {createRevisionRequest,revisionProposalView,confirmRevisionProposal,discardRevisionProposal} from './ai-proposals.mjs';
 import {publicationPreview,publicationRecipients,guiPublicationParams,createPublicationTickets} from './publication.mjs';
 import {publishableVariants} from './variants.mjs';
 import { createServer } from 'node:http';
@@ -332,7 +333,20 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           }, { classId: body.classId });
           return sendJson(res, 200, data);
         }
-        const draftMatch = /^\/api\/teacher\/drafts\/([\w-]+)(?:\/(revise|publish|preview-publish|publish-confirmed|cancel-publish))?$/.exec(path);
+        const revProposalMatch=/^\/api\/teacher\/revision-proposals\/([\w-]+)(?:\/(confirm|discard))?$/.exec(path);
+        if(revProposalMatch){
+          const [,id,action]=revProposalMatch;
+          const view=revisionProposalView(db,user,id);
+          if(!view)return sendJson(res,404,{error:'修订提案不存在或无权访问'});
+          if(req.method==='GET'&&!action)return sendJson(res,200,{proposal:view});
+          if(req.method==='POST'&&action==='discard')return sendJson(res,200,discardRevisionProposal(db,user,id));
+          if(req.method==='POST'&&action==='confirm'){
+            const body=await readJson(req,4096);
+            try{return sendJson(res,200,confirmRevisionProposal(db,bridge,user,id,body?.confirmation));}
+            catch(e){if(e instanceof ToolError&&['stale_draft','invalid_state'].includes(e.code))return sendJson(res,409,{error:e.message,code:e.code});throw e;}
+          }
+        }
+        const draftMatch = /^\/api\/teacher\/drafts\/([\w-]+)(?:\/(revise|publish|preview-publish|publish-confirmed|cancel-publish|revision-request))?$/.exec(path);
         if (draftMatch) {
           const [, draftId, action] = draftMatch;
           const draft = db.prepare('SELECT * FROM drafts WHERE id = ?').get(draftId);
@@ -345,7 +359,13 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
                 original_classification: JSON.parse(it.original_classification),
                 final_classification: JSON.parse(it.final_classification),
               }));
-            return sendJson(res, 200, {draft,items,publishableVariants:publishableVariants(items,JSON.parse(draft.quotas))});
+            return sendJson(res, 200, {draft,items,publishableVariants:publishableVariants(items,JSON.parse(draft.quotas)),aiRevisionEnabled:bridge.canRevision(user.id,draft.class_id)});
+          }
+          if(req.method==='POST'&&action==='revision-request'){
+            if(!bridge.canRevision(user.id,draft.class_id))return sendJson(res,403,{error:'当前接入未启用合成教学修订建议'});
+            const body=await readJson(req,16*1024);
+            try{return sendJson(res,202,createRevisionRequest(db,bridge,user,draft.class_id,draftId,body));}
+            catch(e){if(e instanceof ToolError&&['stale_draft','invalid_state'].includes(e.code))return sendJson(res,409,{error:e.message,code:e.code});throw e;}
           }
           if (req.method === 'PUT' && !action) {
             if(draft.status!=='draft') return sendJson(res,409,{error:'已发布草稿不可修改'});
@@ -628,6 +648,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
               ...(m.tool_job_id ? {workflow:{jobId:m.tool_job_id,ordinal:m.tool_ordinal,completed:!!m.tool_job_reply_id}}
                 : m.reply_job_id ? {workflow:{jobId:m.reply_job_id,completed:true}} : {}),
               ...(m.role==='assistant' ? {proposal:proposal(m.content),publication:bridge.publication(user,conv,proposal(m.content)),applied:!!m.applied && m.applied!=='pending'} : {}),
+              ...((m.root_job_id||m.reply_job_id)?(()=>{const p=revisionProposalView(db,user,m.root_job_id||m.reply_job_id);return p?{revisionProposal:{id:p.id,draftId:p.draftId,state:p.state}}:{};})():{}),
             })),
           });
         }

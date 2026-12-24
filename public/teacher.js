@@ -119,7 +119,7 @@ async function loadHistory(onlyReplies=false) {
       replyCursor=Math.max(replyCursor,m.seq);
       if (m.role === 'assistant') {
         if(m.workflow?.jobId){finishWorkflow(m.workflow.jobId);updateJob(m.workflow.jobId,'replied');}
-        if (!m.proposal) { addMsg('note',m.content); continue; }
+        if (!m.proposal) { const bubble=addMsg('note',m.content);if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);continue; }
         const bubble=addMsg('note',(m.applied?'已执行：':'Vika 建议（尚未执行）：')+m.proposal.tool+'.'+m.proposal.action+'\n'+JSON.stringify(m.proposal.params,null,2));
         if(m.applied) continue;
         const button=document.createElement('button');
@@ -147,7 +147,7 @@ async function loadHistory(onlyReplies=false) {
         try { const t=JSON.parse(m.content);addToolResult(TOOL_LABEL[t.tool]||t.tool,t.result,{workflow:m.workflow,tool:t.tool,action:t.action}); } catch { /* 损坏记录 */ }
       } else if(onlyReplies) continue;
       else if (m.role === 'user') {
-        if (m.content){userBubble(m.content,m.id);if(m.delivery==='local')updateJob(m.id,'local');}
+        if (m.content){const bubble=userBubble(m.content,m.id);if(m.delivery==='local')updateJob(m.id,'local');if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);}
         for (const a of m.attachments || []) addMsg('user', `📎 附件：${a.name}（${a.size} 字节，仅本地保存；AI 未读取）`);
       }
     }
@@ -160,6 +160,12 @@ async function loadHistory(onlyReplies=false) {
   } catch { if(view===viewEpoch)$('conversationStatus').textContent='记录同步失败，请刷新重试'; } finally { if(view===viewEpoch)loadingReplies=false; }
 }
 
+function attachRevisionLink(bubble,p) {
+  const row=document.createElement('div'),a=document.createElement('a');
+  a.href='/compose.html?draftId='+encodeURIComponent(p.draftId)+'&revisionProposalId='+encodeURIComponent(p.id);
+  a.textContent=p.state==='pending'?'查看并确认修订建议 →':p.state==='queued'?'查看或取消修订请求 →':'查看修订提案状态 →';
+  row.appendChild(a);bubble.appendChild(row);
+}
 function addMsg(cls, text) {
   $('welcome')?.remove();
   const div = document.createElement('div');

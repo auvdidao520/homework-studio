@@ -8,7 +8,7 @@ let items = [];
 let goals = [];
 let quotas = null;
 let editingDraft = null;
-let draftRows=[],draftGoals=[],draftDirty=false,savingContent=false;
+let draftRows=[],draftGoals=[],draftDirty=false,savingContent=false,aiRevisionEnabled=false;
 let detailEpoch=0, selectionEpoch=0, previewState=null, publishing=false, previewing=false;
 
 const sel = (options, value) => options.map((o) =>
@@ -208,6 +208,7 @@ function markDraftDirty() {
   draftDirty=true;invalidatePublication();$('publishBtn').disabled=true;
   $('saveContentBtn').disabled=false;$('contentStatus').textContent='有未保存的修改；保存后才能发布。';
   $('tierPreview').textContent='保存修改后重新查看各层实际卷面。';
+  $('aiRevisionSend').disabled=true;
 }
 function renderTierPreview(variants) {
   const wrap=$('tierPreview');wrap.innerHTML='';
@@ -224,9 +225,68 @@ function renderTierPreview(variants) {
   }
   if(!variants.length)wrap.textContent='没有符合冻结配额的完整卷面，暂不能发布。';
 }
+async function requestAIRevision() {
+  if(!editingDraft||!aiRevisionEnabled||draftDirty||savingContent||publishing)return;
+  const itemIds=[...$('detailItems').querySelectorAll('[data-ai-revision-item]')].filter(x=>x.checked).map(x=>x.value);
+  const intent=$('aiRevisionIntent').value.trim();
+  if(!itemIds.length||!intent||!$('aiRevisionConsent').checked){hsToast('请选题、填写修订意图并确认发送所选题目内容');return;}
+  const id=editingDraft.id,epoch=detailEpoch;
+  $('aiRevisionSend').disabled=true;
+  try{
+    const result=await hsApi('/api/teacher/drafts/'+id+'/revision-request',{method:'POST',body:JSON.stringify({revision:editingDraft.revision,itemIds,intent,consent:true})});
+    if(epoch!==detailEpoch)return;
+    $('aiRevisionStatus').textContent=result.connected?'修订请求已排队，尚未生成建议。':'请求已排队，连接器尚未在线。';
+    const link=document.createElement('a');link.setAttribute('href','/teacher.html');link.textContent='查看修订会话 →';
+    link.onclick=()=>localStorage.setItem('hs_conversation:'+classId,result.conversationId);
+    $('aiRevisionStatus').appendChild(link);
+    $('aiRevisionConsent').checked=false;
+    $('aiRevisionIntent').value='';
+  }catch(e){$('aiRevisionStatus').textContent='未提交修订请求：'+e.message;}
+  finally{if(epoch===detailEpoch)$('aiRevisionSend').disabled=false;}
+}
+async function loadRevisionProposal(id) {
+  const {proposal}=await hsApi('/api/teacher/revision-proposals/'+id);
+  if(!editingDraft||proposal.draftId!==editingDraft.id)return;
+  const panel=$('revisionProposalPanel');panel.hidden=false;panel.innerHTML='';
+  const title=document.createElement('h3');title.textContent='AI 修订建议';panel.appendChild(title);
+  const text=document.createElement('p');
+  text.textContent=({queued:'等待模型回复。原草稿未变。',pending:'仅为待确认建议，确认后才修改当前草稿；不会发布。',confirmed:'已应用修订。原版本已留痕。',discarded:'已放弃；没有修改草稿。',failed:'建议未通过校验；没有修改草稿。',stale:'草稿版本已改变，建议失效。'})[proposal.state]||'状态未知';
+  panel.appendChild(text);
+  const labels={prompt:'题面',referenceAnswer:'教师参考答案',hint:'提示',itemType:'题型',difficulty:'难度',examMethod:'考法'};
+  for(const row of proposal.diff||[]){
+    const block=document.createElement('div');block.className='qrow';
+    const head=document.createElement('strong');head.textContent='原第 '+row.ordinal+' 题 · '+row.variantKey;block.appendChild(head);
+    for(const change of row.changes){
+      const label=document.createElement('div');label.textContent=labels[change.field]||change.field;label.className='muted';
+      const before=document.createElement('div');before.textContent='改前：'+(change.before||'（空）');before.style.whiteSpace='pre-wrap';
+      const after=document.createElement('div');after.textContent='改后：'+(change.after||'（空）');after.style.whiteSpace='pre-wrap';
+      block.append(label,before,after);
+    }
+    panel.appendChild(block);
+  }
+  if(proposal.state==='queued'||proposal.state==='pending'){
+    const refresh=document.createElement('button');refresh.className='secondary';refresh.textContent='刷新提案状态';refresh.onclick=()=>loadRevisionProposal(id).catch(e=>hsToast(e.message));panel.appendChild(refresh);
+    const discard=document.createElement('button');discard.className='secondary';discard.textContent='放弃提案';
+    discard.onclick=async()=>{discard.disabled=true;try{await hsApi('/api/teacher/revision-proposals/'+id+'/discard',{method:'POST',body:'{}'});await loadRevisionProposal(id);}catch(e){hsToast(e.message);discard.disabled=false;}};
+    panel.appendChild(discard);
+    if(proposal.state==='pending'){
+      const approve=document.createElement('button');approve.setAttribute('id','applyRevisionProposal');approve.textContent='确认应用修订（不发布）';
+      approve.onclick=async()=>{
+        if(draftDirty||savingContent||publishing){hsToast('请先保存或放弃手工修改，再处理提案。');return;}
+        approve.disabled=true;discard.disabled=true;
+        try{
+          await hsApi('/api/teacher/revision-proposals/'+id+'/confirm',{method:'POST',body:JSON.stringify({confirmation:proposal.confirmation})});
+          const draftId=proposal.draftId;await openDraft(draftId);await loadRevisionProposal(id);await loadDrafts();
+        }catch(e){hsToast('修订未应用：'+e.message);await loadRevisionProposal(id).catch(()=>{});}
+      };
+      panel.appendChild(approve);
+    }
+  }
+}
 function renderDraftRows() {
   $('detailItems').innerHTML=draftRows.map((it,i)=>`<div class="qrow" data-draft-row="${i}">
     <strong>题目 ${i+1}</strong>
+    ${aiRevisionEnabled&&it.id?`<label><input type="checkbox" data-ai-revision-item value="${hsEsc(it.id)}" style="width:auto"> 交给 AI 提出修改建议</label>`:''}
     <textarea data-draft-field="prompt" placeholder="题面">${hsEsc(it.prompt)}</textarea>
     <label>教师参考答案（学生不可见，可空）</label><textarea data-draft-field="referenceAnswer" placeholder="标准答案、参考步骤或判分要点">${hsEsc(it.referenceAnswer||'')}</textarea>
     <label>学生提示（仅在提示支持开启时显示）</label><textarea data-draft-field="hint">${hsEsc(it.hint||'')}</textarea>
@@ -271,7 +331,7 @@ async function openDraft(id) {
   const epoch=++detailEpoch;
   invalidatePublication();
   editingDraft=null;
-  const {draft,items:rows,publishableVariants}=await hsApi(`/api/teacher/drafts/${id}`);
+  const {draft,items:rows,publishableVariants,aiRevisionEnabled:enabled}=await hsApi(`/api/teacher/drafts/${id}`);
   if(epoch!==detailEpoch) return;
   if(draft.class_id!==classId) throw new Error('此草稿不在当前班级，请切换班级后重新打开。');
   if(draft.status!=='draft') throw new Error('此草稿已发布，请在作业页查看。');
@@ -280,7 +340,8 @@ async function openDraft(id) {
   let goalOptions=[];
   if(draft.unit)goalOptions=(await hsApi('/api/teacher/build-context?classId='+encodeURIComponent(classId)+'&unit='+encodeURIComponent(draft.unit))).goals||[];
   if(epoch!==detailEpoch||draft.class_id!==classId)return;
-  editingDraft=draft;draftDirty=false;draftGoals=goalOptions;
+  editingDraft=draft;draftDirty=false;draftGoals=goalOptions;aiRevisionEnabled=!!enabled;
+  $('aiRevisionSection').hidden=!aiRevisionEnabled;$('aiRevisionSend').disabled=false;$('aiRevisionStatus').textContent='';$('aiRevisionIntent').value='';$('aiRevisionConsent').checked=false;$('revisionProposalPanel').hidden=true;
   draftRows=rows.map(it=>({id:it.id,prompt:it.prompt,referenceAnswer:it.reference_answer||'',hint:it.hint||'',itemType:it.item_type,difficulty:it.difficulty,variantKey:it.variant_key,goalId:it.goal_id||'',examMethod:it.exam_method||''}));
   for(const it of draftRows)if(it.goalId&&!draftGoals.some(g=>g.id===it.goalId))draftGoals.push({id:it.goalId,name:'原目标（旧记录）'});
   $('editDraftTitle').value=draft.title;
@@ -319,6 +380,8 @@ function renderCompose() {
             <button class="secondary" id="addDraftItem">＋ 添加题目</button><button class="secondary" id="discardContentBtn">放弃未保存修改</button>
             <button id="saveContentBtn" disabled>保存草稿修改</button>
           </div><p class="muted" id="contentStatus"></p>
+          <section id="aiRevisionSection" class="card" hidden><h3>AI 修订建议（合成教学演示）</h3><p class="muted">勾选已保存的原题，只允许提出内容、分类、提示与参考答案修改，不增删或改变层级/学习目标。</p><textarea id="aiRevisionIntent" placeholder="想怎样改这些题？"></textarea><label><input type="checkbox" id="aiRevisionConsent" style="width:auto"> 确认所选内容仅为合成演示题目；允许将其题面、提示、教师参考答案、目标与冻结配额发送给当前连接的模型。</label><button id="aiRevisionSend">生成待确认建议</button><p class="muted" id="aiRevisionStatus"></p></section>
+          <section id="revisionProposalPanel" class="card" hidden></section>
           <div style="display:flex;gap:8px;margin-top:6px;align-items:center;flex-wrap:wrap">
             <label>截止时间 <input type="datetime-local" id="dueIn" style="width:200px"></label>
           </div>
@@ -426,6 +489,7 @@ function renderCompose() {
     $('addDraftItem').onclick=()=>{draftRows.push({prompt:'',referenceAnswer:'',hint:'',itemType:'解答',difficulty:'基础',variantKey:'base',goalId:'',examMethod:''});markDraftDirty();renderDraftRows();};
     $('discardContentBtn').onclick=async()=>{if(!editingDraft||savingContent)return;const id=editingDraft.id;draftDirty=false;await openDraft(id).catch(e=>hsToast(e.message));};
     $('saveContentBtn').onclick=saveDraftContent;
+    $('aiRevisionSend').onclick=requestAIRevision;
     $('backBtn').onclick=()=>{if(!publishing) closeDetail();};
     $('dueIn').onchange=invalidatePublication;
     $('dueIn').oninput=invalidatePublication;
@@ -501,7 +565,7 @@ async function boot() {
   const draftId=new URLSearchParams(location.search||'').get('draftId');
   if(draftId) {
     if(!/^[\w-]+$/.test(draftId)) hsToast('草稿链接无效。');
-    else await openDraft(draftId).catch(e=>hsToast('打开草稿失败：'+e.message));
+    else {await openDraft(draftId).catch(e=>hsToast('打开草稿失败：'+e.message));const proposalId=new URLSearchParams(location.search||'').get('revisionProposalId');if(proposalId&&/^[\w-]+$/.test(proposalId)&&editingDraft?.id===draftId)await loadRevisionProposal(proposalId).catch(e=>hsToast('打开提案失败：'+e.message));}
   }
 }
 

@@ -301,7 +301,7 @@ function makeStorage(initial = {}) {
   };
 }
 
-async function fixture(bridgeToken,autoDraft=false) {
+async function fixture(bridgeToken,autoDraft=false,revisionProposals=false) {
   const db = openDb(':memory:');
   importQuestionBank(db);
   const t = A.createUser(db, { role: 'teacher', username: 't1', displayName: '师一', password: 'pw1' });
@@ -314,7 +314,7 @@ async function fixture(bridgeToken,autoDraft=false) {
   const items = Array.from({ length: 8 }, (_, i) => ({ prompt: `题 ${i + 1}`, itemType: '解答', difficulty: '基础' }));
   const draft = d.dispatch(t, 'homework_build', 'save_draft', { title: '练习', unit: '一元一次方程', items }, { classId: cls.id });
   d.dispatch(t, 'homework_assign', 'publish', { draftId: draft.draftId }, { classId: cls.id });
-  const server = createAppServer({ db, vika: bridgeToken ? {teacher:t.id,classroom:cls.id,token:bridgeToken,autoDraft} : null });
+  const server = createAppServer({ db, vika: bridgeToken ? {teacher:t.id,classroom:cls.id,token:bridgeToken,autoDraft,revisionProposals,proposalScope:revisionProposals?"synthetic-demo":undefined} : null });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   const login = async (u, p) => (await (await fetch(`${base}/api/login`, {
@@ -1009,5 +1009,43 @@ test('刷新后未入库的提交：不同正文不得重用，重输相同内�
     field.value='原本要提交的答案';
     await button.onclick();assert.match(reloaded.$('detailBody').textContent,/已提交，回执已生成/);
     assert.equal(num(),1);assert.equal(sessionStore.getItem(key),null);
+  }finally{fx.server.close();}
+});
+test('教师实际页面主动选题→模型形状修订提案→人工确认原子改稿，不自动发布',async()=>{
+  const bridgeToken='synthetic-revision-fixture-token';const fx=await fixture(bridgeToken,true,true);
+  try{
+    const teacher=fx.db.prepare("SELECT id,role FROM users WHERE role='teacher'").get();
+    const d=createDispatcher({db:fx.db,handlers:[buildHandlers(),assignHandlers()]});
+    const items=Array.from({length:8},(_,i)=>({prompt:'合成原题 '+i,itemType:'解答',difficulty:'基础',referenceAnswer:'教师参考 '+i}));
+    const draftId=d.dispatch(teacher,'homework_build','save_draft',{title:'AI修订演示',unit:'一元一次方程',items},{classId:fx.cls.id}).draftId;
+    const original=fx.db.prepare('SELECT * FROM draft_items WHERE draft_id=? ORDER BY ordinal').all(draftId);
+    const {$}=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),search:'?draftId='+draftId,ready:({$})=>$('detailTitle')?.textContent==='AI修订演示'});
+    assert.equal($('aiRevisionSection').hidden,false);
+    const check=$('detailItems').querySelector('[data-ai-revision-item]');check.checked=true;
+    $('aiRevisionIntent').value='把所选题改为条件更清楚的题目';
+    const n=()=>fx.db.prepare('SELECT count(*) n FROM ai_proposal_requests').get().n;
+    await $('aiRevisionSend').onclick();assert.equal(n(),0,'无明确同意不得送模型');
+    $('aiRevisionConsent').checked=true;await $('aiRevisionSend').onclick();assert.equal(n(),1);
+    const post=async(path,body)=>{const r=await fetch(fx.base+'/api/vika/'+path,{method:'POST',headers:{authorization:'Bearer '+bridgeToken,'content-type':'application/json'},body:JSON.stringify(body)});return {status:r.status,data:await r.json()};};
+    const event=(await post('poll',{})).data.event;assert.equal(event.proposalRequest,'revision');
+    const input=JSON.parse(event.text);assert.equal(input.selected.length,1);assert.equal(input.selected[0].id,original[0].id);
+    assert.ok(!event.text.includes('教师参考 1'));
+    const response={type:'homework.revision_proposal',version:1,requestId:input.requestId,draftId,baseRevision:0,changes:[{itemId:original[0].id,prompt:'合成改题：条件完整',referenceAnswer:'改后的教师参考'}]};
+    const r=await post('reply',{id:event.id,key:'revision-reply',text:JSON.stringify(response)});assert.equal(r.status,200);
+    assert.equal(fx.db.prepare('SELECT revision FROM drafts WHERE id=?').get(draftId).revision,0);
+    assert.equal(fx.db.prepare('SELECT prompt FROM draft_items WHERE id=?').get(original[0].id).prompt,'合成原题 0');
+    const history=await fetch(fx.base+'/api/conversations/'+event.conversationId+'/messages',{headers:{authorization:'Bearer '+fx.tokT}});
+    const historyData=await history.json();assert.equal(historyData.messages.at(-1).revisionProposal.state,'pending');
+    const second=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),search:'?draftId='+draftId+'&revisionProposalId='+input.requestId,ready:({$})=>!!$('revisionProposalPanel')?.textContent.includes('改前：合成原题 0')});
+    assert.match(second.$('revisionProposalPanel').textContent,/改后：合成改题/);
+    const apply=second.$('applyRevisionProposal');assert.ok(apply);
+    await apply.onclick();
+    assert.equal(fx.db.prepare('SELECT revision FROM drafts WHERE id=?').get(draftId).revision,1);
+    const after=fx.db.prepare('SELECT * FROM draft_items WHERE id=?').get(original[0].id);
+    assert.equal(after.prompt,'合成改题：条件完整');assert.equal(after.reference_answer,'改后的教师参考');
+    assert.equal(after.variant_key,original[0].variant_key);assert.equal(after.goal_id,original[0].goal_id);
+    assert.equal(fx.db.prepare('SELECT count(*) n FROM assignments WHERE draft_id=?').get(draftId).n,0);
+    assert.equal(fx.db.prepare("SELECT state FROM ai_proposal_requests WHERE job_id=?").get(event.id).state,'confirmed');
+    assert.equal(fx.db.prepare('SELECT count(*) n FROM draft_revisions WHERE draft_id=?').get(draftId).n,1);
   }finally{fx.server.close();}
 });

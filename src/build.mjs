@@ -167,7 +167,7 @@ export function reviseDraftContent(ctx,{draftId,expectedRevision,title,items}) {
   const errors=validateItems(normalized,JSON.parse(draft.quotas));
   if(errors.length) throw new ToolError('invalid_draft','草稿校验未通过：'+errors.join('；'));
   const time=now();
-  db.exec('BEGIN');
+  if(!ctx.inTransaction)db.exec('BEGIN IMMEDIATE');
   try {
     db.prepare('INSERT INTO draft_revisions(draft_id,revision,snapshot,created_at) VALUES(?,?,?,?)')
       .run(draft.id,draft.revision,JSON.stringify({draft,items:oldRows}),time);
@@ -181,8 +181,8 @@ export function reviseDraftContent(ctx,{draftId,expectedRevision,title,items}) {
       else insert.run(randomUUID(),draft.id,...fields,classification,classification);
     });
     db.prepare("UPDATE drafts SET title=?,revision=revision+1,updated_at=? WHERE id=? AND status='draft'").run(title.trim(),time,draft.id);
-    db.exec('COMMIT');
-  }catch(e){db.exec('ROLLBACK');throw e;}
+    if(!ctx.inTransaction)db.exec('COMMIT');
+  }catch(e){if(!ctx.inTransaction)db.exec('ROLLBACK');throw e;}
   return {draftId:draft.id,status:'draft',revision:draft.revision+1,itemCount:normalized.length,published:false};
 }
 

@@ -274,6 +274,17 @@ export const MIGRATIONS = [
     sql:`ALTER TABLE submissions ADD COLUMN request_key TEXT;
       CREATE UNIQUE INDEX submission_request_key ON submissions(assignment_id,student_id,request_key) WHERE request_key IS NOT NULL;`,
   },
+  {
+    version:10,name:'teacher-confirmed-ai-proposals',
+    sql:`CREATE TABLE ai_proposal_requests(
+      job_id TEXT PRIMARY KEY REFERENCES vika_jobs(id),kind TEXT NOT NULL CHECK(kind IN ('revision','grading')),
+      teacher_id TEXT NOT NULL REFERENCES users(id),class_id TEXT NOT NULL REFERENCES classes(id),target_id TEXT NOT NULL,
+      base_version INTEGER NOT NULL,snapshot_hash TEXT NOT NULL,selected_ids TEXT NOT NULL,model_input TEXT NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('queued','pending','confirmed','discarded','failed')),
+      proposal_json TEXT,applied_json TEXT,created_at TEXT NOT NULL
+    );
+    CREATE INDEX ai_proposal_scope ON ai_proposal_requests(teacher_id,class_id,target_id,base_version,state);`,
+  },
 ];
 
 export function openDb(path) {

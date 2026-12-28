@@ -6,13 +6,34 @@
 <title>出题 · 分层作业</title>
 <link rel="stylesheet" href="/app.css">
 <style>
-  .cols { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 14px; align-items: start; }
-  @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } }
+  .page#wrap { max-width: 100rem; }
+  #composeRoot { container-type: inline-size; }
+  .cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
+  @container (min-width: 62rem) {
+    .cols { grid-template-columns: minmax(21rem, .8fr) minmax(0, 1.4fr); }
+    @media (min-height: 460px) {
+      .cols > :first-child {
+        position: sticky;
+        top: 76px;
+        max-height: calc(100vh - 88px);
+        max-height: calc(100dvh - 88px);
+        min-width: 0;
+        overflow-y: auto;
+        scroll-padding-block: 8px;
+      }
+    }
+  }
   .qrow { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
   .qrow textarea { width: 100%; min-height: 52px; }
   .qmeta { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
   .qmeta select, .qmeta input { width: auto; }
-  .bank-item { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; }
+  #bankList { columns: 16rem 3; column-gap: 12px; }
+  #bankList .bank-item { display: inline-flex; width: 100%; flex-direction: column; gap: 8px; vertical-align: top; break-inside: avoid; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin: 0 0 12px; }
+  .bank-tags, .bank-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .bank-tags .chip { max-width: 100%; white-space: normal; }
+  .bank-actions button { padding: 5px 10px; }
+  .bank-actions [data-add] { color: var(--accent-dark); background: var(--accent-soft); }
+  .bank-prompt { font-weight: 600; }
 </style>
 </head>
 <body>
@@ -27,12 +48,14 @@
     <div class="page" id="wrap" hidden>
       <div class="page-head">
         <div><h1>出题</h1></div>
+        <div class="task-class-scope" id="taskClassScope" hidden></div>
       </div>
       <div id="composeRoot"></div>
     </div>
   </div>
 </div>
 <script src="/shell.js"></script>
+<script src="/quota-form.js"></script>
 <script src="/compose.js"></script>
 </body>
 </html>

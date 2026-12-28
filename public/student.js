@@ -6,6 +6,24 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
 }[c]));
 let token = localStorage.getItem('hs_student_token') || '';
 let me = null;
+const localDate=value=>value?new Date(value).toLocaleString('zh-CN',{hour12:false}):'';
+// Persist only a request key, intended operation, and SHA-256 of the payload.
+// Raw student answers stay in the current page or server, never in browser storage.
+const pendingStoreKey=(student,assignment)=>'hs_pending_submission:'+student+':'+assignment;
+function rememberedRequest(key){try{
+  const record=JSON.parse(sessionStorage.getItem(key)||'null');
+  if(!record)return null;
+  if(!/^[-_A-Za-z0-9]{16,128}$/.test(record.requestKey||'')||!['initial','revision'].includes(record.kind)||!(/^[a-f0-9]{64}$/.test(record.hash||'')))return null;
+  return record;
+}catch{return null;}}
+function rememberRequest(key,value){try{sessionStorage.setItem(key,JSON.stringify(value));return true;}catch{return false;}}
+function forgetRequest(key){try{sessionStorage.removeItem(key);}catch{}}
+async function payloadHash(payload){
+  if(!globalThis.crypto?.subtle)return null;
+  const normalized=JSON.stringify({kind:payload.kind,hintSeen:payload.hintSeen,answers:Object.entries(payload.answers).sort(([a],[b])=>a.localeCompare(b))});
+  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(normalized));
+  return [...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,'0')).join('');
+}
 
 function toast(msg) {
   let el = document.querySelector('.toast');
@@ -22,7 +40,7 @@ async function api(path, options = {}) {
     headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, ...(options.headers || {}) },
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `请求失败 ${res.status}`);
+  if (!res.ok){const err=new Error(data.error||`请求失败 ${res.status}`);err.status=res.status;throw err;}
   return data;
 }
 
@@ -38,7 +56,7 @@ async function boot() {
     $('notifBtn').hidden = false;
     renderList(assignments);
     refreshNotifCount();
-  } catch { showLogin(); }
+  } catch(e) {if(e.status===401||e.status===403){showLogin();return;}$('listView').hidden=false;$('listView').textContent='无法加载作业，请检查网络后刷新页面。';toast(e.message);}
 }
 
 function showLogin() {
@@ -83,7 +101,7 @@ function renderNotifs() {
     const time = document.createElement('div');
     time.className = 'muted';
     time.style.fontSize = '12px';
-    time.textContent = (n.createdAt || '').slice(0, 19).replace('T', ' ');
+    time.textContent = localDate(n.createdAt);
     grow.append(title, body, time);
     row.append(dot, grow);
     if (!n.read) {
@@ -175,7 +193,7 @@ function renderList(assignments) {
       : a.submitted
         ? (a.revision_open ? '<span class="chip blue">已提交 · 订正开放中</span>' : '<span class="chip blue">已提交</span>')
         : '<span class="chip amber">待完成</span>';
-    card.innerHTML = `<div><strong></strong><div class="muted">${esc(a.unit || '')}</div></div>
+    card.innerHTML = `<div><strong></strong><div class="muted">${esc(a.unit || '')}${a.dueAt?' · 截止 '+esc(localDate(a.dueAt)):''}</div></div>
       <span style="display:flex;gap:8px;align-items:center">${status}</span>`;
     card.querySelector('strong').textContent = a.title;
     const btn = document.createElement('button');
@@ -193,8 +211,7 @@ const KIND_TEXT = { initial: '首次提交', revision: '订正' };
 
 function feedbackCard(data) {
   const lastRound = data.rounds.at(-1);
-  const judged = lastRound?.answers?.some((a) => a.judgment);
-  if (!lastRound || !judged) return null;
+  if (!lastRound) return null;
   const fb = document.createElement('div');
   fb.className = 'card';
   fb.style.marginTop = '12px';
@@ -206,7 +223,7 @@ function feedbackCard(data) {
     const grow = document.createElement('div');
     grow.className = 'grow';
     const head = document.createElement('div');
-    head.innerHTML = `<strong>第 ${item.ordinal} 题</strong> <span class="muted">（${esc(item.difficulty)}）</span>`;
+    head.innerHTML = `<strong>第 ${item.paperOrdinal??item.ordinal} 题</strong> <span class="muted">（${esc(item.difficulty)}）</span>`;
     grow.appendChild(head);
     const prompt = document.createElement('div');
     prompt.className = 'muted';
@@ -229,7 +246,7 @@ function feedbackCard(data) {
       const p = document.createElement('div');
       p.className = 'muted';
       p.style.marginTop = '6px';
-      p.textContent = '待批改';
+      p.textContent = ans.text?.trim()?'待教师批改':'本轮未作答';
       grow.appendChild(p);
     }
     row.appendChild(grow);
@@ -239,7 +256,16 @@ function feedbackCard(data) {
 }
 
 async function openDetail(id) {
-  const data = await api(`/api/student/assignments/${id}`);
+  let data=await api(`/api/student/assignments/${id}`);
+  const storageKey=pendingStoreKey(data.studentId,id);
+  let remembered=rememberedRequest(storageKey),recovered=null;
+  if(remembered?.requestKey){
+    try{
+      const result=await api(`/api/student/assignments/${id}/receipt/${encodeURIComponent(remembered.requestKey)}`);
+      recovered=result.receipt;forgetRequest(storageKey);remembered=null;
+      data=await api(`/api/student/assignments/${id}`);
+    }catch(e){if(e.status!==404)toast('上次回执尚未核实，请不要重复提交');}
+  }
   $('listView').hidden = true;
   $('detailView').hidden = false;
   const body = $('detailBody');
@@ -247,11 +273,12 @@ async function openDetail(id) {
   const head = document.createElement('div');
   head.className = 'card';
   head.innerHTML = `<h2 style="margin:0 0 4px;font-size:18px"></h2>
-    <div class="muted">变体：${esc(data.variantKey)}${data.support?.hints ? ' · 本卷附提示支持' : ''}${data.assignment.dueAt ? ` · 截止 ${esc(data.assignment.dueAt.slice(0, 16).replace('T', ' '))}` : ''}</div>
+    <div class="muted">我的卷面：${esc(data.variantKey)} · ${data.items.length} 题${data.support?.hints ? ' · 本卷附提示支持' : ''}${data.assignment.dueAt ? ` · 截止 ${esc(localDate(data.assignment.dueAt))}` : ''}</div>
     ${data.assignment.expired ? '<div style="margin-top:8px"><span class="chip red">已过截止时间，不再接受首次提交</span></div>' : ''}`;
   head.querySelector('h2').textContent = data.assignment.title;
   body.appendChild(head);
-
+  if(recovered){const recoveredCard=document.createElement('div');recoveredCard.className='card';recoveredCard.textContent='已恢复上次提交回执：'+String(recovered.submissionId).slice(0,8)+' · '+localDate(recovered.receivedAt)+'，无需重复提交。';body.appendChild(recoveredCard);}
+  if(remembered){const warning=document.createElement('div');warning.className='card';warning.textContent='上次提交回执仍未知。仅保存了提交编号和校验摘要，没有在浏览器保存原答；请用完全相同的内容重新提交，或刷新核对是否已经入库。';body.appendChild(warning);}
   const fb = feedbackCard(data);
   if (fb) body.appendChild(fb);
 
@@ -263,8 +290,8 @@ async function openDetail(id) {
     for (const r of data.rounds) {
       const p = document.createElement('p');
       p.style.margin = '4px 0';
-      p.innerHTML = `<span class="chip plain">${esc(KIND_TEXT[r.kind] || r.kind)}</span> <span class="muted">${esc((r.receivedAt || '').slice(0, 19).replace('T', ' '))}</span>`
-        + (r.hintSeen ? ' <span class="chip amber plain">看过提示的订正</span>' : '');
+      p.innerHTML = `<span class="chip plain">${esc(KIND_TEXT[r.kind] || r.kind)}</span> <span class="muted">${esc(localDate(r.receivedAt))}</span>`
+        + (r.hintSeen ? ' <span class="chip amber plain">使用过提示（自报）</span>' : '');
       hist.appendChild(p);
     }
     body.appendChild(hist);
@@ -277,9 +304,10 @@ async function openDetail(id) {
   form.innerHTML = `<h3 style="margin-top:0;font-size:16px">${isRevision ? '订正' : '作答'}</h3>`;
   const lastRound = data.rounds.at(-1);
   const textareas = new Map();
+  let hintOpened=false,request=null,metadataPersisted=!!remembered;
   for (const item of data.items) {
     const label = document.createElement('label');
-    label.textContent = `第 ${item.ordinal} 题（${item.difficulty}）`;
+    label.textContent = `第 ${item.paperOrdinal??item.ordinal} 题（${item.difficulty}）`;
     const p = document.createElement('div');
     p.textContent = item.prompt;
     const ta = document.createElement('textarea');
@@ -289,41 +317,55 @@ async function openDetail(id) {
     textareas.set(item.id, ta);
     form.append(label, p);
     if (item.hint) {
-      const h = document.createElement('div');
-      h.className = 'muted';
-      h.style.margin = '4px 0 6px';
-      h.textContent = `提示：${item.hint}`;
+      const h=document.createElement('details');h.className='muted';h.style.margin='4px 0 6px';
+      const summary=document.createElement('summary');summary.textContent='查看提示';h.appendChild(summary);
+      const text=document.createElement('div');text.textContent=item.hint;h.appendChild(text);
+      h.ontoggle=()=>{if(h.open){hintOpened=true;const checkbox=form.querySelector('#hintSeen');if(checkbox){checkbox.checked=true;checkbox.disabled=true;}}};
       form.append(h);
     }
     form.append(ta);
   }
   const hintLabel = document.createElement('label');
-  hintLabel.innerHTML = '<input type="checkbox" id="hintSeen" style="width:auto"> 我看过提示（订正将不算独立作答）';
+  hintLabel.innerHTML = '<input type="checkbox" id="hintSeen" style="width:auto"> 本次使用过提示（自报）';
+  hintLabel.hidden=!data.items.some(i=>i.hint);
   const submitBtn = document.createElement('button');
   submitBtn.textContent = '提交';
   const canSubmit = (!isRevision || data.assignment.revisionOpen) && !(data.assignment.expired && !isRevision);
   if (!canSubmit) {
     submitBtn.disabled = true;
+    for(const ta of textareas.values())ta.disabled=true;
     submitBtn.textContent = data.assignment.expired && !isRevision ? '已过截止时间' : '订正尚未开放';
   }
   const receiptBox = document.createElement('div');
   receiptBox.style.marginTop = '12px';
   submitBtn.onclick = async () => {
-    const answers = {};
-    for (const [itemId, ta] of textareas) answers[itemId] = ta.value;
-    submitBtn.disabled = true;
+    if(submitBtn.disabled)return;
+    submitBtn.disabled=true;for(const ta of textareas.values())ta.disabled=true;
     submitBtn.textContent = '正在提交…';
     try {
+      if(!request){
+        const answers={};for(const [itemId,ta] of textareas)answers[itemId]=ta.value;
+        const candidate={answers,kind:isRevision?'revision':'initial',hintSeen:hintOpened||(form.querySelector('#hintSeen')?.checked??false)};
+        const hash=await payloadHash(candidate);
+        if(remembered&&(remembered.hash!==hash||remembered.kind!==candidate.kind||!hash)){
+          receiptBox.textContent='无法核对上次提交：本次作答与上次不同。请恢复原内容或刷新查询回执；不会用旧编号提交不同内容。';
+          for(const ta of textareas.values())ta.disabled=false;submitBtn.disabled=false;submitBtn.textContent='核实后重试';return;
+        }
+        const requestKey=remembered?.requestKey??globalThis.crypto?.randomUUID?.()??('request-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)+'-'+Math.random().toString(36).slice(2));
+        request={...candidate,requestKey};
+        if(hash){
+          remembered={requestKey,kind:candidate.kind,hash};
+          metadataPersisted=rememberRequest(storageKey,remembered);
+        }
+      }
       const { receipt } = await api(`/api/student/assignments/${id}/submit`, {
         method: 'POST',
-        body: JSON.stringify({
-          answers, kind: isRevision ? 'revision' : 'initial',
-          hintSeen: form.querySelector('#hintSeen')?.checked ?? false,
-        }),
+        body: JSON.stringify(request),
       });
+      forgetRequest(storageKey);remembered=null;
       receiptBox.innerHTML = `<div class="card" style="background:var(--accent-soft);border-color:var(--accent)">
         <strong>已提交，回执已生成</strong>
-        <div class="muted">回执 ${esc(String(receipt.submissionId).slice(0, 8))}… · ${esc((receipt.receivedAt || '').slice(0, 19).replace('T', ' '))} · ${receipt.queuedCount} 道非空作答已进入批改队列</div>
+        <div class="muted">回执 ${esc(String(receipt.submissionId).slice(0, 8))}… · ${esc(localDate(receipt.receivedAt))} · ${receipt.queuedCount} 道非空作答待批改（目前需教师批改）</div>
         <div style="margin-top:10px"><button class="secondary small" id="backToList">返回作业列表</button></div></div>`;
       receiptBox.querySelector('#backToList').onclick = async () => {
         const { assignments } = await api('/api/student/assignments');
@@ -332,9 +374,11 @@ async function openDetail(id) {
       toast('已提交');
       submitBtn.textContent = '已提交';
     } catch (e) {
-      receiptBox.innerHTML = `<p class="error">提交失败：${esc(e.message)}，已填内容都在，请重试。</p>`;
+      const definite=e.status>=400&&e.status<500;
+      if(definite){request=null;forgetRequest(storageKey);remembered=null;for(const ta of textareas.values())ta.disabled=false;}
+      receiptBox.innerHTML = `<p class="error">${definite?'提交未通过':'提交结果未确认'}：${esc(e.message)}。内容已保留，${definite?'请检查记录后再提交':'重试将使用同一提交编号，不会重复提交'}。${!definite&&!metadataPersisted?'请不要刷新或关闭本页：当前浏览器未能保存回执查询编号。':''}</p>`;
       submitBtn.disabled = false;
-      submitBtn.textContent = '重新提交';
+      submitBtn.textContent = definite?'重新提交':'核实并重试本次提交';
     }
   };
   form.append(hintLabel, document.createElement('br'), submitBtn, receiptBox);

@@ -112,3 +112,43 @@ test('K3 学情只认首次正式作答：订正不改参考分；无可计分�
   const review = fx.d.dispatch(fx.t, 'homework_check', 'review_summary', { assignmentId: pub.assignmentId }, fx.ctx);
   assert.equal(review.items[0].answeredCount, 1);
 });
+
+test('批改名单记录待判并且学生详情仅有自己的层级卷面',()=>{
+  const fx=fixture();
+  const items=Array.from({length:8},(_,i)=>({prompt:'分层题 '+i,itemType:'解答',difficulty:'基础',variantKey:i<6?'base':'A'}))
+  items.push({prompt:'B层专属1',itemType:'解答',difficulty:'基础',variantKey:'B'},{prompt:'B层专属2',itemType:'解答',difficulty:'基础',variantKey:'B'});
+  const draft=fx.d.dispatch(fx.t,'homework_build','save_draft',{title:'分层',unit:'一元一次方程',items},fx.ctx);
+  const pub=fx.d.dispatch(fx.t,'homework_assign','publish',{draftId:draft.draftId,recipients:[{studentId:fx.students[0].id,variantKey:'A'},{studentId:fx.students[1].id,variantKey:'B'}]},fx.ctx);
+  const a=fx.db.prepare("SELECT id FROM assignment_items WHERE assignment_id=? AND variant_key='A' LIMIT 1").get(pub.assignmentId);
+  submitAnswers(fx.db,fx.students[0].id,pub.assignmentId,{[a.id]:'待判'});
+  const rec=fx.d.dispatch(fx.t,'homework_check','submissions',{assignmentId:pub.assignmentId},fx.ctx).students;
+  assert.equal(rec.find(s=>s.studentId===fx.students[0].id).pendingCount,1);
+  assert.equal(rec.find(s=>s.studentId===fx.students[1].id).status,'not_submitted');
+  for(const [index,key] of ['A','B'].entries()){
+    const detail=fx.d.dispatch(fx.t,'homework_check','student_detail',{assignmentId:pub.assignmentId,studentId:fx.students[index].id},fx.ctx);
+    assert.equal(detail.items.length,8);
+    assert.ok(detail.items.every(i=>i.variantKey==='base'||i.variantKey===key));
+  }
+});
+test('同一教师不能在另一班级上下文查询本班作业',()=>{
+  const fx=fixture();const pub=fx.publish('首练');
+  const other=A.createClass(fx.db,fx.t.id,'另一班');
+  for(const [action,params] of [['review_summary',{}],['submissions',{}],['student_detail',{studentId:fx.students[0].id}]]){
+    assert.throws(()=>fx.d.dispatch(fx.t,'homework_check',action,{...params,assignmentId:pub.assignmentId},{classId:other.id}),/无权查看该班级作业/);
+  }
+});
+test('稀疏订正不能让上一轮遗漏答案伪装成当前作答',()=>{
+  const fx=fixture();const pub=fx.publish('订正');
+  const paper=fx.db.prepare('SELECT id FROM assignment_items WHERE assignment_id=? ORDER BY ordinal').all(pub.assignmentId);
+  const student=fx.students[0];
+  submitAnswers(fx.db,student.id,pub.assignmentId,{[paper[0].id]:'首次作答一'});
+  setRevisionOpen(fx.db,fx.t.id,pub.assignmentId,true);
+  submitAnswers(fx.db,student.id,pub.assignmentId,{[paper[1].id]:'第二次只交二'},{kind:'revision'});
+  const detail=fx.d.dispatch(fx.t,'homework_check','student_detail',{assignmentId:pub.assignmentId,studentId:student.id},fx.ctx);
+  assert.equal(detail.items[0].currentRound,null);
+  assert.equal(detail.items[0].rounds[0].text,'首次作答一');
+  assert.equal(detail.items[1].currentRound.text,'第二次只交二');
+  const review=fx.d.dispatch(fx.t,'homework_check','review_summary',{assignmentId:pub.assignmentId},fx.ctx);
+  assert.equal(review.items[0].answeredCount,0);
+  assert.equal(review.items[1].answeredCount,1);
+});

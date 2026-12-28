@@ -21,23 +21,22 @@
 
     <section id="chatView" hidden style="display:flex;flex-direction:column;flex:1;min-height:0">
       <div class="chat-wrap">
+        <div class="chat-session-bar"><span class="muted" id="conversationStatus" aria-live="polite"></span></div>
         <div id="messages">
           <div class="welcome" id="welcome">
             <div class="logo">分</div>
-            <h2>从一次作业开始</h2>
+            <h2>今天想处理什么作业？</h2>
             
           </div>
         </div>
         <div class="quick-chips" id="quickChips">
-          <button data-fill="/check ">📊 /check 看讲评与学情</button>
-          <button data-fill="/build ">🧩 /build 按判据出一份分层作业</button>
-          <button data-fill="/assign ">📮 /assign 发布草稿</button>
-          <button data-fill="这个班最近一次作业，哪些题错得最集中？">💬 问问 Vika</button>
+          <button data-fill="根据最近一次作业的错题，生成分层练习。">根据错题生成分层练习</button>
+          <button data-fill="/check ">查看讲评与学情</button>
         </div>
         <div class="composer">
-          <button class="attach-btn" id="attachBtn" title="添加附件">＋</button>
+          <button class="attach-btn" id="attachBtn" title="添加本地附件（Vika 暂不读取附件内容）">＋</button>
           <input id="attach" type="file" hidden>
-          <textarea id="input" rows="2" placeholder="输入消息，或 /check、/build、/assign …（输入 / 有补全）" list="cmdList"></textarea>
+          <textarea id="input" rows="1" placeholder="输入你想处理的作业任务…" aria-label="消息（Enter发送；Shift+Enter换行）" list="cmdList"></textarea>
           <datalist id="cmdList"></datalist>
           <button id="sendBtn">发送</button>
         </div>

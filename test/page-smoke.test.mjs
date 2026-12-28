@@ -7,6 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import {webcrypto} from 'node:crypto';
 import { openDb } from '../src/db.mjs';
 import * as A from '../src/accounts.mjs';
 import * as C from '../src/criteria.mjs';
@@ -16,6 +17,7 @@ import { buildHandlers } from '../src/build.mjs';
 import { assignHandlers } from '../src/assign.mjs';
 import { gradingHandlers } from '../src/grading.mjs';
 import { checkHandlers } from '../src/check.mjs';
+import {submitAnswers} from '../src/submissions.mjs';
 import { createAppServer } from '../src/server.mjs';
 
 // vm 里 async boot 抛错不会同步冒出来，而是变成未捕获的 rejection；
@@ -233,6 +235,10 @@ class El {
   getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; }
   hasAttribute(k) { return this.attributes.has(k); }
   removeAttribute(k) { this.attributes.delete(k); if (k === 'hidden') this.hidden = false; }
+  insertBefore(child,ref) {
+    const i=this.children.indexOf(ref);if(i<0)throw Error('invalid reference');
+    if(child.parent)child.remove();child.parent=this;this.children.splice(i,0,child);return child;
+  }
   appendChild(node) {
     if (typeof node === 'string') node = new TextNode(node);
     if (node.parent) node.parent.children = node.parent.children.filter((x) => x !== node);
@@ -299,7 +305,7 @@ function makeStorage(initial = {}) {
   };
 }
 
-async function fixture() {
+async function fixture(bridgeToken,autoDraft=false,revisionProposals=false) {
   const db = openDb(':memory:');
   importQuestionBank(db);
   const t = A.createUser(db, { role: 'teacher', username: 't1', displayName: '师一', password: 'pw1' });
@@ -312,7 +318,7 @@ async function fixture() {
   const items = Array.from({ length: 8 }, (_, i) => ({ prompt: `题 ${i + 1}`, itemType: '解答', difficulty: '基础' }));
   const draft = d.dispatch(t, 'homework_build', 'save_draft', { title: '练习', unit: '一元一次方程', items }, { classId: cls.id });
   d.dispatch(t, 'homework_assign', 'publish', { draftId: draft.draftId }, { classId: cls.id });
-  const server = createAppServer({ db });
+  const server = createAppServer({ db, vika: bridgeToken ? {teacher:t.id,classroom:cls.id,token:bridgeToken,autoDraft,revisionProposals,proposalScope:revisionProposals?"synthetic-demo":undefined} : null });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   const login = async (u, p) => (await (await fetch(`${base}/api/login`, {
@@ -345,7 +351,7 @@ function captureBoot(code) {
 // fetch 走真服务端。ready 为启动完成的标志；超时或启动期出现
 // 未捕获错误都算冒烟失败，并把当时的页面文本贴进报错里。
 async function runPage(fx, spec) {
-  const { page, scripts, tokenKind = 'teacher', search = '', ready, mutate } = spec;
+  const { page, scripts, tokenKind = 'teacher', search = '', ready, mutate,sessionStore=null } = spec;
   const html = await fetchText(fx.base, `/${page}.html`);
   const sources = [];
   for (const src of scripts) {
@@ -364,7 +370,7 @@ async function runPage(fx, spec) {
   const sandbox = {
     console,
     document: doc,
-    localStorage: makeStorage(initial),
+    localStorage: makeStorage(initial),sessionStorage:sessionStore??makeStorage({}),crypto:webcrypto,TextEncoder,
     location: { href: `${fx.base}/${page}.html${search}`, search, reload() {} },
     setTimeout, clearTimeout,
     URL, URLSearchParams,
@@ -397,10 +403,10 @@ async function runPage(fx, spec) {
   const snapshot = `gate=${($('gate')?.textContent || '').slice(0, 80)} body=${doc.body.textContent.replace(/\s+/g, ' ').slice(0, 160)}`;
   assert.ok(ok, `${page} 启动 3s 内未就绪（${snapshot}；启动错误：${newErrors.map((e) => e.message).join(' | ') || '无'}）`);
   assert.equal(newErrors.length, 0, `${page} 启动期有未捕获错误：${newErrors.map((e) => e.message).join(' | ')}（${snapshot}）`);
-  return { doc, $ };
+  return { doc, $, sandbox };
 }
 
-const TEACHER_SCRIPTS = (page) => ['/shell.js', `/${page}.js`];
+const TEACHER_SCRIPTS = (page) => ['/shell.js', ...(['compose','quotas'].includes(page)?['/quota-form.js']:[]), `/${page}.js`];
 
 test('S1 教师会话页启动：左栏＋命令补全＋会话视图就绪', async () => {
   const fx = await fixture();
@@ -411,7 +417,7 @@ test('S1 教师会话页启动：左栏＋命令补全＋会话视图就绪', as
         && $('sidebar').textContent.includes('出题') && $('hsUserName').textContent === '师一',
     });
     assert.equal($('gate').textContent.trim(), '');
-    assert.ok(doc.querySelectorAll('#quickChips button').length >= 3);
+    assert.deepEqual(doc.querySelectorAll('#quickChips button').map(b=>b.textContent.trim()),['根据错题生成分层练习','查看讲评与学情']);
   } finally { fx.server.close(); }
 });
 
@@ -438,7 +444,29 @@ test('S3 看板启动：统计卡＋进度＋逐题列表就绪', async () => {
         && $('progressText').textContent.includes('已交'),
     });
     assert.ok($('itemList').textContent.includes('第 1 题'));
+    const roster=$('studentReviewList').querySelectorAll('[data-review-student]');
+    assert.equal(roster.length,1,'未交学生也必须有详情入口');
+    await roster[0].onclick();
+    assert.ok($('drawerBody').textContent.includes('当前轮未作答'));
   } finally { fx.server.close(); }
+});
+
+test('看板所有学生可进入批改：没有错因代表的待判作答也能手判',async()=>{
+  const fx=await fixture();
+  try{
+    const assignment=fx.db.prepare('SELECT * FROM assignments LIMIT 1').get();
+    const student=fx.db.prepare("SELECT id FROM users WHERE role='student'").get();
+    const item=fx.db.prepare('SELECT id FROM assignment_items WHERE assignment_id=? ORDER BY ordinal LIMIT 1').get(assignment.id);
+    submitAnswers(fx.db,student.id,assignment.id,{[item.id]:'需要第一次批改'});
+    const {$}=await runPage(fx,{page:'dashboard',scripts:TEACHER_SCRIPTS('dashboard'),ready:({$})=>$('studentReviewList').textContent.includes('待批 1')});
+    assert.equal($('itemList').textContent.includes('看该生详情'),false);
+    await $('studentReviewList').querySelector('[data-review-student]').onclick();
+    assert.ok($('drawerBody').textContent.includes('需要第一次批改'));
+    const button=[...$('drawerBody').querySelectorAll('button')].find(b=>b.textContent==='手判');
+    assert.ok(button,'待判作答必须有手判入口');
+    await button.onclick();
+    assert.equal(fx.db.prepare("SELECT count(*) n FROM judgments WHERE source='teacher'").get().n,1);
+  }finally{fx.server.close();}
 });
 
 test('S4 作业页启动：已发布作业列表就绪', async () => {
@@ -509,19 +537,31 @@ test('S9 未登录教师页启动：登录卡渲染，不是一片空白', async
   } finally { fx.server.close(); }
 });
 
-test('S11 配额页启动：共享壳＋当前配额表单就绪', async () => {
-  const fx = await fixture();
-  try {
-    const { doc, $ } = await runPage(fx, {
-      page: 'quotas', scripts: TEACHER_SCRIPTS('quotas'),
-      ready: ({ doc, $ }) => $('totalIn').value === '8' && $('diffBase').value === '4'
-        && $('sidebar').textContent.includes('配额配置'),
-    });
-    assert.ok($('saveBtn'), '配额页应有保存入口');
-    assert.ok($('minIn') && $('maxIn') && $('diffMid') && $('diffHard'), '配额页应有上下限与三档难度输入');
-  } finally { fx.server.close(); }
+test('S11 出题页高级设置：同一表单保存班级默认，不改冻结稿，旧页面兼容', async () => {
+  const fx=await fixture();
+  try{
+    const teacher=fx.db.prepare("SELECT * FROM users WHERE role='teacher'").get();
+    const d=createDispatcher({db:fx.db,handlers:[buildHandlers(),assignHandlers(),gradingHandlers(),checkHandlers()]});
+    const items=Array.from({length:8},(_,i)=>({prompt:'冻结题 '+i,itemType:'解答',difficulty:'基础'}));
+    const saved=d.dispatch(teacher,'homework_build','save_draft',{title:'冻结稿',unit:'一元一次方程',items},{classId:fx.cls.id});
+    const before=fx.db.prepare('SELECT quotas FROM drafts WHERE id=?').get(saved.draftId).quotas;
+    const published=fx.db.prepare('SELECT quotas FROM drafts WHERE status=?').get('published').quotas;
+    const {$}=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),ready:({$})=>$('totalIn')?.value==='8'&&$('diffBase').value==='4'});
+    assert.equal($('sidebar').querySelector('[data-href="/quotas.html"]'),null);
+    assert.equal(Boolean($('quotaSettings').open),false);$('quotaSettings').open=true;
+    assert.ok($('saveBtn')&&!$('saveBtn').disabled);
+    $('totalIn').value='10';$('minIn').value='9';$('maxIn').value='12';$('diffBase').value='5';$('diffMid').value='3';$('diffHard').value='2';
+    await $('saveBtn').onclick();
+    assert.match($('quotaSaved').textContent,/已保存/);assert.match($('countLine').textContent,/至少 9 题/);
+    assert.equal(fx.db.prepare('SELECT quotas FROM drafts WHERE id=?').get(saved.draftId).quotas,before);
+    assert.equal(fx.db.prepare('SELECT quotas FROM drafts WHERE status=?').get('published').quotas,published);
+    const newer=d.dispatch(teacher,'homework_build','save_draft',{title:'新草稿',unit:'一元一次方程',items:[...items,{...items[0],prompt:'新增题'}]},{classId:fx.cls.id});
+    assert.equal(JSON.parse(fx.db.prepare('SELECT quotas FROM drafts WHERE id=?').get(newer.draftId).quotas).minItems,9);
+    const legacy=await runPage(fx,{page:'quotas',scripts:TEACHER_SCRIPTS('quotas'),ready:({$})=>$('totalIn')?.value==='10'});
+    assert.equal(legacy.$('sidebar').querySelector('[data-href="/quotas.html"]'),null);
+    assert.equal(legacy.$('minIn').value,'9');assert.equal(legacy.$('diffHard').value,'2');
+  }finally{fx.server.close();}
 });
-
 test('S12 通知页启动：共享壳＋通知列表就绪（I-36）', async () => {
   const fx = await fixture();
   try {
@@ -548,4 +588,609 @@ test('S10 冒烟网自证：把出题页的 hsInitShell 换成不存在的 hsMou
     assert.ok(threw, '换成不存在的接口后冒烟必须失败，否则这张网是摆设');
     assert.match(threw.message, /hsMount|未就绪|未捕获错误/, '失败原因应指向不存在的接口或未就绪');
   } finally { fx.server.close(); }
+});
+
+test('教师聊天真实页面：发送、查看 AI 建议、确认保存草稿而不发布',async()=>{
+  const token='dedicated-test-connector-token-not-production';
+  const fx=await fixture(token);
+  try {
+    const {doc,$}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),
+      ready:({$})=>!$('chatView').hidden && $('cmdList').innerHTML.includes('/check')});
+    const post=async(path,body)=>(await fetch(fx.base+'/api/vika/'+path,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)})).json();
+    $('input').value='拟一份分层作业'; await $('sendBtn').onclick();
+    const {event}=await post('poll',{}); assert.equal(event.text,'拟一份分层作业');
+    const items=Array.from({length:8},(_,i)=>({prompt:'Q'+i,itemType:'解答',difficulty:'基础'}));
+    await post('reply',{id:event.id,key:'ui-check',text:JSON.stringify({tool:'homework_build',action:'save_draft',params:{title:'测试提议',items}})});
+    const until=Date.now()+8000; let button;
+    while (Date.now()<until && !button) {
+      button=doc.querySelectorAll('#messages button').find(x=>x.textContent.includes('确认执行'));
+      if (!button) await sleep(60);
+    }
+    assert.ok(button,'收到有审阅按钮的提议');
+    assert.equal(fx.db.prepare("SELECT count(*) AS n FROM drafts WHERE title='测试提议'").get().n,0);
+    await button.onclick();
+    assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE title='测试提议'").get().status,'draft');
+    const draftId=fx.db.prepare("SELECT id FROM drafts WHERE title='测试提议'").get().id;
+    $('input').value='发布这份草稿'; await $('sendBtn').onclick();
+    const publishEvent=(await post('poll',{})).event;
+    await post('reply',{id:publishEvent.id,key:'ui-publish',text:JSON.stringify({tool:'homework_assign',action:'publish',params:{draftId}})});
+    let publishButton;
+    for(let i=0;i<100&&!publishButton;i++) {
+      publishButton=doc.querySelectorAll('#messages button').find(x=>x.textContent.includes('确认发布给 1 人'));
+      if(!publishButton) await sleep(60);
+    }
+    assert.ok(publishButton,'确认按钮必须标明实际人数');
+    assert.match($('messages').textContent,/草稿：测试提议/);
+    assert.match($('messages').textContent,/班级：一班/);
+    assert.match($('messages').textContent,/全班 1 人/);
+    assert.match($('messages').textContent,/学生甲/);
+    assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE id=?").get(draftId).status,'draft');
+    await publishButton.onclick();
+    assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE id=?").get(draftId).status,'published');
+    $('input').value='一个无回执请求';await $('sendBtn').onclick();
+    const missing=(await post('poll',{})).event;
+    fx.db.prepare('UPDATE messages SET created_at=? WHERE id=?').run(new Date(Date.now()-6*60*1000).toISOString(),missing.id);
+    for(let i=0;i<100&&!$('messages').textContent.includes('结果未知');i++) await sleep(60);
+    assert.match($('messages').textContent,/结果未知/);
+    assert.match($('messages').textContent,/不会自动重做/);
+
+  } finally {fx.server.close();}
+});
+
+
+test('教师实际会话脚本：自动讲评结果和已存草稿可见，不自动发布',async()=>{
+  const token='test-only-automatic-workflow-token';
+  const fx=await fixture(token,true);
+  try {
+    const teacher=fx.db.prepare("SELECT id,role FROM users WHERE role='teacher'").get();
+    const student=fx.db.prepare("SELECT id FROM users WHERE role='student'").get();
+    const assignment=fx.db.prepare('SELECT id FROM assignments LIMIT 1').get();
+    const item=fx.db.prepare('SELECT id FROM assignment_items WHERE assignment_id=? ORDER BY ordinal LIMIT 1').get(assignment.id);
+    submitAnswers(fx.db,student.id,assignment.id,{[item.id]:'Incorrect answer'});
+    const d=createDispatcher({db:fx.db,handlers:[buildHandlers(),assignHandlers(),gradingHandlers(),checkHandlers()]});
+    const answer=fx.db.prepare('SELECT id FROM answers LIMIT 1').get();
+    d.dispatch(teacher,'homework_check','manual_judge',{answerId:answer.id,verdict:'wrong',cause:'synthetic error'},{classId:fx.cls.id});
+    const {doc,$}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),
+      ready:({$})=>!$('chatView').hidden && $('cmdList').innerHTML.includes('/check')});
+    const post=async(path,body)=>(await fetch(fx.base+'/api/vika/'+path,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)})).json();
+    const call=(tool,action,params)=>JSON.stringify({type:'homework.tool_call',version:1,tool,action,params});
+    const quick=[...$('quickChips').querySelectorAll('button')].find(b=>b.textContent.includes('根据错题生成分层练习'));
+    assert.ok(quick);quick.onclick();assert.match($('input').value,/最近一次作业/);await $('sendBtn').onclick();
+    let e=(await post('poll',{})).event;
+    assert.equal(e.automation,true);assert.match(e.text,/最近一次作业.*分层|最近一次作业.*三层/);const firstJob=e.id;
+    await post('reply',{id:e.id,key:'check',text:call('homework_check','review_summary',{})});
+    e=(await post('poll',{})).event;
+    const r=JSON.parse(e.text);assert.ok(r.ok);
+    const items=Array.from({length:10},(_,i)=>({prompt:'新题'+i,itemType:'解答',difficulty:'基础',sourceItemId:item.id,variantKey:i<6?'base':i<8?'support':'challenge'}));
+    await post('reply',{id:e.id,key:'invalid-save',text:call('homework_build','save_draft',{reviewId:'wrong-review-id',title:'Invalid draft',items})});
+    e=(await post('poll',{})).event;assert.equal(JSON.parse(e.text).ok,false);
+    await post('reply',{id:e.id,key:'save',text:call('homework_build','save_draft',{reviewId:r.resultId,title:'自动分层草稿',items})});
+    e=(await post('poll',{})).event;
+    const saved=JSON.parse(e.text);assert.ok(saved.ok);
+    await post('reply',{id:e.id,key:'end',text:'已根据错题保存草稿，尚未发布'});
+    for(let i=0;i<100&&!$('messages').textContent.includes('草稿已保存');i++) await sleep(60);
+    assert.match($('messages').textContent,/应交 1 人 · 已交 1 人/);
+    assert.match($('messages').textContent,/草稿已保存/);
+    assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE id=?").get(saved.result.draftId).status,'draft');
+    assert.equal(fx.db.prepare("SELECT count(*) n FROM assignments WHERE draft_id=?").get(saved.result.draftId).n,0);
+    const repaired=[...$('messages').querySelectorAll('.msg')].find(x=>x.className.includes('tool-repaired'));
+    assert.ok(repaired);assert.match(repaired.textContent,/已修正/);
+    assert.equal(repaired.querySelector('details').open,false);
+    const href='/compose.html?draftId='+saved.result.draftId;
+    const link=[...$('messages').querySelectorAll('a')].find(a=>a.getAttribute('href')===href);
+    assert.ok(link);assert.match(link.textContent,/查看草稿并编辑/);
+    const turn=$('messages').querySelector('.chat-turn'),artifact=turn.querySelector('.draft-artifact');
+    assert.ok(artifact);assert.match(artifact.textContent,/自动分层草稿/);
+    assert.match(artifact.textContent,/support 层 8 题/);assert.match(artifact.textContent,/challenge 层 8 题/);
+    assert.match(artifact.textContent,/公共题 6 道/);
+    assert.equal(artifact.textContent.includes(saved.result.draftId),false);
+    assert.ok(turn.querySelector('.turn-steps'));assert.equal(turn.querySelector('.turn-steps').open,false);
+    assert.match(turn.querySelector('.msg.assistant').textContent,/已根据错题保存草稿/);
+    const compose=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),search:'?draftId='+saved.result.draftId,
+      ready:({$})=>$('detailTitle')?.textContent.includes('自动分层草稿')});
+    assert.equal(compose.$('detailCard').style.display,'');
+    assert.ok(compose.$('recipientList').querySelectorAll('[data-recipient]').length>0);
+    const history=await (await fetch(fx.base+'/api/conversations/'+fx.db.prepare('SELECT conversation_id FROM messages WHERE id=?').get(firstJob).conversation_id+'/messages',{headers:{authorization:'Bearer '+fx.tokT}})).json();
+    const workflowTools=history.messages.filter(m=>m.role==='tool');
+    assert.ok(workflowTools.every(m=>m.workflow?.jobId===firstJob));
+    assert.deepEqual(workflowTools.map(m=>m.workflow.ordinal),[1,2,3]);
+    // Another request ending in a failure must stay visibly failed, not inherit prior success.
+    $('input').value='再生成巩固练习';await $('sendBtn').onclick();
+    e=(await post('poll',{})).event;assert.notEqual(e.id,firstJob);
+    const nextJob=e.id;
+    await post('reply',{id:e.id,key:'second-error',text:call('homework_build','save_draft',{reviewId:'unknown',title:'Invalid draft',items})});
+    e=(await post('poll',{})).event;assert.equal(JSON.parse(e.text).ok,false);
+    await post('reply',{id:e.id,key:'second-end',text:'本次生成失败，未保存草稿。'});
+    for(let i=0;i<100&&!$('messages').querySelectorAll('.msg').some(x=>x.className.includes('tool-failed'));i++) await sleep(60);
+    const failed=[...$('messages').querySelectorAll('.msg')].filter(x=>x.className.includes('tool-failed'));
+    assert.equal(failed.length,1);assert.match(failed[0].textContent,/操作未成功/);
+    assert.equal($('messages').querySelectorAll('.msg').filter(x=>x.className.includes('tool-repaired')).length,1);
+    const latestTurn=$('messages').querySelectorAll('.chat-turn').at(-1);
+    assert.equal(latestTurn.querySelector('.turn-steps').open,false);
+    assert.equal(latestTurn.querySelector('.turn-failure').hidden,false);
+    assert.ok(latestTurn.querySelector('.turn-failure').textContent.trim());
+    const published=d.dispatch(teacher,'homework_assign','publish',{draftId:saved.result.draftId,recipients:[{studentId:student.id,variantKey:'support'}]},{classId:fx.cls.id});
+    const refreshed=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>$('messages').textContent.includes('已发布的作业')});
+    const publishedLink=refreshed.$('messages').querySelectorAll('a').find(a=>a.getAttribute('href')==='/assignments.html?assignmentId='+published.assignmentId);
+    assert.ok(publishedLink);assert.match(publishedLink.textContent,/查看已发布作业/);
+    const assignmentPage=await runPage(fx,{page:'assignments',scripts:TEACHER_SCRIPTS('assignments'),search:'?assignmentId='+published.assignmentId,
+      ready:({$})=>$('detail').textContent.includes('自动分层草稿')});
+    assert.match(assignmentPage.$('detail').textContent,/自动分层草稿/);
+
+  } finally {fx.server.close();}
+});
+
+test('教师真实出题页：选择 A/B/C 学生，预览、取消、修改和确认，未选学生不发布',async()=>{
+  const fx=await fixture();
+  try {
+    const teacher=fx.db.prepare("SELECT id,role FROM users WHERE role='teacher'").get();
+    A.importStudents(fx.db,teacher.id,fx.cls.id,[{username:'s2',displayName:'学生乙',password:'pw'},{username:'s3',displayName:'学生丙',password:'pw'},{username:'s4',displayName:'学生丁',password:'pw'}]);
+    const d=createDispatcher({db:fx.db,handlers:[buildHandlers(),assignHandlers()]});
+    const items=Array.from({length:12},(_,i)=>({prompt:'分层题'+i,itemType:'解答',difficulty:'基础',hint:'提示'+i,variantKey:i<6?'base':i<8?'A':i<10?'B':'C'}));
+    const draftId=d.dispatch(teacher,'homework_build','save_draft',{title:'逐生分配',items},{classId:fx.cls.id}).draftId;
+    const {doc,$}=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),
+      ready:({$})=>!!$('draftList')?.querySelector('[data-open="'+draftId+'"]')});
+    await $('draftList').querySelector('[data-open="'+draftId+'"]').onclick();
+    const rows=[...$('recipientList').querySelectorAll('[data-recipient]')];
+    assert.equal(rows.length,4);
+    const bPreview=$('tierPreview').querySelector('[data-tier="B"]');
+    assert.equal(bPreview.querySelectorAll('li').length,8);
+    assert.ok(bPreview.textContent.includes('分层题8'));
+    assert.ok(!bPreview.textContent.includes('分层题6'));
+    assert.ok(rows.every(r=>!r.querySelector('[data-selected]').checked));
+    assert.ok(rows.every(r=>!r.querySelector('[data-variant]').innerHTML.includes('value="base"')));
+    const count=()=>fx.db.prepare('SELECT count(*) n FROM assignments WHERE draft_id=?').get(draftId).n;
+    // Empty and missing variant cannot open a confirm view.
+    await $('publishBtn').onclick();assert.ok($('publishPreview').hidden);assert.equal(count(),0);
+    rows[0].querySelector('[data-selected]').checked=true;
+    await $('publishBtn').onclick();assert.ok($('publishPreview').hidden);assert.equal(count(),0);
+    for(let i=0;i<3;i++){
+      rows[i].querySelector('[data-selected]').checked=true;
+      rows[i].querySelector('[data-variant]').value=['A','B','C'][i];
+      rows[i].querySelector('[data-hints]').checked=i!==1;
+    }
+    await $('publishBtn').onclick();assert.equal(count(),0);
+    assert.equal($('publishPreview').hidden,false);assert.match($('publicationSummary').textContent,/逐生分配.*3 人/);
+    assert.match($('publicationSummary').textContent,/B · 8 题 · 无提示支持/);
+    await $('cancelPublish').onclick();
+    await $('confirmPublish').onclick();assert.equal(count(),0);
+    await $('publishBtn').onclick();
+    rows[0].querySelector('[data-variant]').value='C';
+    await rows[0].querySelector('[data-variant]').onchange();
+    assert.ok($('publishPreview').hidden);await $('confirmPublish').onclick();assert.equal(count(),0);
+    rows[0].querySelector('[data-variant]').value='A';
+    await $('publishBtn').onclick();await $('confirmPublish').onclick();
+    assert.equal(count(),1);
+    const recipients=fx.db.prepare('SELECT student_id,variant_key,support FROM assignment_recipients WHERE assignment_id=(SELECT id FROM assignments WHERE draft_id=?) ORDER BY variant_key').all(draftId);
+    assert.deepEqual(recipients.map(r=>r.variant_key),['A','B','C']);
+    assert.deepEqual(recipients.map(r=>JSON.parse(r.support).hints),[true,false,true]);
+    assert.ok(!recipients.some(r=>r.student_id===rows[3].dataset.recipient));
+  } finally {fx.server.close();}
+});
+
+test('教师真实草稿编辑：修改题面和参考答案、删除新增题、版本保护及预览冻结',async()=>{
+  const fx=await fixture();
+  try {
+    const teacher=fx.db.prepare("SELECT id,role FROM users WHERE role='teacher'").get();
+    const student=fx.db.prepare("SELECT id FROM users WHERE role='student'").get();
+    const d=createDispatcher({db:fx.db,handlers:[buildHandlers(),assignHandlers()]});
+    const items=Array.from({length:8},(_,i)=>({prompt:'待修改 '+i,itemType:'解答',difficulty:'基础'}));
+    const draftId=d.dispatch(teacher,'homework_build','save_draft',{title:'原始草稿',unit:'一元一次方程',items},{classId:fx.cls.id}).draftId;
+    const request=async(path,method='GET',body,token=fx.tokT)=>{const r=await fetch(fx.base+path,{method,headers:{authorization:'Bearer '+token,'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});return {status:r.status,data:await r.json()};};
+    const path='/api/teacher/drafts/'+draftId;
+    const before=(await request(path)).data;
+    const {$}=await runPage(fx,{page:'compose',search:'?draftId='+draftId,scripts:TEACHER_SCRIPTS('compose'),ready:({$})=>$('detailTitle')?.textContent==='原始草稿'});
+    $('editDraftTitle').value='教师修订后的草稿';$('editDraftTitle').oninput();
+    let row=$('detailItems').querySelector('[data-draft-row="0"]');
+    const prompt=row.querySelector('[data-draft-field="prompt"]');prompt.value='替换题面';prompt.oninput();
+    const answer=row.querySelector('[data-draft-field="referenceAnswer"]');answer.value='仅教师可见的参考答案';answer.oninput();
+    const hint=row.querySelector('[data-draft-field="hint"]');hint.value='学生可见提示';hint.oninput();
+    $('detailItems').querySelector('[data-draft-row="7"]').querySelector('[data-draft-delete]').onclick();
+    $('addDraftItem').onclick();
+    row=$('detailItems').querySelector('[data-draft-row="7"]');
+    const add=row.querySelector('[data-draft-field="prompt"]');add.value='新增题目';add.oninput();
+    assert.ok($('publishBtn').disabled,'未保存内容时禁止发布');
+    await $('saveContentBtn').onclick();
+    const after=(await request(path)).data;
+    assert.equal(after.draft.title,'教师修订后的草稿');
+    assert.equal(after.draft.revision,1);assert.equal(after.items.length,8);
+    assert.equal(after.draft.criteria_version_id,before.draft.criteria_version_id);
+    assert.equal(after.draft.quotas,before.draft.quotas);
+    assert.equal(after.items[0].id,before.items[0].id);assert.equal(after.items[0].prompt,'替换题面');
+    assert.equal(after.items[0].reference_answer,'仅教师可见的参考答案');
+    assert.equal(after.items[7].prompt,'新增题目');assert.notEqual(after.items[7].id,before.items[7].id);
+    const old=JSON.parse(fx.db.prepare('SELECT snapshot FROM draft_revisions WHERE draft_id=? AND revision=0').get(draftId).snapshot);
+    assert.equal(old.items[0].prompt,'待修改 0');
+    const payload={expectedRevision:0,title:'旧页面修改',items};
+    assert.equal((await request(path,'PUT',payload)).status,409);
+    const normalized=after.items.map(it=>({id:it.id,prompt:it.prompt,itemType:it.item_type,difficulty:it.difficulty,variantKey:it.variant_key,hint:it.hint,referenceAnswer:it.reference_answer}));
+    assert.equal((await request(path,'PUT',{expectedRevision:1,title:'删除至配额不足',items:normalized.slice(0,1)})).status,400);
+    assert.equal(fx.db.prepare('SELECT revision FROM drafts WHERE id=?').get(draftId).revision,1);
+    const pubParams={recipients:[{studentId:student.id,variantKey:'base',support:{hints:true}}]};
+    const pubPreview=await request(path+'/preview-publish','POST',pubParams);
+    assert.equal(pubPreview.status,200);
+    // A later edit invalidates the previous publication confirmation.
+    const updated=await request(path,'PUT',{expectedRevision:1,title:'再修订草稿',items:normalized});
+    assert.equal(updated.status,200);
+    assert.equal((await request(path+'/publish-confirmed','POST',{...pubParams,confirmation:pubPreview.data.preview.confirmation})).status,409);
+    const preview2=await request(path+'/preview-publish','POST',pubParams);
+    const pub=await request(path+'/publish-confirmed','POST',{...pubParams,confirmation:preview2.data.preview.confirmation});
+    assert.equal(pub.status,200);
+    assert.equal(fx.db.prepare("SELECT reference_answer FROM assignment_items WHERE assignment_id=? ORDER BY ordinal LIMIT 1").get(pub.data.assignmentId).reference_answer,'仅教师可见的参考答案');
+    const paper=await request('/api/student/assignments/'+pub.data.assignmentId,'GET',undefined,fx.tokS);
+    assert.equal(paper.status,200);
+    assert.equal(paper.data.items[0].hint,'学生可见提示');
+    assert.ok(!JSON.stringify(paper.data).includes('仅教师可见的参考答案'));
+    assert.equal((await request(path,'GET',undefined,fx.tokS)).status,403);
+    assert.equal((await request(path,'PUT',{expectedRevision:2,title:'发布后不可改',items:normalized})).status,409);
+  }finally{fx.server.close();}
+});
+test('批改异步完成后不覆盖已切换的另一名学生详情',async()=>{
+  const fx=await fixture();
+  try{
+    const teacher=fx.db.prepare("SELECT id FROM users WHERE role='teacher'").get();
+    const first=fx.db.prepare("SELECT id FROM users WHERE role='student'").get();
+    const second=A.importStudents(fx.db,teacher.id,fx.cls.id,[{username:'s2',displayName:'学生乙',password:'pw'}])[0];
+    const assignment=fx.db.prepare('SELECT id FROM assignments LIMIT 1').get();
+    fx.db.prepare("INSERT INTO assignment_recipients(id,assignment_id,student_id,variant_key,support) VALUES(?,?,?,?,?)").run('extra-recipient',assignment.id,second.id,'base','{}');
+    const item=fx.db.prepare('SELECT id FROM assignment_items WHERE assignment_id=? ORDER BY ordinal LIMIT 1').get(assignment.id);
+    submitAnswers(fx.db,first.id,assignment.id,{[item.id]:'甲的待判作答'});
+    const {$,sandbox}=await runPage(fx,{page:'dashboard',scripts:TEACHER_SCRIPTS('dashboard'),ready:({$})=>$('studentReviewList').textContent.includes('学生乙')});
+    await $('studentReviewList').querySelector('[data-review-student="'+first.id+'"]').onclick();
+    const button=[...$('drawerBody').querySelectorAll('button')].find(b=>b.textContent==='手判');
+    let release;
+    const gate=new Promise(r=>release=r),original=sandbox.fetch;
+    sandbox.fetch=async(url,opts)=>{if(String(url).includes('/api/teacher/judge'))await gate;return original(url,opts);};
+    const judging=button.onclick();
+    await $('studentReviewList').querySelector('[data-review-student="'+second.id+'"]').onclick();
+    assert.equal($('drawerName').textContent,'学生乙');
+    release();await judging;await sleep(50);
+    assert.equal($('drawerName').textContent,'学生乙');
+    assert.equal(fx.db.prepare("SELECT count(*) n FROM judgments WHERE source='teacher'").get().n,1);
+  }finally{fx.server.close();}
+});
+test('教师单一持续会话，旧会话完整回显并保留实际请求、迟到回复归属',async()=>{
+  const token='history-single-fixture-token',fx=await fixture(token,true);
+  try{
+    const api=async(path,body)=>{const r=await fetch(fx.base+path,{method:body===undefined?'GET':'POST',headers:{authorization:'Bearer '+fx.tokT,'content-type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});assert.equal(r.ok,true);return r.json();};
+    const post=async(path,body)=>(await fetch(fx.base+'/api/vika/'+path,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)})).json();
+    const original=(await api('/api/conversations',{classId:fx.cls.id,title:'旧会话一'})).conversation.id;
+    const fresh=(await api('/api/conversations',{classId:fx.cls.id,title:'旧会话二'})).conversation.id;
+    await api('/api/conversations/'+original+'/messages',{content:'原来第一条请求'});
+    let e=(await post('poll',{})).event;assert.equal(e.conversationId,original);
+    await post('reply',{id:e.id,key:'first',text:'原来第一条回复'});
+    await api('/api/conversations/'+fresh+'/messages',{content:'原来第二个聊天的请求'});
+    const pending=(await post('poll',{})).event;assert.equal(pending.conversationId,fresh);
+    const {$}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>$('messages').textContent.includes('原来第二个聊天的请求')});
+    const teacher=fx.db.prepare("SELECT id FROM users WHERE role='teacher'").get(),other=A.createClass(fx.db,teacher.id,'另一班');
+    const otherId=(await api('/api/conversations',{classId:other.id,title:'其他班会话'})).conversation.id;
+    await api('/api/conversations/'+otherId+'/messages',{content:'另一班机密'});
+    assert.equal($('hsClassSelect'),null);
+    assert.equal($('newConversation'),null);assert.equal($('conversationSelect'),null);assert.equal($('refreshConversation'),null);
+    assert.ok($('messages').textContent.includes('原来第一条回复'));
+    assert.ok(!$('messages').textContent.includes('另一班机密'));
+    const send=async text=>{$('input').value=text;await $('sendBtn').onclick();};
+    await send('继续刚刚的作业');
+    await post('reply',{id:pending.id,key:'second',text:'旧会话迟到回复'});
+    const waitFor=async(s)=>{for(let i=0;i<100&&!$('messages').textContent.includes(s);i++)await sleep(60);assert.ok($('messages').textContent.includes(s),s);};
+    await waitFor('旧会话迟到回复');
+    e=(await post('poll',{})).event;assert.equal(e.conversationId,original);
+    await post('reply',{id:e.id,key:'third',text:'这次持续对话的回复'});
+    await waitFor('这次持续对话的回复');
+    const turns=$('messages').querySelectorAll('.chat-turn');
+    assert.equal(turns.length,3);
+    assert.match(turns[1].textContent,/原来第二个聊天的请求.*旧会话迟到回复/s);
+    assert.ok(!turns[2].textContent.includes('旧会话迟到回复'));
+    assert.match(turns[2].textContent,/继续刚刚的作业.*这次持续对话的回复/s);
+    assert.equal(fx.db.prepare('SELECT count(*) n FROM conversations WHERE class_id=?').get(fx.cls.id).n,2);
+    const canonical=await Promise.all([api('/api/teacher/conversation',{classId:fx.cls.id}),api('/api/teacher/conversation',{classId:fx.cls.id})]);
+    assert.ok(canonical.every(x=>x.conversation.id===original));
+    const empty=A.createClass(fx.db,teacher.id,'空班');
+    const initial=await Promise.all([api('/api/teacher/conversation',{classId:empty.id}),api('/api/teacher/conversation',{classId:empty.id})]);
+    assert.equal(initial[0].conversation.id,initial[1].conversation.id);
+    assert.equal(fx.db.prepare('SELECT count(*) n FROM conversations WHERE class_id=?').get(empty.id).n,1);
+  }finally{fx.server.close();}
+});
+test('统一聊天流中的旧会话人工确认仍走真实原会话，不会串到 canonical',async()=>{
+  const token='legacy-approval-fixture-token',fx=await fixture(token);
+  try{
+    const call=async(path,auth,body)=>{const res=await fetch(fx.base+path,{method:'POST',headers:{authorization:'Bearer '+auth,'content-type':'application/json'},body:JSON.stringify(body)});assert.equal(res.ok,true);return res.json();};
+    const canonical=(await call('/api/teacher/conversation',fx.tokT,{classId:fx.cls.id})).conversation.id;
+    const legacy=(await call('/api/conversations',fx.tokT,{classId:fx.cls.id,title:'历史二'})).conversation.id;
+    assert.notEqual(legacy,canonical);
+    await call('/api/conversations/'+legacy+'/messages',fx.tokT,{content:'旧会话中请求一份草稿'});
+    const {event}=await call('/api/vika/poll',token,{});
+    await call('/api/vika/reply',token,{id:event.id,key:'legacy-proposal',text:JSON.stringify({tool:'homework_build',action:'save_draft',params:{title:'旧会话确认草稿',items:Array.from({length:8},(_,i)=>({prompt:'Legacy '+i,itemType:'解答',difficulty:'基础'}))}})});
+    const {doc,$}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({doc})=>doc.querySelectorAll('#messages button').some(x=>x.textContent.includes('确认执行'))});
+    const button=doc.querySelectorAll('#messages button').find(x=>x.textContent.includes('确认执行'));
+    assert.ok(button);assert.equal(fx.db.prepare("SELECT count(*) n FROM drafts WHERE title='旧会话确认草稿'").get().n,0);
+    await button.onclick();assert.match($('messages').textContent,/草稿已保存/);
+    assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE title='旧会话确认草稿'").get().status,'draft');
+    assert.ok(fx.db.prepare('SELECT applied FROM vika_jobs WHERE id=?').get(event.id).applied);
+    assert.equal(fx.db.prepare("SELECT count(*) n FROM assignments").get().n,1);
+  }finally{fx.server.close();}
+});
+test('会话发送期间的新输入不会被异步成功响应清空,失去班级归属不显示历史预览',async()=>{
+  const fx=await fixture('delayed-input-fixture',true);
+  try{
+    const {$,sandbox}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>!$('sendBtn').disabled&&fx.db.prepare('SELECT COUNT(*) n FROM conversations').get().n>0});
+    const original=sandbox.fetch;
+    let release;const gate=new Promise(r=>release=r);
+    sandbox.fetch=async(url,opts)=>{if(String(url).includes('/messages')&&opts?.method==='POST')await gate;return original(url,opts);};
+    $('input').value='原来的发送内容';const sending=$('sendBtn').onclick();
+    assert.ok($('input').disabled);
+    $('input').value='异步期间新输入';release();await sending;
+    assert.equal($('input').value,'异步期间新输入');
+    const teacher2=A.createUser(fx.db,{role:'teacher',username:'replacement',displayName:'另一教师',password:'pw'});
+    fx.db.prepare('UPDATE classes SET teacher_id=? WHERE id=?').run(teacher2.id,fx.cls.id);
+    const list=await(await fetch(fx.base+'/api/conversations',{headers:{authorization:'Bearer '+fx.tokT}})).json();
+    assert.equal(list.conversations.length,0);
+    const active=fx.db.prepare('SELECT id FROM conversations WHERE class_id=?').get(fx.cls.id).id;
+    const history=await fetch(fx.base+'/api/conversations/'+active+'/messages',{headers:{authorization:'Bearer '+fx.tokT}});
+    assert.equal(history.status,403);const aggregate=await fetch(fx.base+'/api/teacher/conversation/messages?classId='+fx.cls.id,{headers:{authorization:'Bearer '+fx.tokT}});assert.equal(aggregate.status,403);
+    // Stop the browser timer; no real model called.
+    clearTimeout(sandbox.hsVikaPoll);sandbox.hsVikaPoll=null;
+  }finally{fx.server.close();}
+});
+test('学生真实页面：层卷连续编号、回执丢失重试不重复提交、空白不误标待批改',async()=>{
+  const fx=await fixture();
+  try{
+    const teacher=fx.db.prepare("SELECT id,role FROM users WHERE role='teacher'").get();
+    const student=fx.db.prepare("SELECT id FROM users WHERE role='student'").get();
+    const other=A.importStudents(fx.db,teacher.id,fx.cls.id,[{username:'s2',displayName:'学生乙',password:'pw'}])[0];
+    const d=createDispatcher({db:fx.db,handlers:[buildHandlers(),assignHandlers()]});
+    const items=Array.from({length:10},(_,i)=>({prompt:'分层答题 '+i,itemType:'解答',difficulty:'基础',hint:'提示 '+i,variantKey:i<6?'base':i<8?'A':'B'}));
+    const draft=d.dispatch(teacher,'homework_build','save_draft',{title:'分层学生卷面',items},{classId:fx.cls.id});
+    const pub=d.dispatch(teacher,'homework_assign','publish',{draftId:draft.draftId,recipients:[{studentId:student.id,variantKey:'B',support:{hints:true}},{studentId:other.id,variantKey:'A'}]},{classId:fx.cls.id});
+    const aid=pub.assignmentId;
+    const {$,sandbox}=await runPage(fx,{page:'student',tokenKind:'student',scripts:['/student.js'],ready:({$})=>$('listView').textContent.includes('分层学生卷面')});
+    const card=[...$('listView').querySelectorAll('.item-row')].find(el=>el.textContent.includes('分层学生卷面'));
+    await card.querySelector('button').onclick();
+    assert.ok($('detailBody').textContent.includes('第 8 题'));
+    assert.ok(!$('detailBody').textContent.includes('第 10 题'));
+    const fields=$('detailBody').querySelectorAll('textarea');
+    assert.equal(fields.length,8);
+    fields[0].value='作答一次';
+    const hint=$('detailBody').querySelector('details');hint.open=true;hint.ontoggle();
+    const original=sandbox.fetch;
+    let first=true,requestBody;
+    sandbox.fetch=async(url,opts)=>{
+      if(String(url).includes('/submit')){
+        const data=JSON.parse(opts.body);
+        if(first){requestBody=data;first=false;await original(url,opts);throw new Error('模拟回执丢失');}
+        assert.deepEqual(data,requestBody);
+      }
+      return original(url,opts);
+    };
+    const submit=[...$('detailBody').querySelectorAll('button')].find(b=>b.textContent==='提交');
+    await submit.onclick();
+    assert.match($('detailBody').textContent,/提交结果未确认/);
+    const num=()=>fx.db.prepare('SELECT count(*) n FROM submissions WHERE assignment_id=? AND student_id=?').get(aid,student.id).n;
+    assert.equal(num(),1);assert.ok(fields[0].disabled);
+    // The original receipt remains recoverable even after the deadline.
+    fx.db.prepare('UPDATE assignments SET due_at=? WHERE id=?').run('2000-01-01T00:00:00.000Z',aid);
+    await submit.onclick();assert.match($('detailBody').textContent,/已提交，回执已生成/);
+    assert.equal(num(),1);
+    const firstRow=fx.db.prepare('SELECT * FROM submissions WHERE assignment_id=? AND student_id=?').get(aid,student.id);
+    assert.equal(firstRow.hint_seen,1);assert.equal(firstRow.request_key,requestBody.requestKey);
+    assert.equal(fx.db.prepare("SELECT count(*) n FROM ai_tasks t JOIN answers a ON a.id=t.answer_id WHERE a.submission_id=?").get(firstRow.id).n,1);
+    const post=async(body,token=fx.tokS)=>{const r=await original(fx.base+'/api/student/assignments/'+aid+'/submit',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)});return {status:r.status,data:await r.json()};};
+    const altered={...requestBody,answers:{...requestBody.answers,[Object.keys(requestBody.answers)[0]]:'不同内容'}};
+    assert.equal((await post(altered)).status,400);
+    assert.equal((await post({...requestBody,requestKey:'new-initial-request-key'})).status,400);
+    assert.equal((await post({...requestBody,kind:'revision'})).status,400);
+    fx.db.prepare('UPDATE assignments SET revision_open=1 WHERE id=?').run(aid);
+    const login=await original(fx.base+'/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:'s2',password:'pw'})});
+    const tokOther=(await login.json()).token;
+    const otherItem=fx.db.prepare("SELECT id FROM assignment_items WHERE assignment_id=? AND variant_key='A'").get(aid);
+    assert.equal((await post({answers:{[otherItem.id]:'没有初答'},kind:'revision',requestKey:'other-invalid-revision'},tokOther)).status,400);
+    // Restore transport and view the stored actual feedback.
+    sandbox.fetch=original;
+    await $('detailBody').querySelector('#backToList').onclick();
+    const card2=[...$('listView').querySelectorAll('.item-row')].find(el=>el.textContent.includes('分层学生卷面'));
+    await card2.querySelector('button').onclick();
+    assert.match($('detailBody').textContent,/待教师批改/);
+    assert.match($('detailBody').textContent,/本轮未作答/);
+    const data=await(await original(fx.base+'/api/student/assignments/'+aid,{headers:{authorization:'Bearer '+fx.tokS}})).json();
+    assert.deepEqual(data.items.map(i=>i.paperOrdinal),[1,2,3,4,5,6,7,8]);
+    assert.equal(data.items[7].ordinal,10);
+  }finally{fx.server.close();}
+});
+test('订正回执丢失后刷新从本人提交编号恢复，不复制答案到浏览器存储',async()=>{
+  const fx=await fixture();
+  try{
+    const student=fx.db.prepare("SELECT id FROM users WHERE role='student'").get();
+    const assignment=fx.db.prepare('SELECT id FROM assignments LIMIT 1').get();
+    const item=fx.db.prepare('SELECT id FROM assignment_items WHERE assignment_id=? ORDER BY ordinal LIMIT 1').get(assignment.id);
+    submitAnswers(fx.db,student.id,assignment.id,{[item.id]:'历史首答'});
+    fx.db.prepare('UPDATE assignments SET revision_open=1 WHERE id=?').run(assignment.id);
+    const sessionStore=makeStorage({});
+    const spec={page:'student',tokenKind:'student',scripts:['/student.js'],sessionStore,ready:({$})=>$('listView').textContent.includes('练习')};
+    const first=await runPage(fx,spec);
+    await first.$('listView').querySelector('button').onclick();
+    first.$('detailBody').querySelector('textarea').value='本次订正的私密原答';
+    const transport=first.sandbox.fetch;
+    first.sandbox.fetch=async(url,opts)=>{if(String(url).includes('/submit')){await transport(url,opts);throw new Error('回执在网络丢失');}return transport(url,opts);};
+    const submit=[...first.$('detailBody').querySelectorAll('button')].find(b=>b.textContent==='提交');
+    await submit.onclick();assert.match(first.$('detailBody').textContent,/提交结果未确认/);
+    const key='hs_pending_submission:'+student.id+':'+assignment.id;
+    const pending=JSON.parse(sessionStore.getItem(key));
+    assert.equal(pending.kind,'revision');assert.match(pending.hash,/^[0-9a-f]{64}$/);
+    assert.ok(!JSON.stringify(pending).includes('私密原答'));
+    const num=()=>fx.db.prepare('SELECT count(*) n FROM submissions WHERE assignment_id=? AND student_id=?').get(assignment.id,student.id).n;
+    assert.equal(num(),2);
+    const reloaded=await runPage(fx,spec);
+    await reloaded.$('listView').querySelector('button').onclick();
+    assert.match(reloaded.$('detailBody').textContent,/已恢复上次提交回执/);
+    assert.equal(num(),2);assert.equal(sessionStore.getItem(key),null);
+    const receiptPath=fx.base+'/api/student/assignments/'+assignment.id+'/receipt/'+pending.requestKey;
+    const wrong=await fetch(receiptPath,{headers:{authorization:'Bearer '+fx.tokT}});
+    assert.equal(wrong.status,403);
+    const teacher=fx.db.prepare("SELECT id FROM users WHERE role='teacher'").get();
+    const other=A.importStudents(fx.db,teacher.id,fx.cls.id,[{username:'s2',displayName:'另一学生',password:'pw'}])[0];
+    fx.db.prepare("INSERT INTO assignment_recipients(id,assignment_id,student_id) VALUES(?,?,?)").run('other-receipt-test',assignment.id,other.id);
+    const login=await fetch(fx.base+'/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:'s2',password:'pw'})});
+    const otherToken=(await login.json()).token;
+    assert.equal((await fetch(receiptPath,{headers:{authorization:'Bearer '+otherToken}})).status,404);
+    const own=await fetch(receiptPath,{headers:{authorization:'Bearer '+fx.tokS}});
+    assert.equal(own.status,200);assert.ok(!(await own.text()).includes('私密原答'));
+  }finally{fx.server.close();}
+});
+
+test('刷新后未入库的提交：不同正文不得重用，重输相同内容原编号可提交',async()=>{
+  const fx=await fixture();
+  try{
+    const student=fx.db.prepare("SELECT id FROM users WHERE role='student'").get();
+    const assignment=fx.db.prepare('SELECT id FROM assignments LIMIT 1').get();
+    const sessionStore=makeStorage({});
+    const spec={page:'student',tokenKind:'student',scripts:['/student.js'],sessionStore,ready:({$})=>$('listView').textContent.includes('练习')};
+    const first=await runPage(fx,spec);
+    await first.$('listView').querySelector('button').onclick();
+    first.$('detailBody').querySelector('textarea').value='原本要提交的答案';
+    const transport=first.sandbox.fetch;
+    first.sandbox.fetch=async(url,opts)=>{if(String(url).includes('/submit'))throw Error('发送前断网');return transport(url,opts);};
+    await [...first.$('detailBody').querySelectorAll('button')].find(b=>b.textContent==='提交').onclick();
+    const num=()=>fx.db.prepare('SELECT count(*) n FROM submissions WHERE assignment_id=?').get(assignment.id).n;
+    assert.equal(num(),0);
+    const key='hs_pending_submission:'+student.id+':'+assignment.id;
+    const original=JSON.parse(sessionStore.getItem(key));
+    const reloaded=await runPage(fx,spec);
+    await reloaded.$('listView').querySelector('button').onclick();
+    const field=reloaded.$('detailBody').querySelector('textarea');field.value='不同答案';
+    const button=[...reloaded.$('detailBody').querySelectorAll('button')].find(b=>b.textContent==='提交');
+    await button.onclick();assert.match(reloaded.$('detailBody').textContent,/本次作答与上次不同/);
+    assert.equal(num(),0);assert.equal(JSON.parse(sessionStore.getItem(key)).requestKey,original.requestKey);
+    field.value='原本要提交的答案';
+    await button.onclick();assert.match(reloaded.$('detailBody').textContent,/已提交，回执已生成/);
+    assert.equal(num(),1);assert.equal(sessionStore.getItem(key),null);
+  }finally{fx.server.close();}
+});
+test('教师实际页面主动选题→模型形状修订提案→人工确认原子改稿，不自动发布',async()=>{
+  const bridgeToken='synthetic-revision-fixture-token';const fx=await fixture(bridgeToken,true,true);
+  try{
+    const teacher=fx.db.prepare("SELECT id,role FROM users WHERE role='teacher'").get();
+    const d=createDispatcher({db:fx.db,handlers:[buildHandlers(),assignHandlers()]});
+    const items=Array.from({length:8},(_,i)=>({prompt:'合成原题 '+i,itemType:'解答',difficulty:'基础',referenceAnswer:'教师参考 '+i}));
+    const draftId=d.dispatch(teacher,'homework_build','save_draft',{title:'AI修订演示',unit:'一元一次方程',items},{classId:fx.cls.id}).draftId;
+    const original=fx.db.prepare('SELECT * FROM draft_items WHERE draft_id=? ORDER BY ordinal').all(draftId);
+    const {$}=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),search:'?draftId='+draftId,ready:({$})=>$('detailTitle')?.textContent==='AI修订演示'});
+    assert.equal($('aiRevisionSection').hidden,false);
+    const check=$('detailItems').querySelector('[data-ai-revision-item]');check.checked=true;
+    $('aiRevisionIntent').value='把所选题改为条件更清楚的题目';
+    const n=()=>fx.db.prepare('SELECT count(*) n FROM ai_proposal_requests').get().n;
+    await $('aiRevisionSend').onclick();assert.equal(n(),0,'无明确同意不得送模型');
+    $('aiRevisionConsent').checked=true;await $('aiRevisionSend').onclick();assert.equal(n(),1);
+    const post=async(path,body)=>{const r=await fetch(fx.base+'/api/vika/'+path,{method:'POST',headers:{authorization:'Bearer '+bridgeToken,'content-type':'application/json'},body:JSON.stringify(body)});return {status:r.status,data:await r.json()};};
+    const event=(await post('poll',{})).data.event;assert.equal(event.proposalRequest,'revision');
+    const input=JSON.parse(event.text);assert.equal(input.selected.length,1);assert.equal(input.selected[0].id,original[0].id);
+    assert.ok(!event.text.includes('教师参考 1'));
+    const response={type:'homework.revision_proposal',version:1,requestId:input.requestId,draftId,baseRevision:0,changes:[{itemId:original[0].id,prompt:'合成改题：条件完整',referenceAnswer:'改后的教师参考'}]};
+    const r=await post('reply',{id:event.id,key:'revision-reply',text:JSON.stringify(response)});assert.equal(r.status,200);
+    assert.equal(fx.db.prepare('SELECT revision FROM drafts WHERE id=?').get(draftId).revision,0);
+    assert.equal(fx.db.prepare('SELECT prompt FROM draft_items WHERE id=?').get(original[0].id).prompt,'合成原题 0');
+    const history=await fetch(fx.base+'/api/conversations/'+event.conversationId+'/messages',{headers:{authorization:'Bearer '+fx.tokT}});
+    const historyData=await history.json();assert.equal(historyData.messages.at(-1).revisionProposal.state,'pending');
+    const second=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),search:'?draftId='+draftId+'&revisionProposalId='+input.requestId,ready:({$})=>!!$('revisionProposalPanel')?.textContent.includes('改前：合成原题 0')});
+    assert.match(second.$('revisionProposalPanel').textContent,/改后：合成改题/);
+    const apply=second.$('applyRevisionProposal');assert.ok(apply);
+    await apply.onclick();
+    assert.equal(fx.db.prepare('SELECT revision FROM drafts WHERE id=?').get(draftId).revision,1);
+    const after=fx.db.prepare('SELECT * FROM draft_items WHERE id=?').get(original[0].id);
+    assert.equal(after.prompt,'合成改题：条件完整');assert.equal(after.reference_answer,'改后的教师参考');
+    assert.equal(after.variant_key,original[0].variant_key);assert.equal(after.goal_id,original[0].goal_id);
+    assert.equal(fx.db.prepare('SELECT count(*) n FROM assignments WHERE draft_id=?').get(draftId).n,0);
+    assert.equal(fx.db.prepare("SELECT state FROM ai_proposal_requests WHERE job_id=?").get(event.id).state,'confirmed');
+    assert.equal(fx.db.prepare('SELECT count(*) n FROM draft_revisions WHERE draft_id=?').get(draftId).n,1);
+  }finally{fx.server.close();}
+});
+test('聊天等待指示只显示在当前回复区域，真实领取、超时和迟到回复不会残留',async()=>{
+  const token='waiting-loader-test-token',fx=await fixture(token,true);
+  try{
+    const call=async(path,auth,body)=>{const r=await fetch(fx.base+path,{method:'POST',headers:{authorization:'Bearer '+auth,'content-type':'application/json'},body:JSON.stringify(body)});assert.equal(r.ok,true);return r.json();};
+    const conv=(await call('/api/teacher/conversation',fx.tokT,{classId:fx.cls.id})).conversation.id;
+    const sent=await call('/api/conversations/'+conv+'/messages',fx.tokT,{content:'自然请求'});
+    const {$,sandbox}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>$('messages').querySelector('.message-delivery')?.getAttribute('data-state')==='queued'});
+    const turn=$('messages').querySelector('.chat-turn'),status=turn.querySelector('.message-delivery');
+    assert.equal(turn.querySelector('.msg.user').textContent,'自然请求');
+    assert.equal(status.parent.className,'turn-response');assert.equal(status.getAttribute('role'),'status');assert.equal(status.hidden,false);
+    assert.match(status.textContent,/暂时离线/);
+    const {event}=await call('/api/vika/poll',token,{});
+    assert.equal(event.id,sent.messageId);
+    await vm.runInContext('loadHistory(true)',sandbox);
+    assert.equal(status.getAttribute('data-state'),'delivered');assert.equal(status.hidden,false);
+    assert.equal(status.textContent,'等待回复');
+    fx.db.prepare('UPDATE messages SET created_at=? WHERE id=?').run(new Date(Date.now()-360000).toISOString(),event.id);
+    await vm.runInContext('loadHistory(true)',sandbox);
+    assert.equal(status.getAttribute('data-state'),'expired');assert.equal(status.hidden,false);assert.match(status.textContent,/结果未知/);
+    await call('/api/vika/reply',token,{id:event.id,key:'late',text:'迟到回复'});
+    await vm.runInContext('loadHistory(true)',sandbox);
+    assert.equal(status.getAttribute('data-state'),'replied');assert.equal(status.hidden,true);assert.equal(status.textContent,'');
+    assert.ok(turn.textContent.includes('迟到回复'));assert.equal(turn.querySelector('.msg.user').textContent,'自然请求');
+    clearTimeout(sandbox.hsVikaPoll);sandbox.hsVikaPoll=null;
+  }finally{fx.server.close();}
+});
+
+test('单班聊天无上下文下拉；多班不自动绑定和发送，业务页仍有班级选择',async()=>{
+  const fx=await fixture('chat-no-context-fixture',true);
+  try{
+    const single=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>!$('sendBtn').disabled&&fx.db.prepare('SELECT count(*) n FROM conversations').get().n===1});
+    assert.equal(single.$('hsClassSelect'),null);
+    const teacher=fx.db.prepare("SELECT id FROM users WHERE role='teacher'").get();
+    A.createClass(fx.db,teacher.id,'另一个班');
+    const multiple=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>$('conversationStatus').textContent.includes('出题或批改')});
+    assert.equal(multiple.$('hsClassSelect'),null);assert.equal(multiple.$('sendBtn').disabled,true);
+    multiple.$('input').value='发送测试';await multiple.$('sendBtn').onclick();
+    assert.equal(fx.db.prepare('SELECT count(*) n FROM conversations').get().n,1);
+    assert.equal(fx.db.prepare('SELECT count(*) n FROM messages').get().n,0);
+    const compose=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),ready:({$})=>!!$('taskClassSelect')&&$('taskClassSelect').children.length===3});
+    assert.equal(compose.$('taskClassSelect').value,'');assert.equal(compose.$('sidebar').querySelector('select'),null);
+  }finally{fx.server.close();}
+});
+
+test('切班往返期间保存默认配额，回到原班后必须重新读取实际提交的新值',async()=>{
+  const fx=await fixture();
+  try{
+    const teacher=fx.db.prepare("SELECT id FROM users WHERE role='teacher'").get(),other=A.createClass(fx.db,teacher.id,'另一个班');
+    const {$,sandbox}=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),ready:({$})=>!!$('taskClassSelect')&&!!$('saveBtn')});
+    $('taskClassSelect').value=fx.cls.id;$('taskClassSelect').onchange();
+    for(let i=0;i<50&&$('saveBtn').disabled;i++)await sleep(20);
+    assert.equal($('totalIn').value,'8');
+    let release,started;
+    const gate=new Promise(r=>release=r),hasStarted=new Promise(r=>started=r),original=sandbox.fetch;
+    sandbox.fetch=async(url,opts)=>{if(String(url).endsWith('/api/teacher/quotas')&&opts?.method==='PUT'){started();await gate;}return original(url,opts);};
+    $('totalIn').value='10';$('minIn').value='9';$('maxIn').value='12';
+    const saving=$('saveBtn').onclick();await hasStarted;
+    $('taskClassSelect').value=other.id;$('taskClassSelect').onchange();await sleep(80);
+    $('taskClassSelect').value=fx.cls.id;$('taskClassSelect').onchange();await sleep(80);
+    assert.equal($('totalIn').value,'8');assert.equal($('saveBtn').disabled,true);
+    release();await saving;
+    assert.equal($('totalIn').value,'10');assert.equal($('minIn').value,'9');assert.equal($('saveBtn').disabled,false);
+    const otherSettings=await fetch(fx.base+'/api/teacher/quotas?classId='+other.id,{headers:{authorization:'Bearer '+fx.tokT}}).then(r=>r.json());
+    assert.equal(otherSettings.quotas.total,8);
+  }finally{fx.server.close();}
+});
+
+test('全教师页面共享导航无全局范围；单班隐藏，多班仅真实业务页面显示一个班级选择',async()=>{
+  const fx=await fixture();
+  try{
+    for(const page of ['compose','dashboard','assignments','quotas']){
+      const {$}=await runPage(fx,{page,scripts:TEACHER_SCRIPTS(page),ready:({$})=>!!$('hsUserName')&&$('taskClassScope').hidden&&(
+        page==='compose'?$('totalIn')?.value==='8':page==='dashboard'?!!$('assignmentSelect').children.length:page==='assignments'?!!$('list').textContent:!!$('totalIn')?.value)});
+      assert.equal($('sidebar').querySelector('select'),null);assert.equal($('taskClassSelect'),null);
+    }
+    const teacher=fx.db.prepare("SELECT * FROM users WHERE role='teacher'").get(),other=A.createClass(fx.db,teacher.id,'二班');
+    for(const page of ['compose','dashboard','assignments','quotas']){
+      const {$}=await runPage(fx,{page,scripts:TEACHER_SCRIPTS(page),ready:({$})=>!!$('taskClassSelect')});
+      assert.equal($('sidebar').querySelector('select'),null);assert.equal($('taskClassSelect').value,'');
+      assert.equal($('taskClassScope').querySelectorAll('select').length,1);
+      $('taskClassSelect').value=other.id;$('taskClassSelect').onchange();
+      if(page==='compose'||page==='quotas'){for(let i=0;i<100&&$('saveBtn').disabled;i++)await sleep(20);assert.equal($('totalIn').value,'8');}
+      if(page==='dashboard')assert.equal($('assignmentSelect').disabled,true);
+    }
+    for(const page of ['classes','criteria','notifications','account']){
+      const {$}=await runPage(fx,{page,scripts:TEACHER_SCRIPTS(page),ready:({$})=>!$('wrap').hidden});
+      assert.equal($('sidebar').querySelector('select'),null);assert.equal($('taskClassSelect'),null);
+      if(page==='classes'){assert.equal($('setCurrentBtn'),null);assert.ok(!$('classList').textContent.includes('当前班级'));}
+    }
+  }finally{fx.server.close();}
 });

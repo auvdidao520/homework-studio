@@ -15,6 +15,7 @@
       <span class="title">检查批改看板</span>
       
       <span style="flex:1"></span>
+      <div class="task-class-scope" id="taskClassScope" hidden></div>
       <select id="assignmentSelect" style="width:300px"></select>
       <button class="secondary" id="exportBtn">导出 CSV</button>
     </div>
@@ -36,6 +37,11 @@
         </section>
       </div>
 
+      <section class="card" style="margin-bottom:14px">
+        <h2 style="font-size:17px;margin-bottom:8px">学生作答与批改</h2>
+        <p class="muted">已交、待批改和已批改的学生都可打开详情。优先处理待批改及暂无法判断的作答。</p>
+        <div id="studentReviewList" class="grid" style="gap:8px"></div>
+      </section>
       <section style="margin-bottom:14px">
         <h2 style="font-size:19px;margin:0 0 12px">逐题讲评</h2>
         <div id="itemList" class="grid"></div>

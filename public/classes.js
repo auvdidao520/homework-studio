@@ -2,10 +2,10 @@
 // 列表—详情布局：桌面并排，窄屏先列表、点进详情、返回仍在原处。
 const $ = (id) => document.getElementById(id);
 let classes = [];
-let selectedId = hsClassId();
+let selectedId = null,detailEpoch=0;
 
 async function boot() {
-  const shell = await hsInitShell('classes', { onClassChange: (id) => { selectedId = id; renderList(); openDetail(id); } });
+  const shell = await hsInitShell('classes');
   if (!shell.loggedIn) { hsRenderLogin($('gate'), boot); return; }
   $('gate').innerHTML = '';
   $('wrap').hidden = false;
@@ -15,7 +15,7 @@ async function boot() {
 async function loadClasses() {
   const data = await hsApi('/api/teacher/classes');
   classes = data.classes || [];
-  if (!classes.some((c) => c.id === selectedId)) selectedId = classes[0]?.id || null;
+  if (!classes.some((c) => c.id === selectedId)) selectedId = classes.length===1?classes[0].id:null;
   renderList();
   if (selectedId) openDetail(selectedId);
 }
@@ -56,11 +56,10 @@ function renderList() {
     if (c.id === selectedId) row.style.borderColor = 'var(--accent)';
     row.innerHTML = `<div class="avatar">班</div><div class="grow"><div class="title"></div>
       <div class="muted">创建于 ${(c.created_at || '').slice(0, 10)}</div></div>
-      ${c.id === hsClassId() ? '<span class="chip blue">当前班级</span>' : ''}`;
+      `;
     row.querySelector('.title').textContent = c.name;
     row.onclick = () => {
       selectedId = c.id;
-      localStorage.setItem('hs_current_class', c.id);
       renderList();
       openDetail(c.id);
     };
@@ -69,12 +68,14 @@ function renderList() {
 }
 
 async function openDetail(classId) {
+  const epoch=++detailEpoch;
   const cls = classes.find((c) => c.id === classId);
   const box = $('detail');
   if (!cls) return;
   box.innerHTML = '<div class="card"><span class="muted">加载中…</span></div>';
   try {
     const { students } = await hsApi(`/api/teacher/classes/${classId}/students`);
+    if(epoch!==detailEpoch||selectedId!==classId)return;
     const rows = students.map((s) => `
       <tr><td><strong>${hsEsc(s.display_name)}</strong><div class="faint">@${hsEsc(s.username)}</div></td>
       <td><button class="secondary small" data-reset="${s.id}" data-name="${hsEsc(s.display_name)}">重置密码</button></td></tr>`).join('');
@@ -84,7 +85,6 @@ async function openDetail(classId) {
           <h2 style="font-size:20px">${hsEsc(cls.name)}</h2>
           <span class="chip blue plain">${students.length} 名学生</span>
           <span style="flex:1"></span>
-          <button class="secondary small" id="setCurrentBtn">设为当前班级</button>
         </div>
         
       </div>
@@ -103,11 +103,6 @@ async function openDetail(classId) {
           <span class="muted" id="importMsg"></span>
         </div>
       </div>`;
-    box.querySelector('#setCurrentBtn').onclick = () => {
-      localStorage.setItem('hs_current_class', classId);
-      hsToast(`当前班级已切到 ${cls.name}`);
-      renderList();
-    };
     box.querySelectorAll('[data-reset]').forEach((btn) => {
       btn.onclick = () => {
         const area = box.querySelector('#resetArea');
@@ -149,13 +144,14 @@ async function openDetail(classId) {
         const { created } = await hsApi(`/api/teacher/classes/${classId}/students/import`, {
           method: 'POST', body: JSON.stringify({ students: parsed }),
         });
-        box.querySelector('#importText').value = '';
+        if(epoch===detailEpoch&&selectedId===classId)box.querySelector('#importText').value = '';
         hsToast(`已导入 ${created.length} 名学生`);
-        openDetail(classId);
+        if(epoch===detailEpoch&&selectedId===classId)openDetail(classId);
       } catch (e) { msg.textContent = `导入失败：${e.message}`; }
     };
     box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   } catch (e) {
+    if(epoch!==detailEpoch||selectedId!==classId)return;
     box.innerHTML = `<div class="card"><span class="error">${hsEsc(e.message)}</span></div>`;
   }
 }

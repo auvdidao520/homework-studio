@@ -2,24 +2,37 @@
 // 数据层；本页可登录、可切班；学生详情用抽屉面板，不再用 alert。
 const $ = (id) => document.getElementById(id);
 const VERDICT_TEXT = { correct: '达到要求', wrong: '未达到', partial: '部分达到', unjudgeable: '暂无法判断' };
-let classId = hsClassId();
+let classId = '';
 let currentAssignment = null;
 let nameByStudent = new Map();
+let loadEpoch=0, drawerEpoch=0;
 
 async function boot() {
-  const shell = await hsInitShell('dashboard', { onClassChange: (id) => { classId = id; loadAssignments(); } });
+  const shell = await hsInitShell('dashboard');
   if (!shell.loggedIn) { hsRenderLogin($('gate'), boot); return; }
   $('gate').innerHTML = '';
-  classId = shell.classId || classId;
+  const requested=new URLSearchParams(location.search).get('classId')||'';
+  classId=hsMountClassScope($('taskClassScope'),shell.classes,{preferredId:requested,onChange:id=>{classId=id;loadAssignments();}});
   await loadAssignments();
 }
 
 async function loadAssignments() {
-  if (!classId) { $('boardWrap').hidden = false; $('statRow').innerHTML = ''; $('itemList').innerHTML = '<div class="empty"><div class="big">还没有班级</div>先去班级管理创建班级、导入学生。<div class="act"><a class="btn" href="/classes.html">去班级管理</a></div></div>'; return; }
+  const requestedClass=classId,epoch=++loadEpoch;
+  ++drawerEpoch;
+  currentAssignment=null;
+  document.body.classList.remove('drawer-open');
+  $('studentReviewList').innerHTML='';
+  $('priorityList').innerHTML='';
+  $('pendingList').innerHTML='';
+  $('matrixWrap').innerHTML='';$('statRow').innerHTML='';$('itemList').innerHTML='';$('progressText').textContent='';$('progressBar').style.width='0%';
+  $('assignmentSelect').innerHTML='';$('assignmentSelect').disabled=true;$('exportBtn').disabled=true;
+  if (!classId) { $('boardWrap').hidden = false; $('statRow').innerHTML = ''; $('itemList').innerHTML = '<div class="empty"><div class="big">请选择班级</div>选择本页班级后查看作业。<div class="act"><a class="btn" href="/classes.html">去班级管理</a></div></div>'; return; }
   const { assignments } = await hsApi(`/api/teacher/assignments?classId=${classId}`);
+  if(epoch!==loadEpoch||requestedClass!==classId)return;
   const sel = $('assignmentSelect');
   sel.innerHTML = assignments.map((a) => `<option value="${a.id}">${hsEsc(a.title)}${a.unit ? ` · ${hsEsc(a.unit)}` : ''}</option>`).join('');
-  sel.onchange = () => load(sel.value);
+  sel.disabled=!assignments.length;$('exportBtn').disabled=!assignments.length;
+  sel.onchange = () => {document.body.classList.remove('drawer-open');load(sel.value);};
   if (!assignments.length) {
     $('boardWrap').hidden = false;
     $('statRow').innerHTML = '';
@@ -34,8 +47,11 @@ function statCard(k, v, d = '') {
   return `<div class="stat"><div class="k">${k}</div><div class="v num">${v}</div>${d ? `<div class="d">${d}</div>` : ''}</div>`;
 }
 
-async function load(assignmentId) {
+async function load(assignmentId,{preserveDrawer=false}={}) {
+  const epoch=++loadEpoch, intendedClass=classId;
+  if(!preserveDrawer)++drawerEpoch;
   const data = await hsApi(`/api/teacher/dashboard?classId=${classId}&assignmentId=${assignmentId}`);
+  if(epoch!==loadEpoch||intendedClass!==classId) return;
   currentAssignment = assignmentId;
   $('boardWrap').hidden = false;
   const { summary, submissions, learning } = data;
@@ -50,13 +66,30 @@ async function load(assignmentId) {
 
   $('progressBar').style.width = `${pct}%`;
   $('progressText').textContent = `已交 ${summary.submittedCount} / 应交 ${summary.recipientCount}（${pct}%）`
-    + (summary.dueAt ? ` · 截止 ${summary.dueAt.slice(0, 16).replace('T', ' ')}` : '')
+    + (summary.dueAt ? ` · 截止 ${hsFormatDate(summary.dueAt)}` : '')
     + (summary.expired ? ' · 已过期' : '');
   const pending = submissions.filter((s) => s.status === 'not_submitted');
   $('pendingList').innerHTML = pending.length
     ? pending.map((s) => `<span class="chip amber">${hsEsc(s.displayName)} 未交</span>`).join('')
     : '<span class="chip blue">全员已交</span>';
 
+  const reviewList=$('studentReviewList');
+  reviewList.innerHTML='';
+  const ordered=[...submissions].sort((a,b)=>(b.pendingCount+b.reviewCount)-(a.pendingCount+a.reviewCount));
+  for(const s of ordered) {
+    const row=document.createElement('div');row.className='rep-answer';
+    const grow=document.createElement('div');grow.className='grow';
+    const name=document.createElement('strong');name.textContent=s.displayName;
+    const meta=document.createElement('div');meta.className='muted';
+    meta.textContent='变体 '+s.variantKey+' · '+(s.status==='not_submitted'?'未交':('已交 · 待批 '+s.pendingCount+' · 待核对 '+s.reviewCount+' · 已判 '+s.judgedCount));
+    grow.append(name,meta);
+    const button=document.createElement('button');button.className='secondary small';
+    button.textContent='查看作答';
+    button.setAttribute('data-review-student',s.studentId);
+    button.onclick=()=>openStudent(s.studentId);
+    row.append(grow,button);reviewList.appendChild(row);
+  }
+  if(!ordered.length)reviewList.textContent='暂无收件人。';
   const pri = $('priorityList');
   if (!summary.priorityReview.length) pri.innerHTML = '<span class="muted">无待核对作答。</span>';
   else {
@@ -69,6 +102,10 @@ async function load(assignmentId) {
       const tag = document.createElement('span');
       tag.className = 'chip red plain'; tag.textContent = '暂无法判断';
       row.appendChild(tag);
+      const button=document.createElement('button');button.className='secondary small';
+      button.textContent='核对该生作答';
+      button.onclick=()=>openStudent(p.studentId);
+      row.appendChild(button);
       pri.appendChild(row);
     }
   }
@@ -114,7 +151,7 @@ async function load(assignmentId) {
     if (!item.groups.length) {
       const p = document.createElement('p');
       p.className = 'muted'; p.style.margin = '6px 0 0';
-      p.textContent = '暂无错因分组（无作答或全部达到要求）。';
+      p.textContent = '暂无达到分组条件的错答；请查看学生作答与批改名单。';
       card.appendChild(p);
     }
     list.appendChild(card);
@@ -157,7 +194,20 @@ async function load(assignmentId) {
   wrap.replaceChildren(table);
 }
 
+function appendPastRounds(card,rounds,current) {
+  const previous=rounds.filter(r=>r.submissionId!==current?.submissionId);
+  if(!previous.length)return;
+  const details=document.createElement('details');
+  const summary=document.createElement('summary');summary.textContent='历史轮次（'+previous.length+'，仅供查看）';details.appendChild(summary);
+  for(const r of previous){
+    const line=document.createElement('div');line.className='muted';
+    line.textContent=(r.kind==='revision'?'订正':'首次提交')+' · '+new Date(r.receivedAt).toLocaleString()+' · '+(r.judgment?VERDICT_TEXT[r.judgment.verdict]:'待判断')+'\n'+(r.text||'（空白）');
+    line.style.whiteSpace='pre-wrap';details.appendChild(line);
+  }
+  card.appendChild(details);
+}
 async function openStudent(studentId) {
+  const epoch=++drawerEpoch, intendedClass=classId, intendedAssignment=currentAssignment;
   const name = nameByStudent.get(studentId) || '学生';
   $('drawerName').textContent = name;
   $('drawerAvatar').textContent = name.slice(0, 1);
@@ -166,6 +216,7 @@ async function openStudent(studentId) {
   document.body.classList.add('drawer-open');
   try {
     const detail = await hsApi(`/api/teacher/student-detail?classId=${classId}&studentId=${studentId}&assignmentId=${currentAssignment}`);
+    if(epoch!==drawerEpoch||classId!==intendedClass||currentAssignment!==intendedAssignment) return;
     const body = $('drawerBody');
     body.innerHTML = '';
     const v = document.createElement('div');
@@ -175,13 +226,14 @@ async function openStudent(studentId) {
       const card = document.createElement('div');
       card.className = 'card';
       card.style.padding = '14px 16px';
-      const last = item.rounds.at(-1);
-      let html = `<div style="font-weight:600">第 ${item.ordinal} 题</div><div class="muted" style="margin:2px 0 8px">${hsEsc(item.prompt)}</div>`;
-      if (!last) html += '<span class="muted">未作答</span>';
+      const last = item.currentRound;
+      let html = `<div style="font-weight:600">第 ${item.paperOrdinal??item.ordinal} 题</div><div class="muted" style="margin:2px 0 8px">${hsEsc(item.prompt)}</div>`;
+      if(item.referenceAnswer)html+=`<div class="muted" style="margin:4px 0 10px">教师参考答案：${hsEsc(item.referenceAnswer)}</div>`;
+      if (!last) html += '<span class="muted">当前轮未作答</span>';
       else {
-        html += `<div style="background:#fafafc;border:1px solid var(--line);border-radius:10px;padding:10px 12px;white-space:pre-wrap"></div>`;
+        html += `<div class="answer-text" style="background:#fafafc;border:1px solid var(--line);border-radius:10px;padding:10px 12px;white-space:pre-wrap"></div>`;
         card.innerHTML = html;
-        card.querySelector('div[style*="background"]').textContent = last.text || '（空白）';
+        card.querySelector('.answer-text').textContent = last.text || '（空白）';
         const meta = document.createElement('div');
         meta.style.marginTop = '8px';
         if (last.judgment) {
@@ -215,20 +267,24 @@ async function openStudent(studentId) {
                 : { answerId: last.answerId, verdict: sel.value, reason: inp.value.trim() };
               await hsApi(path, { method: 'POST', body: JSON.stringify(body) });
               hsToast(isFirstJudge ? '已手判' : '已改判');
-              await load(currentAssignment);
-              openStudent(studentId);
+              if(classId===intendedClass&&currentAssignment===intendedAssignment) {
+                await load(intendedAssignment,{preserveDrawer:true});
+                if(epoch===drawerEpoch&&classId===intendedClass&&currentAssignment===intendedAssignment) openStudent(studentId);
+              }
             } catch (e) { hsToast(`${isFirstJudge ? '手判' : '改判'}失败：${e.message}`); btn.disabled = false; }
           };
           row.append(sel, inp, btn);
           card.appendChild(row);
         }
+        appendPastRounds(card,item.rounds,last);
         body.appendChild(card);
         continue;
       }
       card.innerHTML = html;
+      appendPastRounds(card,item.rounds,last);
       body.appendChild(card);
     }
-  } catch (e) { $('drawerBody').innerHTML = `<span class="error">${hsEsc(e.message)}</span>`; }
+  } catch (e) { if(epoch!==drawerEpoch)return; $('drawerBody').innerHTML = `<span class="error">${hsEsc(e.message)}</span>`; }
 }
 // 成绩导出（I-35）：服务端按看板同口径生成 CSV，前端只负责带 token 下载
 $('exportBtn').onclick = async () => {
@@ -246,7 +302,7 @@ $('exportBtn').onclick = async () => {
     URL.revokeObjectURL(a.href);
   } catch (e) { hsToast(`导出失败：${e.message}`); }
 };
-$('drawerClose').onclick = () => document.body.classList.remove('drawer-open');
-$('drawerVeil').onclick = () => document.body.classList.remove('drawer-open');
+$('drawerClose').onclick = () => {++drawerEpoch;document.body.classList.remove('drawer-open');};
+$('drawerVeil').onclick = () => {++drawerEpoch;document.body.classList.remove('drawer-open');};
 
 boot();

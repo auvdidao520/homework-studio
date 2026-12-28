@@ -20,7 +20,7 @@ function resolveAssignment(ctx, assignmentId) {
     a = db.prepare('SELECT * FROM assignments WHERE teacher_id = ? ORDER BY published_at DESC LIMIT 1').get(ctx.actor.id);
   }
   if (!a) throw new ToolError('not_found', '作业不存在');
-  if (a.teacher_id !== ctx.actor.id) throw new ToolError('forbidden', '无权查看他人作业');
+  if (a.teacher_id !== ctx.actor.id||!isClassTeacher(db,a.class_id,ctx.actor.id)||(ctx.classId&&ctx.classId!==a.class_id)) throw new ToolError('forbidden', '无权查看该班级作业');
   return a;
 }
 
@@ -70,7 +70,9 @@ function reviewSummary(ctx, { assignmentId } = {}) {
         })),
       }));
     return {
-      itemId: item.id, ordinal: item.ordinal, prompt: item.prompt,
+      itemId: item.id, ordinal: item.ordinal, prompt: item.prompt, goalId:item.goal_id,
+      wrongCount:answers.filter(x=>x.judgment?.verdict==='wrong').length,
+      partialCount:answers.filter(x=>x.judgment?.verdict==='partial').length,
       answeredCount: answers.length, blank, pending, unjudgeable, groups: topGroups,
     };
   });
@@ -93,7 +95,7 @@ function reviewSummary(ctx, { assignmentId } = {}) {
   }
 
   return {
-    assignmentId: a.id, title: a.title, status: a.status,
+    assignmentId: a.id, title: a.title, status: a.status, unit:a.unit,
     dueAt: a.due_at ?? null, expired: assignmentExpired(a),
     recipientCount: recipients.length, submittedCount: latest.size,
     items: itemSummaries, priorityReview: priority,
@@ -111,13 +113,23 @@ function submissions(ctx, { assignmentId }) {
     assignmentId: a.id,
     students: recipients.map((r) => {
       const subs = db.prepare(
-        'SELECT * FROM submissions WHERE assignment_id = ? AND student_id = ? ORDER BY received_at',
+        'SELECT * FROM submissions WHERE assignment_id = ? AND student_id = ? ORDER BY received_at,rowid',
       ).all(a.id, r.student_id);
       const initial = subs.find((s) => s.kind === 'initial');
+      const latest = subs.at(-1);
+      const answers = latest ? db.prepare('SELECT id,text FROM answers WHERE submission_id=?').all(latest.id) : [];
+      let pendingCount=0, reviewCount=0, judgedCount=0;
+      for(const ans of answers) {
+        if(!ans.text.trim()) continue;
+        const judgment=getEffectiveJudgment(db,ans.id);
+        if(!judgment) pendingCount++;
+        else if(judgment.verdict==='unjudgeable') reviewCount++;
+        else judgedCount++;
+      }
       return {
         studentId: r.student_id, displayName: r.display_name, variantKey: r.variant_key,
         status: initial ? 'received' : 'not_submitted',
-        rounds: subs.length,
+        rounds: subs.length, pendingCount, reviewCount, judgedCount,
         latestReceivedAt: subs.at(-1)?.received_at ?? null,
       };
     }),
@@ -132,10 +144,10 @@ function studentDetail(ctx, { studentId, assignmentId }) {
   ).get(a.id, studentId);
   if (!rec) throw new ToolError('not_found', '该学生不是这份作业的收件人');
   const subs = db.prepare(
-    'SELECT * FROM submissions WHERE assignment_id = ? AND student_id = ? ORDER BY received_at',
+    'SELECT * FROM submissions WHERE assignment_id = ? AND student_id = ? ORDER BY received_at,rowid',
   ).all(a.id, studentId);
-  const items = db.prepare('SELECT * FROM assignment_items WHERE assignment_id = ? ORDER BY ordinal').all(a.id);
-  const detailItems = items.map((item) => {
+  const items = db.prepare("SELECT * FROM assignment_items WHERE assignment_id=? AND (variant_key='base' OR variant_key=?) ORDER BY ordinal").all(a.id,rec.variant_key);
+  const detailItems = items.map((item,index) => {
     const rounds = subs.map((sub) => {
       const ans = db.prepare('SELECT * FROM answers WHERE submission_id = ? AND assignment_item_id = ?')
         .get(sub.id, item.id);
@@ -143,12 +155,12 @@ function studentDetail(ctx, { studentId, assignmentId }) {
       const j = getEffectiveJudgment(db, ans.id);
       const corrections = db.prepare('SELECT * FROM corrections WHERE answer_id = ? ORDER BY created_at').all(ans.id);
       return {
-        kind: sub.kind, receivedAt: sub.received_at, answerId: ans.id, text: ans.text,
+        submissionId:sub.id, kind: sub.kind, receivedAt: sub.received_at, answerId: ans.id, text: ans.text,
         judgment: j ? { verdict: j.verdict, cause: j.cause, source: j.source, evidenceQuote: j.evidence_quote } : null,
         corrections: corrections.map((c) => ({ verdict: c.verdict, reason: c.reason, at: c.created_at })),
       };
     }).filter(Boolean);
-    return { itemId: item.id, ordinal: item.ordinal, prompt: item.prompt, variantKey: item.variant_key, rounds };
+    return { itemId: item.id, ordinal:item.ordinal,paperOrdinal:index+1,prompt: item.prompt, referenceAnswer:item.reference_answer??'', variantKey: item.variant_key,currentRound:rounds.find(r=>r.submissionId===subs.at(-1)?.id)??null, rounds };
   });
   return { assignmentId: a.id, studentId, variantKey: rec.variant_key, items: detailItems };
 }

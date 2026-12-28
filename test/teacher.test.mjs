@@ -70,7 +70,7 @@ test('TC2 自然语言只落库不假装执行；切班后 /check 召回范围�
   const nl = await call(fx.base, `/api/conversations/${convB.data.conversation.id}/messages`, {
     method: 'POST', token: fx.token, body: { content: '看看最近的作业' },
   });
-  assert.equal(nl.data.routed, 'vika');
+  assert.equal(nl.data.routed, 'stored');
   assert.equal(nl.data.toolResult, null);
   // 二班没有已发布作业 → /check 在该班范围下找不到作业
   const chk = await call(fx.base, `/api/conversations/${convB.data.conversation.id}/messages`, {
@@ -109,9 +109,10 @@ test('TC4 教师页静态结构：走共享壳、左栏四块、折叠状态脚�
   assert.match(page, /id="sendStatus"/, '教师页应有发送状态行');
   // 左栏结构由共享壳渲染：会话 / 看板 / 上下文 / 管理
   const shell = await (await fetch(`${fx.base}/shell.js`)).text();
-  for (const marker of ['会话', '检查批改看板', '当前班级（召回范围）', '判据管理', '班级管理']) {
+  for (const marker of ['会话', '检查批改看板', '判据管理', '班级管理']) {
     assert.ok(shell.includes(marker), `共享壳缺 ${marker}`);
   }
+  assert.ok(!shell.includes('hsClassSelect')&&!shell.includes('召回范围'));
   assert.ok(shell.includes('hs_sidebar_collapsed'));
   assert.ok(shell.includes('localStorage'));
   const js = await (await fetch(`${fx.base}/teacher.js`)).text();

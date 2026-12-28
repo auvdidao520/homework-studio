@@ -235,6 +235,56 @@ export const MIGRATIONS = [
     CREATE INDEX idx_notifications_user ON notifications(user_id, read_at);
     `,
   },
+  {
+    version: 6, name: 'vika-message-delivery',
+    sql: `CREATE TABLE vika_jobs (
+      id TEXT PRIMARY KEY REFERENCES messages(id), lease_until INTEGER NOT NULL DEFAULT 0,
+      reply_id TEXT UNIQUE REFERENCES messages(id), reply TEXT, delivery_key TEXT, applied TEXT
+    ); CREATE INDEX vika_pending ON vika_jobs(lease_until) WHERE reply IS NULL;`,
+  },
+  {
+    version: 7, name: 'vika-tool-roundtrip',
+    sql: `ALTER TABLE vika_jobs ADD COLUMN reply_event_id TEXT;
+    ALTER TABLE vika_jobs ADD COLUMN reply_input TEXT;
+    CREATE TABLE vika_tool_steps (
+      event_id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES vika_jobs(id),
+      ordinal INTEGER NOT NULL, delivery_key TEXT NOT NULL, call_json TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('pending','done')),
+      receipt_id TEXT UNIQUE NOT NULL, result_id TEXT UNIQUE NOT NULL,
+      result_json TEXT, result_message_id TEXT UNIQUE REFERENCES messages(id),
+      created_at INTEGER NOT NULL, lease_until INTEGER NOT NULL DEFAULT 0,
+      UNIQUE(job_id,ordinal)
+    );`,
+  },
+  {
+    version: 8, name: 'draft-content-revisions',
+    sql: `ALTER TABLE drafts ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE draft_items ADD COLUMN reference_answer TEXT NOT NULL DEFAULT '';
+      ALTER TABLE assignment_items ADD COLUMN reference_answer TEXT NOT NULL DEFAULT '';
+      CREATE TABLE draft_revisions (
+        draft_id TEXT NOT NULL REFERENCES drafts(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        snapshot TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY(draft_id,revision)
+      );`,
+  },
+  {
+    version: 9,name:'student-submission-idempotency',
+    sql:`ALTER TABLE submissions ADD COLUMN request_key TEXT;
+      CREATE UNIQUE INDEX submission_request_key ON submissions(assignment_id,student_id,request_key) WHERE request_key IS NOT NULL;`,
+  },
+  {
+    version:10,name:'teacher-confirmed-ai-proposals',
+    sql:`CREATE TABLE ai_proposal_requests(
+      job_id TEXT PRIMARY KEY REFERENCES vika_jobs(id),kind TEXT NOT NULL CHECK(kind IN ('revision','grading')),
+      teacher_id TEXT NOT NULL REFERENCES users(id),class_id TEXT NOT NULL REFERENCES classes(id),target_id TEXT NOT NULL,
+      base_version INTEGER NOT NULL,snapshot_hash TEXT NOT NULL,selected_ids TEXT NOT NULL,model_input TEXT NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('queued','pending','confirmed','discarded','failed')),
+      proposal_json TEXT,applied_json TEXT,created_at TEXT NOT NULL
+    );
+    CREATE INDEX ai_proposal_scope ON ai_proposal_requests(teacher_id,class_id,target_id,base_version,state);`,
+  },
 ];
 
 export function openDb(path) {

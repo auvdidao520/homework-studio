@@ -3,11 +3,14 @@
 const TYPES = ['计算', '解答', '证明', '填空', '选择'];
 const DIFFS = ['基础', '中等', '困难'];
 const $ = (id) => document.getElementById(id);
-let classId = hsClassId();
+let classId = '';
 let items = [];
 let goals = [];
-let quotas = null;
+let quotas = null, quotaEditor = null;
 let editingDraft = null;
+let draftRows=[],draftGoals=[],draftDirty=false,savingContent=false,aiRevisionEnabled=false;
+let draftListEpoch=0,savingNewDraft=false;
+let detailEpoch=0, selectionEpoch=0, previewState=null, publishing=false, previewing=false;
 
 const sel = (options, value) => options.map((o) =>
   `<option value="${hsEsc(o)}" ${o === value ? 'selected' : ''}>${hsEsc(o)}</option>`).join('');
@@ -15,6 +18,7 @@ const sel = (options, value) => options.map((o) =>
 function itemRow(it, i) {
   return `<div class="qrow" data-i="${i}">
     <textarea data-f="prompt" placeholder="题面">${hsEsc(it.prompt)}</textarea>
+    <textarea data-f="referenceAnswer" placeholder="教师参考答案（学生不可见；可空）">${hsEsc(it.referenceAnswer||'')}</textarea>
     <input data-f="hint" value="${hsEsc(it.hint || '')}" placeholder="提示（分层支持，学生可见；可空）" style="width:100%;margin-top:6px">
     <div class="qmeta">
       <select data-f="itemType">${sel(TYPES, it.itemType)}</select>
@@ -52,12 +56,14 @@ async function loadBank() {
     $('bankUnit').dataset.filled = '1';
   }
   $('bankList').innerHTML = questions.map((q) => `<div class="bank-item">
-      <div>${hsEsc(q.prompt)}</div>
-      ${q.hint ? `<div class="muted" style="margin-top:4px">提示：${hsEsc(q.hint)}</div>` : ''}
-      <div style="display:flex;gap:6px;margin-top:6px;align-items:center;flex-wrap:wrap">
+      <div class="bank-prompt">${hsEsc(q.prompt)}</div>
+      ${q.hint ? `<div class="muted">提示：${hsEsc(q.hint)}</div>` : ''}
+      <div class="bank-tags">
         <span class="chip plain">${hsEsc(q.unit)}</span><span class="chip plain">${hsEsc(q.itemType)}</span>
         <span class="chip plain">${hsEsc(q.difficulty)}</span>
         ${q.examMethod ? `<span class="chip plain">${hsEsc(q.examMethod)}</span>` : ''}
+      </div>
+      <div class="bank-actions">
         <button class="secondary" data-add="${q.id}">添加</button>
         <button class="secondary" data-edit="${q.id}">编辑</button>
         <button class="secondary" data-delbank="${q.id}">删除</button>
@@ -123,15 +129,20 @@ async function loadContext() {
   if (!classId) return;
   const unit = $('unitIn').value.trim();
   if (!unit) return; // 未填单元时不调接口：服务端要求 unit 必填，空着调只会报参错
-  const data = await hsApi(`/api/teacher/build-context?classId=${encodeURIComponent(classId)}&unit=${encodeURIComponent(unit)}`);
-  quotas = data.quotas;
+
+  const requestedClass=classId;
+  const data = await hsApi(`/api/teacher/build-context?classId=${encodeURIComponent(requestedClass)}&unit=${encodeURIComponent(unit)}`);
+  if(requestedClass!==classId||unit!==$('unitIn').value.trim())return;
   goals = data.goals ?? [];
   renderItems();
 }
 
 async function loadDrafts() {
-  if (!classId) { $('draftList').innerHTML = '<p class="muted">先在左栏选择班级。</p>'; return; }
-  const { drafts } = await hsApi(`/api/teacher/drafts?classId=${encodeURIComponent(classId)}`);
+  const scope=classId,epoch=++draftListEpoch;
+  $('draftList').innerHTML='';
+  if (!classId) { $('draftList').innerHTML = '<p class="muted">先在本页选择班级。</p>'; return; }
+  const { drafts } = await hsApi(`/api/teacher/drafts?classId=${encodeURIComponent(scope)}`);
+  if(epoch!==draftListEpoch||scope!==classId)return;
   $('draftList').innerHTML = drafts.map((d) => `<div class="card" style="margin-bottom:8px">
       <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
         <div><strong>${hsEsc(d.title)}</strong> <span class="muted">${hsEsc(d.unit || '')} · ${d.item_count} 题</span></div>
@@ -139,7 +150,7 @@ async function loadDrafts() {
       </div>
       ${d.status === 'draft' ? `<div style="margin-top:8px"><button class="secondary" data-open="${d.id}">打开</button> <button class="secondary" data-del="${d.id}">删除</button></div>` : ''}
     </div>`).join('') || '<p class="muted">暂无草稿。</p>';
-  $('draftList').querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => openDraft(b.dataset.open); });
+  $('draftList').querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => openDraft(b.dataset.open).catch(e=>hsToast('打开草稿失败：'+e.message)); });
   // 草稿删除（I-32）：两步确认（首击改文案，再击执行），已发布草稿无删除入口
   $('draftList').querySelectorAll('[data-del]').forEach((b) => {
     b.onclick = async () => {
@@ -157,38 +168,199 @@ async function loadDrafts() {
   });
 }
 
+function cancelTicket(snapshot) {
+  if(!snapshot) return Promise.resolve();
+  return hsApi(`/api/teacher/drafts/${snapshot.draftId}/cancel-publish`,{
+    method:'POST',body:JSON.stringify({confirmation:snapshot.confirmation})}).catch(()=>{});
+}
+function invalidatePublication() {
+  selectionEpoch++;
+  const old=previewState;
+  previewState=null;
+  $('publishPreview').hidden=true;
+  $('confirmPublish').disabled=true;
+  return cancelTicket(old);
+}
+
+function closeDetail() {
+  if(savingContent||draftDirty){hsToast('请先保存草稿或放弃未保存的修改');return;}
+  detailEpoch++;
+  invalidatePublication();
+  editingDraft=null;
+  $('detailCard').style.display='none';
+  $('editorCard').style.display='';
+}
+
+function selectedRecipients() {
+  return [...$('recipientList').querySelectorAll('[data-recipient]')].filter(row=>row.querySelector('[data-selected]').checked)
+    .map(row=>({studentId:row.dataset.recipient,variantKey:row.querySelector('[data-variant]').value,
+      support:{hints:row.querySelector('[data-hints]').checked}}));
+}
+
+function renderRecipients(students,variants) {
+  const options=variants.map(v=>({key:v.variant,count:v.count}));
+  $('recipientList').innerHTML=students.map(st=>`<div class="qrow" data-recipient="${hsEsc(st.id)}" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+    <label><input type="checkbox" data-selected style="width:auto"> ${hsEsc(st.display_name)}（${hsEsc(st.username)}）</label>
+    <label>卷面 <select data-variant>${options.length!==1?'<option value="">请选择完整变体</option>':''}${options.map(o=>`<option value="${hsEsc(o.key)}">${hsEsc(o.key)} · ${o.count} 题</option>`).join('')}</select></label>
+    <label><input type="checkbox" data-hints style="width:auto" checked> 提示支持</label>
+  </div>`).join('')||'<p class="muted">本班尚无学生，无法发布。</p>';
+  for(const row of $('recipientList').querySelectorAll('[data-recipient]')) {
+    row.querySelector('[data-variant]').value=options.length===1?options[0].key:'';
+    for(const control of row.querySelectorAll('input,select')) control.onchange=invalidatePublication;
+  }
+  $('selectAllRecipients').onclick=()=>{for(const row of $('recipientList').querySelectorAll('[data-recipient]')) row.querySelector('[data-selected]').checked=true;invalidatePublication();};
+  $('clearRecipients').onclick=()=>{for(const row of $('recipientList').querySelectorAll('[data-recipient]')) row.querySelector('[data-selected]').checked=false;invalidatePublication();};
+}
+
+function markDraftDirty() {
+  draftDirty=true;invalidatePublication();$('publishBtn').disabled=true;
+  $('saveContentBtn').disabled=false;$('contentStatus').textContent='有未保存的修改；保存后才能发布。';
+  $('tierPreview').textContent='保存修改后重新查看各层实际卷面。';
+  $('aiRevisionSend').disabled=true;
+}
+function renderTierPreview(variants) {
+  const wrap=$('tierPreview');wrap.innerHTML='';
+  for(const v of variants) {
+    const rows=draftRows.filter(i=>i.variantKey==='base'||i.variantKey===v.variant);
+    const details=document.createElement('details');details.className='card';details.setAttribute('data-tier',v.variant);
+    const summary=document.createElement('summary');
+    const mix=['基础','中等','困难'].map(k=>k+' '+rows.filter(i=>i.difficulty===k).length).join(' / ');
+    summary.textContent=(v.variant==='base'?'公共卷':v.variant+' 卷')+' · '+v.count+' 题（'+mix+'）';
+    details.appendChild(summary);
+    const order=document.createElement('ol');
+    for(const it of rows){const li=document.createElement('li');li.textContent=it.prompt+' · '+it.difficulty+(it.variantKey==='base'?' · 公共题':' · 本层专属');order.appendChild(li);}
+    details.appendChild(order);wrap.appendChild(details);
+  }
+  if(!variants.length)wrap.textContent='没有符合冻结配额的完整卷面，暂不能发布。';
+}
+async function requestAIRevision() {
+  if(!editingDraft||!aiRevisionEnabled||draftDirty||savingContent||publishing)return;
+  const itemIds=[...$('detailItems').querySelectorAll('[data-ai-revision-item]')].filter(x=>x.checked).map(x=>x.value);
+  const intent=$('aiRevisionIntent').value.trim();
+  if(!itemIds.length||!intent||!$('aiRevisionConsent').checked){hsToast('请选题、填写修订意图并确认发送所选题目内容');return;}
+  const id=editingDraft.id,epoch=detailEpoch;
+  $('aiRevisionSend').disabled=true;
+  try{
+    const result=await hsApi('/api/teacher/drafts/'+id+'/revision-request',{method:'POST',body:JSON.stringify({revision:editingDraft.revision,itemIds,intent,consent:true})});
+    if(epoch!==detailEpoch)return;
+    $('aiRevisionStatus').textContent=result.connected?'修订请求已排队，尚未生成建议。':'请求已排队，连接器尚未在线。';
+    const link=document.createElement('a');link.setAttribute('href','/teacher.html');link.textContent='查看修订会话 →';
+    link.onclick=()=>localStorage.setItem('hs_conversation:'+classId,result.conversationId);
+    $('aiRevisionStatus').appendChild(link);
+    $('aiRevisionConsent').checked=false;
+    $('aiRevisionIntent').value='';
+  }catch(e){$('aiRevisionStatus').textContent='未提交修订请求：'+e.message;}
+  finally{if(epoch===detailEpoch)$('aiRevisionSend').disabled=false;}
+}
+async function loadRevisionProposal(id) {
+  const {proposal}=await hsApi('/api/teacher/revision-proposals/'+id);
+  if(!editingDraft||proposal.draftId!==editingDraft.id)return;
+  const panel=$('revisionProposalPanel');panel.hidden=false;panel.innerHTML='';
+  const title=document.createElement('h3');title.textContent='AI 修订建议';panel.appendChild(title);
+  const text=document.createElement('p');
+  text.textContent=({queued:'等待模型回复。原草稿未变。',pending:'仅为待确认建议，确认后才修改当前草稿；不会发布。',confirmed:'已应用修订。原版本已留痕。',discarded:'已放弃；没有修改草稿。',failed:'建议未通过校验；没有修改草稿。',expired:'请求已超过等待时限；未修改草稿。可重新请求。',stale:'草稿版本已改变，建议失效。'})[proposal.state]||'状态未知';
+  panel.appendChild(text);
+  const labels={prompt:'题面',referenceAnswer:'教师参考答案',hint:'提示',itemType:'题型',difficulty:'难度',examMethod:'考法'};
+  for(const row of proposal.diff||[]){
+    const block=document.createElement('div');block.className='qrow';
+    const head=document.createElement('strong');head.textContent='原第 '+row.ordinal+' 题 · '+row.variantKey;block.appendChild(head);
+    for(const change of row.changes){
+      const label=document.createElement('div');label.textContent=labels[change.field]||change.field;label.className='muted';
+      const before=document.createElement('div');before.textContent='改前：'+(change.before||'（空）');before.style.whiteSpace='pre-wrap';
+      const after=document.createElement('div');after.textContent='改后：'+(change.after||'（空）');after.style.whiteSpace='pre-wrap';
+      block.append(label,before,after);
+    }
+    panel.appendChild(block);
+  }
+  if(proposal.state==='queued'||proposal.state==='pending'){
+    const refresh=document.createElement('button');refresh.className='secondary';refresh.textContent='刷新提案状态';refresh.onclick=()=>loadRevisionProposal(id).catch(e=>hsToast(e.message));panel.appendChild(refresh);
+    const discard=document.createElement('button');discard.className='secondary';discard.textContent='放弃提案';
+    discard.onclick=async()=>{discard.disabled=true;try{await hsApi('/api/teacher/revision-proposals/'+id+'/discard',{method:'POST',body:'{}'});await loadRevisionProposal(id);}catch(e){hsToast(e.message);discard.disabled=false;}};
+    panel.appendChild(discard);
+    if(proposal.state==='pending'){
+      const approve=document.createElement('button');approve.setAttribute('id','applyRevisionProposal');approve.textContent='确认应用修订（不发布）';
+      approve.onclick=async()=>{
+        if(draftDirty||savingContent||savingNewDraft||publishing){hsToast('请先保存或放弃手工修改，再处理提案。');return;}
+        approve.disabled=true;discard.disabled=true;
+        try{
+          await hsApi('/api/teacher/revision-proposals/'+id+'/confirm',{method:'POST',body:JSON.stringify({confirmation:proposal.confirmation})});
+          const draftId=proposal.draftId;await openDraft(draftId);await loadRevisionProposal(id);await loadDrafts();
+        }catch(e){hsToast('修订未应用：'+e.message);await loadRevisionProposal(id).catch(()=>{});}
+      };
+      panel.appendChild(approve);
+    }
+  }
+}
+function renderDraftRows() {
+  $('detailItems').innerHTML=draftRows.map((it,i)=>`<div class="qrow" data-draft-row="${i}">
+    <strong>题目 ${i+1}</strong>
+    ${aiRevisionEnabled&&it.id?`<label><input type="checkbox" data-ai-revision-item value="${hsEsc(it.id)}" style="width:auto"> 交给 AI 提出修改建议</label>`:''}
+    <textarea data-draft-field="prompt" placeholder="题面">${hsEsc(it.prompt)}</textarea>
+    <label>教师参考答案（学生不可见，可空）</label><textarea data-draft-field="referenceAnswer" placeholder="标准答案、参考步骤或判分要点">${hsEsc(it.referenceAnswer||'')}</textarea>
+    <label>学生提示（仅在提示支持开启时显示）</label><textarea data-draft-field="hint">${hsEsc(it.hint||'')}</textarea>
+    <div class="qmeta">
+      <label>题型 <select data-draft-field="itemType">${sel([...new Set([...TYPES,it.itemType])],it.itemType)}</select></label>
+      <label>难度 <select data-draft-field="difficulty">${sel([...new Set([...DIFFS,it.difficulty])],it.difficulty)}</select></label>
+      <label>层级 <input data-draft-field="variantKey" value="${hsEsc(it.variantKey)}" style="width:85px"></label>
+      <label>目标 <select data-draft-field="goalId"><option value="">不挂目标</option>${draftGoals.map(g=>`<option value="${hsEsc(g.id)}" ${g.id===it.goalId?'selected':''}>${hsEsc(g.name)}</option>`).join('')}</select></label>
+      <label>考法 <input data-draft-field="examMethod" value="${hsEsc(it.examMethod||'')}"></label>
+      <button class="secondary" data-draft-delete>删除此题</button>
+    </div></div>`).join('')||'<p class="muted">暂无题目</p>';
+  for(const row of $('detailItems').querySelectorAll('[data-draft-row]')){
+    const i=Number(row.dataset.draftRow);
+    for(const control of row.querySelectorAll('[data-draft-field]')){
+      const key=control.dataset.draftField;
+      if(control.tagName.toLowerCase()==='select')control.value=draftRows[i][key]||'';
+      control.oninput=control.onchange=()=>{draftRows[i][key]=control.value;markDraftDirty();};
+    }
+    row.querySelector('[data-draft-delete]').onclick=()=>{draftRows.splice(i,1);markDraftDirty();renderDraftRows();};
+  }
+}
+async function saveDraftContent() {
+  if(!editingDraft||!draftDirty||savingContent||publishing)return;
+  const draft=editingDraft,epoch=detailEpoch;
+  savingContent=true;$('saveContentBtn').disabled=true;
+  const controls=[$('editDraftTitle'),$('addDraftItem'),$('discardContentBtn'),...$('detailItems').querySelectorAll('textarea,input,select,button')];
+  controls.forEach(c=>c.disabled=true);
+  let saved=false;
+  try {
+    await hsApi('/api/teacher/drafts/'+draft.id,{method:'PUT',body:JSON.stringify({expectedRevision:draft.revision,title:$('editDraftTitle').value.trim(),items:draftRows})});
+    saved=true;
+    if(epoch!==detailEpoch)return;
+    draftDirty=false;savingContent=false;
+    await openDraft(draft.id);$('contentStatus').textContent='草稿已保存，旧版本已保留。请重新确认分配。';await loadDrafts();
+  }catch(e){$('contentStatus').textContent=saved?'草稿已保存，但刷新失败：'+e.message+'。请重新打开草稿。':'保存失败：'+e.message+'。修改仍保留。';}
+  finally{savingContent=false;if(draftDirty&&epoch===detailEpoch){$('saveContentBtn').disabled=false;controls.forEach(c=>c.disabled=false);}}
+}
+
 async function openDraft(id) {
-  const { draft, items: rows } = await hsApi(`/api/teacher/drafts/${id}`);
-  editingDraft = draft;
+  if(publishing||savingContent) return;
+  if(draftDirty){hsToast('请先保存草稿或放弃未保存的修改');return;}
+  const epoch=++detailEpoch;
+  invalidatePublication();
+  editingDraft=null;
+  const {draft,items:rows,publishableVariants,aiRevisionEnabled:enabled}=await hsApi(`/api/teacher/drafts/${id}`);
+  if(epoch!==detailEpoch) return;
+  if(draft.class_id!==classId) throw new Error('此草稿不属于所选班级，请选择草稿所在班级。');
+  if(draft.status!=='draft') throw new Error('此草稿已发布，请在作业页查看。');
+  const {students}=await hsApi(`/api/teacher/classes/${draft.class_id}/students`);
+  if(epoch!==detailEpoch||draft.class_id!==classId) return;
+  let goalOptions=[];
+  if(draft.unit)goalOptions=(await hsApi('/api/teacher/build-context?classId='+encodeURIComponent(classId)+'&unit='+encodeURIComponent(draft.unit))).goals||[];
+  if(epoch!==detailEpoch||draft.class_id!==classId)return;
+  editingDraft=draft;draftDirty=false;draftGoals=goalOptions;aiRevisionEnabled=!!enabled;
+  $('aiRevisionSection').hidden=!aiRevisionEnabled;$('aiRevisionSend').disabled=false;$('aiRevisionStatus').textContent='';$('aiRevisionIntent').value='';$('aiRevisionConsent').checked=false;$('revisionProposalPanel').hidden=true;
+  draftRows=rows.map(it=>({id:it.id,prompt:it.prompt,referenceAnswer:it.reference_answer||'',hint:it.hint||'',itemType:it.item_type,difficulty:it.difficulty,variantKey:it.variant_key,goalId:it.goal_id||'',examMethod:it.exam_method||''}));
+  for(const it of draftRows)if(it.goalId&&!draftGoals.some(g=>g.id===it.goalId))draftGoals.push({id:it.goalId,name:'原目标（旧记录）'});
+  $('editDraftTitle').value=draft.title;
+  $('contentStatus').textContent='已保存版本 '+(draft.revision+1)+' · 单元与判据版本保持冻结';
+  $('saveContentBtn').disabled=true;$('publishBtn').disabled=false;
+  $('dueIn').value='';
+  renderRecipients(students,publishableVariants);
   $('editorCard').style.display = 'none';
   $('detailCard').style.display = '';
   $('detailTitle').textContent = draft.title;
-  $('detailItems').innerHTML = rows.map((it) => `<div class="qrow" data-item="${it.id}">
-      <div>${hsEsc(it.prompt)}</div>
-      ${it.hint ? `<div class="muted" style="margin-top:4px">提示：${hsEsc(it.hint)}</div>` : ''}
-      <div class="qmeta">
-        <select data-f="itemType">${sel(TYPES, it.final_classification.itemType)}</select>
-        <select data-f="difficulty">${sel(DIFFS, it.final_classification.difficulty)}</select>
-        <button class="secondary" data-act="revise">保存分类</button>
-      </div>
-    </div>`).join('');
-  $('detailItems').querySelectorAll('.qrow').forEach((row) => {
-    row.querySelector('[data-act="revise"]').onclick = async () => {
-      try {
-        await hsApi(`/api/teacher/drafts/${id}/revise`, {
-          method: 'POST',
-          body: JSON.stringify({
-            itemId: row.dataset.item,
-            classification: {
-              itemType: row.querySelector('[data-f="itemType"]').value,
-              difficulty: row.querySelector('[data-f="difficulty"]').value,
-            },
-          }),
-        });
-        hsToast('分类已保存');
-      } catch (e) { hsToast(`保存失败：${e.message}`); }
-    };
-  });
+  renderDraftRows();renderTierPreview(publishableVariants);
 }
 
 function renderCompose() {
@@ -210,15 +382,43 @@ function renderCompose() {
         </div>
         <div class="card" id="detailCard" style="display:none">
           <h3 style="margin-top:0;font-size:16px" id="detailTitle"></h3>
+          <label>作业标题 <input id="editDraftTitle" style="width:100%"></label>
           <div id="detailItems"></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0">
+            <button class="secondary" id="addDraftItem">＋ 添加题目</button><button class="secondary" id="discardContentBtn">放弃未保存修改</button>
+            <button id="saveContentBtn" disabled>保存草稿修改</button>
+          </div><p class="muted" id="contentStatus"></p>
+          <section id="aiRevisionSection" class="card" hidden><h3>AI 修订建议（合成教学演示）</h3><p class="muted">勾选已保存的原题，只允许提出内容、分类、提示与参考答案修改，不增删或改变层级/学习目标。</p><textarea id="aiRevisionIntent" placeholder="想怎样改这些题？"></textarea><label><input type="checkbox" id="aiRevisionConsent" style="width:auto"> 确认所选内容仅为合成演示题目；允许将其题面、提示、教师参考答案、目标与冻结配额发送给当前连接的模型。</label><button id="aiRevisionSend">生成待确认建议</button><p class="muted" id="aiRevisionStatus"></p></section>
+          <section id="revisionProposalPanel" class="card" hidden></section>
           <div style="display:flex;gap:8px;margin-top:6px;align-items:center;flex-wrap:wrap">
             <label>截止时间 <input type="datetime-local" id="dueIn" style="width:200px"></label>
           </div>
+          <h4 style="margin-top:14px">各层实际卷面预览</h4>
+          <p class="muted">以下完整卷面包含公共题及本层专属题，题号从 1 开始。展开核对后再分配给学生。</p>
+          <div id="tierPreview" class="grid" style="gap:6px"></div>
+          <h4 style="margin-top:14px">分配学生与卷面</h4>
+          <p class="muted">逐位选择收件人及变体；base 为共享题。提示支持关闭时不向该生展示题目提示。未选学生不会收到。</p>
+          <div style="display:flex;gap:8px;margin:6px 0">
+            <button class="secondary" id="selectAllRecipients">全选学生</button>
+            <button class="secondary" id="clearRecipients">清空选择</button>
+          </div>
+          <div id="recipientList"></div>
           <div style="display:flex;gap:8px;margin-top:6px">
-            <button id="publishBtn">发布</button>
+            <button id="publishBtn">预览发布</button>
             <button class="secondary" id="backBtn">返回</button>
           </div>
+          <div class="card" id="publishPreview" hidden style="margin-top:12px">
+            <h4>请确认实际发布范围</h4><div id="publicationSummary"></div>
+            <div style="display:flex;gap:8px;margin-top:8px">
+              <button id="confirmPublish" disabled>确认发布</button>
+              <button class="secondary" id="cancelPublish">取消</button>
+            </div>
+          </div>
         </div>
+        <details class="card quota-settings" id="quotaSettings" style="margin-top:14px">
+          <summary>高级设置 · 班级默认出题配额</summary>
+          <div id="quotaRoot"></div>
+        </details>
         <div class="card" style="margin-top:14px">
           <h3 style="margin-top:0;font-size:16px">草稿</h3>
           <div id="draftList"></div>
@@ -277,7 +477,9 @@ function renderCompose() {
     };
     $('unitIn').onchange = loadContext;
     $('saveDraft').onclick = async () => {
-      if (!classId) { hsToast('先在左栏选择班级'); return; }
+      if(savingNewDraft)return;
+      if (!classId) { hsToast('先在本页选择班级'); return; }
+      savingNewDraft=true;$('saveDraft').disabled=true;
       try {
         const out = await hsApi('/api/teacher/drafts', {
           method: 'POST',
@@ -285,7 +487,7 @@ function renderCompose() {
             classId, title: $('titleIn').value.trim(), unit: $('unitIn').value.trim(),
             items: items.map((it) => ({
               prompt: it.prompt, itemType: it.itemType, difficulty: it.difficulty,
-              examMethod: it.examMethod || undefined, hint: it.hint ?? '',
+              examMethod: it.examMethod || undefined, hint: it.hint ?? '', referenceAnswer:it.referenceAnswer??'',
               variantKey: it.variantKey || 'base',
               goalId: it.goalId || undefined,
             })),
@@ -296,40 +498,102 @@ function renderCompose() {
         renderItems();
         loadDrafts();
       } catch (e) { $('saveMsg').textContent = `存草稿失败：${e.message}`; }
+      finally{savingNewDraft=false;$('saveDraft').disabled=false;}
     };
-    $('backBtn').onclick = () => {
-      editingDraft = null;
-      $('detailCard').style.display = 'none';
-      $('editorCard').style.display = '';
+    $('editDraftTitle').oninput=$('editDraftTitle').onchange=markDraftDirty;
+    $('addDraftItem').onclick=()=>{draftRows.push({prompt:'',referenceAnswer:'',hint:'',itemType:'解答',difficulty:'基础',variantKey:'base',goalId:'',examMethod:''});markDraftDirty();renderDraftRows();};
+    $('discardContentBtn').onclick=async()=>{if(!editingDraft||savingContent)return;const id=editingDraft.id;draftDirty=false;await openDraft(id).catch(e=>hsToast(e.message));};
+    $('saveContentBtn').onclick=saveDraftContent;
+    $('aiRevisionSend').onclick=requestAIRevision;
+    $('backBtn').onclick=()=>{if(!publishing) closeDetail();};
+    $('dueIn').onchange=invalidatePublication;
+    $('dueIn').oninput=invalidatePublication;
+    $('cancelPublish').onclick=()=>{if(!publishing) return invalidatePublication();};
+    $('publishBtn').onclick=async()=>{
+      if(!editingDraft||draftDirty||savingContent||publishing||previewing) return;
+      invalidatePublication();
+      const draftId=editingDraft.id, epoch=selectionEpoch;
+      const recipients=selectedRecipients();
+      if(!recipients.length||recipients.some(r=>!r.variantKey)){hsToast('请明确选择学生与每人的变体');return;}
+      const dueVal=$('dueIn').value;
+      if(dueVal&&!Number.isFinite(Date.parse(dueVal))){hsToast('截止时间无效');return;}
+      const dueAt=dueVal?new Date(dueVal).toISOString():undefined;
+      const body={dueAt,recipients};
+      $('publishBtn').disabled=true;previewing=true;
+      try{
+        const {preview}=await hsApi(`/api/teacher/drafts/${draftId}/preview-publish`,{method:'POST',body:JSON.stringify(body)});
+        if(epoch!==selectionEpoch||editingDraft?.id!==draftId){await cancelTicket({draftId,confirmation:preview.confirmation});return;}
+        previewState={draftId,body,confirmation:preview.confirmation};
+        $('publicationSummary').textContent=preview.draftTitle+' · '+preview.className+' · '+preview.recipients.length+' 人 · '+(preview.dueAt?'截止 '+new Date(preview.dueAt).toLocaleString():'无截止时间');
+        for(const r of preview.recipients) {
+          const line=document.createElement('div');
+          line.textContent=r.displayName+'（'+r.username+'） · '+r.variantKey+' · '+r.itemCount+' 题 · '+(r.support.hints?'提示支持':'无提示支持');
+          $('publicationSummary').appendChild(line);
+        }
+        $('confirmPublish').textContent='确认发布给 '+preview.recipients.length+' 人';
+        $('confirmPublish').disabled=false;
+        $('publishPreview').hidden=false;
+      }catch(e){hsToast('预览失败：'+e.message);}
+      finally{previewing=false;$('publishBtn').disabled=false;}
     };
-    $('publishBtn').onclick = async () => {
-      if (!editingDraft) return;
-      try {
-        const dueVal = $('dueIn').value;
-        const dueAt = dueVal ? new Date(dueVal).toISOString() : undefined;
-        await hsApi(`/api/teacher/drafts/${editingDraft.id}/publish`, {
-          method: 'POST', body: JSON.stringify(dueAt ? { dueAt } : {}),
-        });
+    $('confirmPublish').onclick=async()=>{
+      const snapshot=previewState;
+      if(!snapshot||draftDirty||savingContent||publishing||editingDraft?.id!==snapshot.draftId) return;
+      publishing=true;
+      $('confirmPublish').disabled=true;
+      try{
+        await hsApi(`/api/teacher/drafts/${snapshot.draftId}/publish-confirmed`,{
+          method:'POST',body:JSON.stringify({...snapshot.body,confirmation:snapshot.confirmation})});
         hsToast('已发布，可在作业页查看');
-        $('backBtn').click();
-        loadDrafts();
-      } catch (e) { hsToast(`发布失败：${e.message}`); }
+        if(editingDraft?.id===snapshot.draftId){previewState=null;closeDetail();}
+        await loadDrafts().catch(()=>{});
+      }catch(e){
+        invalidatePublication();
+        // A lost HTTP response does not prove publication failed. Check the
+        // real draft state before asking the teacher to retry.
+        try{
+          const {draft}=await hsApi(`/api/teacher/drafts/${snapshot.draftId}`);
+          if(draft.status==='published'){
+            hsToast('已核实草稿已发布，请在作业页查看');
+            if(editingDraft?.id===snapshot.draftId) closeDetail();
+            await loadDrafts().catch(()=>{});
+          }else hsToast('未发布：'+e.message+'，请重新预览');
+        }catch{hsToast('发布结果待确认，请在作业页检查后再操作');}
+      }
+      finally{publishing=false;}
     };
     for (const id of ['bankUnit', 'bankDiff']) $(id).onchange = loadBank;
     $('bankQ').oninput = loadBank;
     renderItems();
+    quotaEditor=hsMountQuotaForm($('quotaRoot'),{getClassId:()=>classId,onChanged:q=>{quotas=q;$('countLine').textContent='已选 '+items.length+' 题（至少 '+q.minItems+' 题）';}});
+    quotaEditor.load();
     loadBank();
     loadContext();
     loadDrafts();
 }
 
 async function boot() {
-  const shell = await hsInitShell('compose', { onClassChange: (id) => { classId = id; loadContext(); loadDrafts(); } });
+  const shell = await hsInitShell('compose');
   if (!shell.loggedIn) { hsRenderLogin($('gate'), boot); return; }
   $('gate').innerHTML = '';
-  classId = shell.classId || classId;
+  const draftId=new URLSearchParams(location.search||'').get('draftId');
+  let preferredId='';
+  if(draftId&&/^[\w-]+$/.test(draftId)&&shell.classes.length>1){
+    try{const {draft}=await hsApi('/api/teacher/drafts/'+encodeURIComponent(draftId));preferredId=draft.class_id;}catch(e){hsToast('无法打开草稿：'+e.message);}
+  }
+  classId=hsMountClassScope($('taskClassScope'),shell.classes,{preferredId,onChange:id=>{
+    if(draftDirty||savingContent||savingNewDraft||publishing){hsToast('请先保存或放弃草稿修改，再选择班级');return false;}
+    if($('detailCard'))closeDetail();
+    classId=id;quotas=null;goals=[];renderItems();quotaEditor?.load();loadContext();loadDrafts();
+  }});
   $('wrap').hidden = false;
   renderCompose();
+  if(new URLSearchParams(location.search||'').get('settings')==='quota') $('quotaSettings').open=true;
+  if(draftId) {
+    if(!/^[\w-]+$/.test(draftId)) hsToast('草稿链接无效。');
+    else {await openDraft(draftId).catch(e=>hsToast('打开草稿失败：'+e.message));const proposalId=new URLSearchParams(location.search||'').get('revisionProposalId');if(proposalId&&/^[\w-]+$/.test(proposalId)&&editingDraft?.id===draftId)await loadRevisionProposal(proposalId).catch(e=>hsToast('打开提案失败：'+e.message));}
+  }
 }
 
+window.addEventListener('beforeunload',e=>{if(draftDirty||savingContent){e.preventDefault();e.returnValue='';}});
 boot();

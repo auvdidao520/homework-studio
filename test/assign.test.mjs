@@ -17,9 +17,9 @@ function fixture() {
   ]);
   C.saveCriteria(db, { scopeKey: '一元一次方程', content: { rules: ['v1'] }, createdBy: t.id });
   const d = createDispatcher({ db, handlers: [buildHandlers(), assignHandlers()] });
-  const items = Array.from({ length: 8 }, (_, i) => ({
+  const items = Array.from({ length: 12 }, (_, i) => ({
     prompt: `题 ${i + 1}`, itemType: '解答', difficulty: '基础',
-    variantKey: i % 2 ? 'support' : 'base',
+    variantKey: i<8 ? 'base' : 'support',
   }));
   const draft = d.dispatch(t, 'homework_build', 'save_draft',
     { title: '方程练习', unit: '一元一次方程', items }, { classId: cls.id });

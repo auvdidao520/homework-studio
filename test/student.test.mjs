@@ -22,8 +22,8 @@ async function fixture() {
   C.saveCriteria(db, { scopeKey: '一元一次方程', content: { rules: ['列式完整'] }, createdBy: t.id });
   const d = createDispatcher({ db, handlers: [buildHandlers(), assignHandlers(), gradingHandlers(), checkHandlers()] });
   const ctx = { classId: cls.id };
-  const items = Array.from({ length: 8 }, (_, i) => ({
-    prompt: `题 ${i + 1}`, itemType: '解答', difficulty: '基础', variantKey: i % 2 ? 'support' : 'base',
+  const items = Array.from({ length: 12 }, (_, i) => ({
+    prompt: `题 ${i + 1}`, itemType: '解答', difficulty: '基础', variantKey: i<8 ? 'base' : 'support',
   }));
   const draft = d.dispatch(t, 'homework_build', 'save_draft', { title: '练习', unit: '一元一次方程', items }, ctx);
   const pub = d.dispatch(t, 'homework_assign', 'publish', {
@@ -57,7 +57,7 @@ test('ST1 学生独立走完：登录 → 待完成 → 只见自己变体 → �
   assert.equal(list.data.assignments.length, 1);
   assert.equal(list.data.assignments[0].submitted, false);
   const detail = await call(fx.base, `/api/student/assignments/${fx.pub.assignmentId}`, { token });
-  // support 变体学生：base 题（偶数序）+ support 题（奇数序）= 全部 8 题，但变体标记为 support
+  // support 变体学生：完整 base 8 题 + support 专属 4 题 = 12 题，但变体标记为 support
   assert.equal(detail.data.variantKey, 'support');
   assert.deepEqual(detail.data.support, { hints: true });
   const answers = {};
@@ -68,10 +68,10 @@ test('ST1 学生独立走完：登录 → 待完成 → 只见自己变体 → �
   assert.ok(submit.data.receipt.submissionId);
   const list2 = await call(fx.base, '/api/student/assignments', { token });
   assert.equal(list2.data.assignments[0].submitted, true);
-  // base 变体学生只见 base 题（4 道）
+  // base 变体学生只见合法完整 base 8 题
   const login1 = await call(fx.base, '/api/login', { method: 'POST', body: { username: 's1', password: 'pw-s1' } });
   const detail1 = await call(fx.base, `/api/student/assignments/${fx.pub.assignmentId}`, { token: login1.data.token });
-  assert.equal(detail1.data.items.length, 4);
+  assert.equal(detail1.data.items.length, 8);
   fx.server.close();
 });
 

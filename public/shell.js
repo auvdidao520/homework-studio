@@ -1,7 +1,7 @@
-// 教师端共享壳（I-17）：侧栏导航、班级切换（OV 召回范围）、登录门、toast。
+// 教师端共享壳（I-17）：侧栏导航、登录门、toast。
 // 各教师页只需放 <aside class="sidebar" id="sidebar"></aside> 并调用 hsInitShell(当前页)。
 const hsToken = () => localStorage.getItem('hs_teacher_token') || '';
-const hsClassId = () => localStorage.getItem('hs_current_class') || '';
+const hsFormatDate = (value) => value ? new Date(value).toLocaleString('zh-CN',{hour12:false}) : '';
 const hsEsc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
@@ -40,7 +40,6 @@ const HS_NAV = [
   { block: '管理', items: [
     { key: 'classes', href: '/classes.html', icon: '👥', label: '班级管理' },
     { key: 'criteria', href: '/criteria.html', icon: '🎯', label: '判据管理' },
-    { key: 'quotas', href: '/quotas.html', icon: '⚖️', label: '配额配置' },
   ] },
 ];
 
@@ -50,18 +49,19 @@ function hsSidebarHtml(active, extraHtml = '') {
       ${b.items.map((i) => `<button class="nav-item ${i.key === active ? 'active' : ''}" data-href="${i.href}"><span class="ic">${i.icon}</span>${i.label}</button>`).join('')}
     </div>`).join('');
   return `
-    <div class="brand"><div class="logo">分</div><div><div class="name">分层作业</div><div class="tag">homework-studio</div></div></div>
-    <div class="nav-block"><h3>上下文</h3>
-      <label style="padding:0 8px">当前班级（召回范围）
-        <select id="hsClassSelect" style="margin-top:6px"></select>
-      </label>
-    </div>
+    <div class="brand"><div class="logo" aria-hidden="true">
+      <svg width="26" height="26" viewBox="0 0 26 26" fill="none" focusable="false">
+        <path d="m3 10 9.2-5a1.7 1.7 0 0 1 1.6 0l9.2 5-9.2 5a1.7 1.7 0 0 1-1.6 0Z" fill="currentColor"/>
+        <path d="m4.2 14.1 8 4.4a1.7 1.7 0 0 0 1.6 0l8-4.4M4.2 17.8l8 4.4a1.7 1.7 0 0 0 1.6 0l8-4.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        <path d="m9 9.9 4.5-2.45" stroke="#0071e3" stroke-width="1.2" stroke-linecap="round"/>
+      </svg>
+    </div><div><div class="name">Homework Studio</div></div></div>
     ${blocks}
     ${extraHtml}
     <div class="bottom">
       <div class="user-card" id="hsUserCard" title="账号">
         <div class="avatar" id="hsAvatar">师</div>
-        <div class="grow"><div class="nm" id="hsUserName">教师</div><div class="faint" id="hsUserMeta">已登录</div></div>
+        <div class="grow"><div class="nm" id="hsUserName">教师</div></div>
         <button class="ghost small" id="hsLogout">退出</button>
       </div>
     </div>
@@ -100,7 +100,7 @@ function hsRenderLogin(mount, onDone) {
   };
 }
 
-async function hsInitShell(active, { onClassChange, extraHtml = '' } = {}) {
+async function hsInitShell(active, { extraHtml = '' } = {}) {
   // 恢复拖动改过的左栏宽度（I-20）。
   const savedW = parseInt(localStorage.getItem('hs_sidebar_width') || '', 10);
   if (savedW >= 200 && savedW <= 420) document.documentElement.style.setProperty('--sidebar-w', `${savedW}px`);
@@ -160,8 +160,6 @@ async function hsInitShell(active, { onClassChange, extraHtml = '' } = {}) {
     if (nameEl) nameEl.textContent = user.displayName || user.username;
     const av = document.getElementById('hsAvatar');
     if (av) av.textContent = (user.displayName || user.username || '师').slice(0, 1);
-    const meta = document.getElementById('hsUserMeta');
-    if (meta) meta.textContent = `@${user.username} · 教师`;
     // 通知未读数（I-36）：挂到左栏「通知」入口上；取不到不挡壳。
     try {
       const { unreadCount } = await hsApi('/api/notifications');
@@ -175,22 +173,31 @@ async function hsInitShell(active, { onClassChange, extraHtml = '' } = {}) {
         }
       }
     } catch { /* 通知数取不到不挡壳 */ }
-    const sel = document.getElementById('hsClassSelect');
-    let current = hsClassId();
-    if (sel) {
-      sel.innerHTML = classes.map((c) => `<option value="${c.id}">${hsEsc(c.name)}</option>`).join('')
-        || '<option value="">（暂无班级）</option>';
-      if (!classes.some((c) => c.id === current)) current = classes[0]?.id || '';
-      sel.value = current;
-      if (current) localStorage.setItem('hs_current_class', current);
-      sel.onchange = () => {
-        localStorage.setItem('hs_current_class', sel.value);
-        if (onClassChange) onClassChange(sel.value);
-        else location.reload();
-      };
-    }
-    return { loggedIn: true, user, classes, classId: current };
+    return { loggedIn: true, user, classes, classId: classes.length===1?classes[0].id:'' };
   } catch {
     return { loggedIn: false, classes: [] };
   }
+}
+
+// Business scope belongs to the page that uses it, not the global navigation.
+// Single class needs no picker; multi-class writes require an explicit choice
+// (or a specific authorized record link supplied by that page).
+function hsMountClassScope(root,classes,{preferredId='',onChange=()=>{}}={}){
+  const valid=id=>classes.some(c=>c.id===id);
+  let current=classes.length===1?classes[0].id:valid(preferredId)?preferredId:'';
+  root.innerHTML='';root.hidden=classes.length===1;
+  if(classes.length===0){root.textContent='请先创建班级。';return '';}
+  if(classes.length===1)return current;
+  const label=document.createElement('label');label.textContent='班级';
+  const select=document.createElement('select');select.setAttribute('id','taskClassSelect');
+  select.setAttribute('aria-label','本页任务班级');
+  select.innerHTML='<option value="">请选择班级</option>'+classes.map(c=>`<option value="${hsEsc(c.id)}">${hsEsc(c.name)}</option>`).join('');
+  select.value=current;label.appendChild(select);root.appendChild(label);
+  select.onchange=()=>{
+    const next=valid(select.value)?select.value:'';
+    if(next===current)return;
+    if(onChange(next)===false){select.value=current;return;}
+    current=next;
+  };
+  return current;
 }

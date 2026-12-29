@@ -49,6 +49,7 @@ async function boot() {
   try {
     const { assignments } = await api('/api/student/assignments');
     $('loginView').hidden = true;
+    document.body.classList.add('hs-authenticated');
     $('pwView').hidden = false;
     const name = me?.displayName || me?.username || localStorage.getItem('hs_student_name') || '';
     $('who').textContent = name ? `${name} · 已登录` : '已登录';
@@ -56,10 +57,11 @@ async function boot() {
     $('notifBtn').hidden = false;
     renderList(assignments);
     refreshNotifCount();
-  } catch(e) {if(e.status===401||e.status===403){showLogin();return;}$('listView').hidden=false;$('listView').textContent='无法加载作业，请检查网络后刷新页面。';toast(e.message);}
+  } catch(e) {if(e.status===401||e.status===403){showLogin();return;}if(!document.body.classList.contains('hs-authenticated')){showLogin();$('loginError').textContent='无法验证登录，请检查网络后重试。';return;}$('listView').hidden=false;$('listView').textContent='无法加载作业，请检查网络后刷新页面。';toast(e.message);}
 }
 
 function showLogin() {
+  document.body.classList.remove('hs-authenticated');
   $('loginView').hidden = false;
   $('listView').hidden = true;
   $('detailView').hidden = true;

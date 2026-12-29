@@ -478,3 +478,13 @@ body:has(#chatView:not([hidden])) .sidebar{overflow-x:hidden}
 .recommendation-panel p { margin: 6px 0 8px; }
 .recommendation-row { flex-basis: 100%; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
 .recommendation-row:empty { display: none; }
+/* The login screen owns the whole viewport until authentication succeeds. */
+body:not(.hs-authenticated) .shell > .sidebar,
+body:not(.hs-authenticated) .shell > .main-col > :not(#gate),
+body.hs-student-page:not(.hs-authenticated) main > :not(#loginView) { display: none !important; }
+body.hs-student-page:not(.hs-authenticated) main { max-width: none; margin: 0; padding: 0; }
+body:not(.hs-authenticated) .shell #gate:empty::before,
+body.hs-student-page:not(.hs-authenticated) main:has(#loginView[hidden])::before { content: "正在验证登录…"; display: flex; align-items: center; justify-content: center; min-height: 100vh; min-height: 100dvh; color: var(--sub); }
+.login-wrap { min-height: 100vh; min-height: 100dvh; }
+.login-card h1 { white-space: nowrap; font-size: 23px; }
+.login-card .brand-c svg { flex: none; }

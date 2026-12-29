@@ -17,7 +17,7 @@
   [hidden] { display: none !important; }
 </style>
 </head>
-<body>
+<body class="hs-student-page">
 <main>
   <header class="top">
     <h1 style="font-size:22px;margin:0">我的作业</h1>
@@ -33,13 +33,21 @@
     </div>
   </section>
 
-  <section id="loginView" class="card">
-    <h2 style="margin-top:0;font-size:18px">学生登录</h2>
+  <section id="loginView" class="login-wrap" hidden>
+    <div class="login-card">
+      <div class="brand-c"><div class="logo" aria-hidden="true"><svg width="38" height="38" viewBox="0 0 26 26" fill="none" focusable="false">
+        <path d="m3 10 9.2-5a1.7 1.7 0 0 1 1.6 0l9.2 5-9.2 5a1.7 1.7 0 0 1-1.6 0Z" fill="currentColor"/>
+        <path d="m4.2 14.1 8 4.4a1.7 1.7 0 0 0 1.6 0l8-4.4M4.2 17.8l8 4.4a1.7 1.7 0 0 0 1.6 0l8-4.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        <path d="m9 9.9 4.5-2.45" stroke="#0071e3" stroke-width="1.2" stroke-linecap="round"/>
+      </svg></div><h1>Homework Studio</h1></div>
+      <div class="card">
     <nav class="login-role-switch" aria-label="选择登录端"><a href="/teacher.html">教师端</a><a href="/student.html" aria-current="page">学生端</a></nav>
-    <label>用户名<input id="username" autocomplete="username"></label>
-    <label>密码<input id="password" type="password" autocomplete="current-password"></label>
+    <div class="field"><label>用户名<input id="username" autocomplete="username"></label></div>
+    <div class="field"><label>密码<input id="password" type="password" autocomplete="current-password"></label></div>
     <p id="loginError" class="error"></p>
-    <button id="loginBtn">登录</button>
+    <button id="loginBtn" style="width:100%">登录</button>
+      </div>
+    </div>
   </section>
 
   <section id="pwView" class="card" hidden style="margin-bottom:12px">

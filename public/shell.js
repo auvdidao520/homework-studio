@@ -71,9 +71,13 @@ function hsSidebarHtml(active, extraHtml = '') {
 // 未登录时在页面主体渲染登录卡（不再让用户面对一行红字死胡同）。
 function hsRenderLogin(mount, onDone) {
   mount.innerHTML = `
-    <div class="login-wrap" style="min-height:60vh">
+    <div class="login-wrap">
       <div class="login-card">
-        <div class="brand-c"><div class="logo">分</div><h1>教师登录</h1></div>
+        <div class="brand-c"><div class="logo" aria-hidden="true"><svg width="38" height="38" viewBox="0 0 26 26" fill="none" focusable="false">
+        <path d="m3 10 9.2-5a1.7 1.7 0 0 1 1.6 0l9.2 5-9.2 5a1.7 1.7 0 0 1-1.6 0Z" fill="currentColor"/>
+        <path d="m4.2 14.1 8 4.4a1.7 1.7 0 0 0 1.6 0l8-4.4M4.2 17.8l8 4.4a1.7 1.7 0 0 0 1.6 0l8-4.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        <path d="m9 9.9 4.5-2.45" stroke="#0071e3" stroke-width="1.2" stroke-linecap="round"/>
+      </svg></div><h1>Homework Studio</h1></div>
         <div class="card">
           <nav class="login-role-switch" aria-label="选择登录端"><a href="/teacher.html" aria-current="page">教师端</a><a href="/student.html">学生端</a></nav>
           <div class="field"><label>用户名<input id="hsLoginUser" autocomplete="username"></label></div>
@@ -108,6 +112,7 @@ function hsRenderLogin(mount, onDone) {
 }
 
 async function hsInitShell(active, { extraHtml = '' } = {}) {
+  document.body.classList.remove('hs-authenticated');
   // 恢复拖动改过的左栏宽度（I-20）。
   const savedW = parseInt(localStorage.getItem('hs_sidebar_width') || '', 10);
   if (savedW >= 200 && savedW <= 420) document.documentElement.style.setProperty('--sidebar-w', `${savedW}px`);
@@ -180,6 +185,7 @@ async function hsInitShell(active, { extraHtml = '' } = {}) {
         }
       }
     } catch { /* 通知数取不到不挡壳 */ }
+    document.body.classList.add('hs-authenticated');
     return { loggedIn: true, user, classes, classId: classes.length===1?classes[0].id:'' };
   } catch {
     return { loggedIn: false, classes: [] };

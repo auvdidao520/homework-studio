@@ -531,9 +531,9 @@ test('S9 未登录教师页启动：登录卡渲染，不是一片空白', async
   try {
     const { $ } = await runPage(fx, {
       page: 'teacher', scripts: TEACHER_SCRIPTS('teacher'), tokenKind: 'none',
-      ready: ({ $ }) => $('gate').textContent.includes('教师登录') && !!$('hsLoginBtn'),
+      ready: ({ $ }) => $('gate').textContent.includes('Homework Studio') && !!$('hsLoginBtn'),
     });
-    assert.ok($('sidebar').textContent.includes('出题'), '未登录时左栏仍应渲染');
+    assert.ok($('gate').textContent.includes('Homework Studio'), '登录入口显示正式品牌');
   } finally { fx.server.close(); }
 });
 
@@ -549,6 +549,9 @@ test('登录角色切换：未登录双端入口，按服务器角色跳转且�
       ready: ({ $ }) => !$('loginView').hidden && !!$('loginBtn'),
     });
     const checkNav = ({doc}, active) => {
+      assert.equal(doc.body.classList.contains('hs-authenticated'), false);
+      assert.equal(doc.querySelector('.login-card h1').textContent, 'Homework Studio');
+      assert.ok(doc.querySelector('.login-card .logo svg'));
       const links = doc.querySelectorAll('.login-role-switch a');
       assert.deepEqual(links.map(a => a.getAttribute('href')), ['/teacher.html', '/student.html']);
       assert.equal(links.find(a => a.getAttribute('aria-current') === 'page').getAttribute('href'), active);

@@ -4,6 +4,7 @@
 import { ToolError } from './tools/dispatch.mjs';
 import { MAX_DRAFT_ITEMS } from './build.mjs';
 import {trustedBankRows} from './curated-bank.mjs';
+import {getQuotas} from './config.mjs';
 export const MAX_STEPS = 4;
 export const CALL_TYPE = 'homework.tool_call';
 const bad = message => { throw new ToolError('invalid_workflow',message); };
@@ -11,6 +12,31 @@ const object = v => v!==null && typeof v==='object' && !Array.isArray(v);
 const exact = (v, keys) => object(v) && Object.keys(v).every(k=>keys.includes(k));
 const short = (v,n) => typeof v==='string' && v.length>0 && v.length<=n;
 const clip = (v,n) => typeof v==='string'?v.slice(0,n):'';
+// Only the server validation rules are constraints. The class difficulty mix
+// is the default planning target, not a uniform requirement for every tier.
+// Keep the legacy numeric fields for protocol-1 consumers, while putting
+// the unambiguous machine-readable policy first in both tool results.
+function quotaContract(quotas) {
+  const difficultyMix=Object.fromEntries(['基础','中等','困难'].map(k=>[k,quotas.difficultyMix[k]]));
+  return {
+    hardConstraints:{
+      minItemsPerPaper:quotas.minItems,maxItemsPerPaper:quotas.maxItems,
+      sharedBaseItemsCountInEachNamedPaper:true,maxStoredItems:MAX_DRAFT_ITEMS,
+      minimumNamedVariants:2,uniquePromptsAcrossDraft:true,
+      requiredItemClassification:['itemType','difficulty'],
+      allowedDifficulties:['基础','中等','困难'],hardItemsRequireExamMethod:true,
+      validSourceEvidenceRequired:true,curatedItemsMustUseSameRequestBankIds:true,
+    },
+    advisoryPlanningTargets:{
+      defaultItemsPerPaper:quotas.total,defaultDifficultyMix:difficultyMix,
+      difficultyMixIsHardConstraint:false,uniformMixAcrossVariantsRequired:false,
+      variantSpecificDifficultyMixAllowed:true,
+    },
+    explanation:'题量上下限按每份实际卷面（共有题＋专属题）硬校验；难度比例仅为默认计划目标，各层可以采用不同难度配比，无需每层复制默认比例。保存时仍校验真实错题证据、题库 ID、分类及全部业务约束。',
+    // Backward-compatible fields. Never interpret difficultyMix as a hard quota.
+    total:quotas.total,minItems:quotas.minItems,maxItems:quotas.maxItems,difficultyMix,
+  };
+}
 export function workflowCall(text) {
   try { const p=JSON.parse(text); return object(p)&&p.type===CALL_TYPE?p:null; } catch { return null; }
 }
@@ -40,15 +66,21 @@ export function executeWorkflow(db, dispatcher, actor, classId, steps, call) {
     return {assignmentId:r.assignmentId,title:clip(r.title,120),unit:r.unit,recipientCount:r.recipientCount,
       submittedCount:r.submittedCount,items,itemsTruncated:r.items.length>items.length,
       goals:context.goals.filter(g=>items.some(i=>i.goalId===g.id)).map(g=>({id:g.id,name:clip(g.name,120)})),
-      quotas:{total:context.quotas.total,minItems:context.quotas.minItems,maxItems:context.quotas.maxItems,
-        difficultyMix:Object.fromEntries(['基础','中等','困难'].map(k=>[k,context.quotas.difficultyMix[k]]))}};
+      quotas:quotaContract(context.quotas)};
   }
   if(name==='homework_build.search_bank') {
     if(!checked||previous.some(s=>s.ok&&s.tool==='homework_build'&&s.action==='search_bank')||
       !exact(p,['reviewId','difficulties','concepts'])||p.reviewId!==checked.id||!checked.result.items.some(i=>i.wrongCount+i.partialCount>0))
       bad('检索前须有同一请求的真实错题证据，每次流程只检索一次');
     const r=dispatcher.dispatch(actor,'homework_build','search_bank',{assignmentId:checked.result.assignmentId,difficulties:p.difficulties,concepts:p.concepts},{classId});
-    return {...r,reviewId:checked.id};
+    const availableByDifficulty=Object.fromEntries(['基础','中等','困难'].map(k=>[k,r.questions.filter(q=>q.difficulty===k).length]));
+    return {...r,reviewId:checked.id,availableByDifficulty,quotas:quotaContract(getQuotas(db,classId)),
+      saveDraftContract:{
+        tool:'homework_build',action:'save_draft',reviewId:checked.id,
+        paramsRequiredKeys:['reviewId','title','items'],paramsAdditionalProperties:false,
+        itemRequiredKeys:['bankId','sourceItemId','variantKey'],itemAdditionalProperties:false,
+        explanation:'存草稿时 items[] 每项只提交 bankId、sourceItemId、variantKey 三个键。不要回传检索结果里的 prompt、itemType、difficulty、examMethod、hint、referenceAnswer 或 goalId（平台从受信题库复制题面、分类与参考答案，从真实错题绑定目标）。',
+      }};
   }
   if(name==='homework_build.save_draft') {
     if(!checked||!exact(p,['reviewId','title','items'])||p.reviewId!==checked.id||!short(p.title,120)||
@@ -65,7 +97,7 @@ export function executeWorkflow(db, dispatcher, actor, classId, steps, call) {
     const items=p.items.map(i=>{
       if(fromBank) {
         if(!exact(i,['bankId','sourceItemId','variantKey'])||!short(i.bankId,128)||
-          !short(i.variantKey,32)||!/^[-_a-zA-Z0-9]+$/.test(i.variantKey)) bad('题库选题只接受本次检索题目 ID、错题 ID 与分层卷面');
+          !short(i.variantKey,32)||!/^[-_a-zA-Z0-9]+$/.test(i.variantKey)) bad('题库选题 items[] 只允许 bankId、sourceItemId、variantKey 三个字段；请删除 prompt、itemType、difficulty、examMethod 等额外字段后再试');
         const listedRow=listed.get(i.bankId),q=freshBank.get(i.bankId);
         if(!listedRow||!q||bank.result.reviewId!==checked.id||listedRow.prompt!==q.prompt||
           listedRow.difficulty!==q.difficulty||listedRow.itemType!==q.item_type||

@@ -7,7 +7,7 @@ import {bridgeConfig} from '../src/vika.mjs';
 import {learningRank} from '../src/learning-rank.mjs';
 const token='synthetic-natural-chat-token-for-tests-only';
 const invocation=(tool,action,params)=>JSON.stringify({type:'homework.tool_call',version:1,tool,action,params});
-async function fixture(t){
+async function fixture(t,agentChat=false){
  const db=openDb(':memory:');const teacher=A.createUser(db,{role:'teacher',username:'owner',displayName:'Owner',password:'pw'}),stranger=A.createUser(db,{role:'teacher',username:'stranger',displayName:'Stranger',password:'pw'});
  const a=A.createClass(db,teacher.id,'算法训练一班'),b=A.createClass(db,teacher.id,'算法训练二班'),x=A.createClass(db,stranger.id,'外部实验班');
  const students=['低甲','低乙','高丙','缺证据'].map((displayName,i)=>A.createUser(db,{role:'student',username:'student-'+i,displayName,password:'pw'}));
@@ -25,7 +25,7 @@ async function fixture(t){
  }
  paper('a1',a,teacher,students[0],'wrong');paper('a2',a,teacher,students[1],'wrong');paper('a3',a,teacher,students[2],'correct');paper('a4',a,teacher,students[3],'partial');
  paper('b1',b,teacher,students[0],'correct');paper('x1',x,stranger,outside,'correct');
- const cfg={token,teacher:teacher.id,classroom:a.id,classrooms:[a.id,b.id],classScopeMode:'synthetic-demo',autoDraft:true,personalLearning:true,generalChat:true};
+ const cfg={token,teacher:teacher.id,classroom:a.id,classrooms:[a.id,b.id],classScopeMode:'synthetic-demo',autoDraft:true,personalLearning:true,generalChat:true,agentChat};
  const app=createAppServer({db,vika:cfg});await new Promise(r=>app.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+app.address().port;
  t.after(async()=>{app.closeAllConnections();await new Promise(r=>app.close(r));db.close()});
  const api=async(path,auth,body)=>{const r=await fetch(base+path,{method:body===undefined?'GET':'POST',headers:{'content-type':'application/json',...(auth?{authorization:'Bearer '+auth}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});return {status:r.status,data:await r.json()}};
@@ -138,4 +138,19 @@ test('latest same-paper fallback separates different variants, rejects incomplet
  db.prepare("INSERT INTO answers(id,submission_id,assignment_item_id,text,created_at) VALUES('rev-answer','rev','A0','revision text',?)").run(later);
  db.prepare("INSERT INTO judgments(id,answer_id,source,verdict,created_at) VALUES('rev-judge','rev-answer','teacher','correct',?)").run(later);
  const next=learningRank(db,teacher,cls.id,{limit:5}).recentPerformance;assert.equal(next.assessedCount,3);assert.equal(next.groups.length,1);assert.equal(next.groups[0].variant,'B');assert.equal(next.omittedGroupCount,1);
+});
+
+test('unified agent decides class for ordinary follow-up and cannot cross scope or auto-publish',async t=>{
+ const f=await fixture(t,true),baseline=f.count(['assignments','drafts','submissions','judgments']);
+ const call=(classId,tool='homework_check',action='learning_rank',params={})=>JSON.stringify({type:'homework.tool_call',version:1,classId,tool,action,params});
+ const send=async text=>{const r=await f.send(text,null);assert.equal(r.status,202);const e=await f.poll();assert.equal(e.id,r.data.messageId);assert.equal(e.automation,true);assert.match(e.text,/服从当前认证教师/);assert.ok(e.text.includes(f.a.id));assert.ok(e.text.includes(f.b.id));assert.ok(!e.text.includes(f.x.id));return e};
+ assert.equal((await f.resolve('你可以自己判断')).data.status,'general');
+ let e=await send('你可以自己判断');await f.reply(e.id,'请问是哪个班？');
+ e=await send('行，那你判断一下吧');assert.ok(e.text.includes('你可以自己判断'));await f.reply(e.id,call(f.a.id));
+ let result=await f.poll(),r=JSON.parse(result.text);assert.equal(r.ok,true);assert.equal(r.classId,f.a.id);assert.equal(r.result.lowestTieCount,2);assert.ok(!result.text.includes('SECRET RAW ANSWER'));await f.reply(result.id,call(f.b.id));result=await f.poll();assert.equal(JSON.parse(result.text).ok,false);await f.reply(result.id,'只读查询完成');
+ e=await send('班');await f.reply(e.id,call(f.x.id));result=await f.poll();r=JSON.parse(result.text);assert.equal(r.ok,false);assert.ok(!r.classId);await f.reply(result.id,'没有该班权限');
+ e=await send('发布');await f.reply(e.id,JSON.stringify({tool:'homework_assign',action:'publish',params:{draftId:'unknown'}}));assert.equal(await f.poll(),null);
+ e=await send('请查低甲');await f.reply(e.id,call(f.b.id,'homework_check','learning_rank',{studentName:'低甲'}));result=await f.poll();r=JSON.parse(result.text);assert.equal(r.ok,true);assert.equal(r.classId,f.b.id);assert.equal(r.result.student.weakGoals[0].score,20);await f.reply(result.id,'查到了');
+ const h=(await f.api('/api/teacher/chat/messages?after=0',f.auth)).data;assert.equal(h.agentChat,true);assert.ok(h.messages.some(m=>m.role==='tool'&&m.classId===f.a.id));assert.ok(h.messages.some(m=>m.role==='tool'&&m.classId===f.b.id));assert.ok(h.messages.every(m=>!m.proposal));
+ assert.deepEqual(f.count(['assignments','drafts','submissions','judgments']),baseline);
 });

@@ -222,15 +222,18 @@ function readChatHistory(db,bridge,user,conversations,cursor,{repliesOnly=false,
   });
   const messages=rows.filter(m=>convById.has(m.conversation_id)).map(m=>{
     const conv=convById.get(m.conversation_id);
+    if(!conv.class_id&&(m.reply_job_id||m.tool_job_id)){const bound=db.prepare("SELECT result_json FROM vika_tool_steps WHERE job_id=? AND status='done' ORDER BY ordinal").all(m.reply_job_id||m.tool_job_id).map(x=>JSON.parse(x.result_json)).find(x=>x.ok&&x.classId)?.classId;if(bound&&!bridge.scope(user.id,bound))return null;}
+    let effectiveConv=conv;
+    if(!conv.class_id&&m.role==='tool'&&m.tool_job_id){try{const classId=JSON.parse(m.content).classId;if(classId&&bridge.scope(user.id,classId))effectiveConv={...conv,class_id:classId};else if(classId)return null;}catch{}}
     const special=(m.root_job_id||m.reply_job_id)?revisionProposalView(db,user,m.root_job_id||m.reply_job_id):null;
     const agentUI=m.role==='assistant'&&m.reply_job_id&&!special&&m.reply_input?parseA2UIReply(m.reply_input):null;
     const toolUI=m.role==='tool'&&m.tool_job_id?toolA2UI(m.content):null;
     const recordedUI=agentUI?.messages&&m.content==='AI 建议：'+agentUI.text?agentUI.messages:null;
     const a2ui=recordedUI??toolUI;
     return {
-      id:m.id,conversationId:m.conversation_id,classId:conv.class_id??null,className:classNames.get(conv.class_id)??null,scope:conv.class_id===null?'general':'class',seq:m.seq,role:m.role,content:m.content,
+      id:m.id,conversationId:m.conversation_id,classId:effectiveConv.class_id??null,className:classNames.get(effectiveConv.class_id)??null,scope:effectiveConv.class_id===null?'general':'class',seq:m.seq,role:m.role,content:m.content,
       ...(a2ui?{a2ui,a2uiSource:recordedUI?'agent':'tool'}:{}),
-      artifact:storedArtifact(db,user,conv,m),attachments:JSON.parse(m.attachments||'[]'),createdAt:m.created_at,
+      artifact:storedArtifact(db,user,effectiveConv,m),attachments:JSON.parse(m.attachments||'[]'),createdAt:m.created_at,
       ...(m.local_parent_id?{parentMessageId:m.local_parent_id}:{}),
       ...(m.role==='user'&&!m.root_job_id&&m.content.trim()&&!m.content.trim().startsWith('/')?{delivery:'local'}:{}),
       ...(m.tool_job_id?{workflow:{jobId:m.tool_job_id,ordinal:m.tool_ordinal,completed:!!m.tool_job_reply_id}}:
@@ -238,9 +241,9 @@ function readChatHistory(db,bridge,user,conversations,cursor,{repliesOnly=false,
       ...(m.role==='assistant'?{proposal:conv.class_id===null?null:proposal(m.content),publication:conv.class_id===null?null:bridge.publication(user,conv,proposal(m.content)),applied:!!m.applied&&m.applied!=='pending'}:{}),
       ...(special?{revisionProposal:{id:special.id,draftId:special.draftId,state:special.state}}:{})
     };
-  });
+  }).filter(Boolean);
   return {pending:delivery.some(d=>d.pending),connected:delivery.some(d=>d.connected),jobs:delivery.flatMap(d=>d.jobs),expired:delivery.flatMap(d=>d.expired),messages,
-    ...(allOwned?{classes:chatClasses(db,bridge,user.id)}:{})};
+    ...(allOwned?{classes:chatClasses(db,bridge,user.id),agentChat:bridge.agentChat(user.id)}:{})};
 }
 // Preserve the oldest canonical internal thread for each authorized class; no
 // migration, history merging or new thread for an unresolved unified request.
@@ -270,6 +273,7 @@ function canonicalGeneralConversation(db,bridge,user) {
 }
 function contextualChatRoute(db,bridge,teacherId,content){
   const classes=chatClasses(db,bridge,teacherId);
+  if(bridge.agentChat(teacherId))return {status:'general',classId:null,classes,message:'由教学 Agent 根据语境确定任务班级。'};
   const route=resolveChatRoute(classes,content);
   if(route.status!=='needs_class'||!bridge.generalEnabled())return route;
   const body=content.normalize('NFKC').trim();
@@ -842,9 +846,9 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           if(typeof body.classId==='string'&&body.classId&&!A.isClassTeacher(db,body.classId,user.id))return sendJson(res,403,{error:'无权操作该班级',code:'forbidden'});
           // A confirmed class does not authorize direct publication. All
           // publication requests require a separate preview and confirmation.
-          if(isDirectChatPublication(body.content))return sendJson(res,400,{error:CHAT_PUBLICATION_CONFIRMATION,code:'publication_requires_confirmation',route});
+          if(!bridge.agentChat(user.id)&&isDirectChatPublication(body.content))return sendJson(res,400,{error:CHAT_PUBLICATION_CONFIRMATION,code:'publication_requires_confirmation',route});
           if(route.status==='general'){
-            if(body.classId!==null&&body.classId!==undefined)return sendJson(res,400,{error:'普通会话不绑定先前班级',code:'route_conflict',route});
+            if(!bridge.agentChat(user.id)&&body.classId!==null&&body.classId!==undefined)return sendJson(res,400,{error:'普通会话不绑定先前班级',code:'route_conflict',route});
             db.exec('BEGIN IMMEDIATE');
             try{
               const conv=canonicalGeneralConversation(db,bridge,user);

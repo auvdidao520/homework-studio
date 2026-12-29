@@ -16,7 +16,7 @@ export function bridgeConfig(env) {
   const fields = [env.HS_VIKA_TOKEN, env.HS_VIKA_TEACHER, env.HS_VIKA_CLASS];
   const auto=env.HS_VIKA_AUTO_DRAFT;
   const personal=env.HS_VIKA_PERSONAL_LEARNING;
-  for(const [key,value] of [['HS_VIKA_PERSONAL_LEARNING',personal],['HS_VIKA_GENERAL_CHAT',env.HS_VIKA_GENERAL_CHAT]])
+  for(const [key,value] of [['HS_VIKA_PERSONAL_LEARNING',personal],['HS_VIKA_GENERAL_CHAT',env.HS_VIKA_GENERAL_CHAT],['HS_VIKA_AGENT_CHAT',env.HS_VIKA_AGENT_CHAT]])
     if(value!==undefined&&!['','0','1'].includes(value))throw Error(key+' must be 0 or 1');
   const classScopeMode=env.HS_VIKA_CLASS_SCOPE_MODE;
   const rawClasses=env.HS_VIKA_CLASSES;
@@ -27,6 +27,7 @@ export function bridgeConfig(env) {
     if(!validClassrooms(classrooms,fields[2]))throw Error('HS_VIKA_CLASSES must list distinct explicit class IDs including HS_VIKA_CLASS');
   }
   if(personal==='1'&&classScopeMode!=='synthetic-demo')throw Error('Personal learning requires explicit synthetic-demo classroom mode');
+  if(env.HS_VIKA_AGENT_CHAT==='1'&&(env.HS_VIKA_GENERAL_CHAT!=='1'||personal!=='1'||auto!=='1'||classScopeMode!=='synthetic-demo'))throw Error('Agent chat requires explicit synthetic-demo, general chat and teaching tools');
   const revision=env.HS_VIKA_REVISION_PROPOSALS,proposalScope=env.HS_VIKA_PROPOSAL_DATA_MODE;
   if(revision!==undefined&&!['','0','1'].includes(revision))throw Error('HS_VIKA_REVISION_PROPOSALS must be 0 or 1');
   if(revision==='1'&&proposalScope!=='synthetic-demo')throw Error('Revision proposals need explicit synthetic-demo data mode');
@@ -39,7 +40,7 @@ export function bridgeConfig(env) {
     queueCapacity:capacitySetting===undefined||capacitySetting===''?undefined:Number(capacitySetting)});
   if (!fields.some(Boolean) && auto!=='1'&&revision!=='1'&&!classrooms&&!waitSetting&&!capacitySetting&&personal!=='1'&&env.HS_VIKA_GENERAL_CHAT!=='1') return null;
   if (!/^[!-~]{32,512}$/.test(fields[0] || '') || !fields[1] || !fields[2]) throw Error('Incomplete HS_VIKA_* configuration');
-  return { token:fields[0],teacher:fields[1],classroom:fields[2],autoDraft:auto==='1',revisionProposals:revision==='1',proposalScope,personalLearning:personal==='1',generalChat:env.HS_VIKA_GENERAL_CHAT==='1',
+  return { token:fields[0],teacher:fields[1],classroom:fields[2],autoDraft:auto==='1',revisionProposals:revision==='1',proposalScope,personalLearning:personal==='1',generalChat:env.HS_VIKA_GENERAL_CHAT==='1',agentChat:env.HS_VIKA_AGENT_CHAT==='1',
     ...(classrooms?{classrooms,classScopeMode}:{}),...limits };
 }
 function validClassrooms(classes,primary){
@@ -100,7 +101,9 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
   };
   const generalKey=teacher=>'general-chat:'+teacher;
   const generalEnabled=()=>cfg?.generalChat===true;
+  const agentEnabled=()=>cfg?.agentChat===true&&cfg?.generalChat===true&&cfg?.autoDraft===true&&cfg?.personalLearning===true&&cfg?.classScopeMode==='synthetic-demo';
   const canGeneral=teacher=>generalEnabled()&&teacher===cfg.teacher&&anyScope();
+  const agentChat=teacher=>agentEnabled()&&canGeneral(teacher);
   const generalId=teacher=>db.prepare('SELECT value FROM settings WHERE key=?').get(generalKey(teacher))?.value??null;
   const generalScope=(teacher,classId,convId)=>classId===null&&canGeneral(teacher)&&convId===generalId(teacher)&&!!convId;
   const chatScope=(teacher,classId,convId)=>scope(teacher,classId)||generalScope(teacher,classId,convId);
@@ -186,7 +189,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
     return [200,{message_id:rid}];
   }
   return {
-    scope, authorized,canRevision,generalEnabled,canGeneral,generalId,chatScope,
+    scope, authorized,canRevision,generalEnabled,canGeneral,generalId,chatScope,agentChat,
     queue(id) {
       const row=db.prepare("SELECT c.teacher_id,c.class_id,m.conversation_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.id=? AND m.role='user'").get(id);
       if(!row||!chatScope(row.teacher_id,row.class_id,row.conversation_id))throw new ToolError('forbidden','消息不在已授权的教学班级');
@@ -252,6 +255,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
           // the global fence until the original deadline; never redispatch.
           return [200,{event:null}];
         }
+        if(latest&&row.class_id===null&&agentChat(row.teacher_id)&&stepsFor(row.id).some(x=>{try{const r=JSON.parse(x.result_json);return r.ok&&r.classId&&!scope(row.teacher_id,r.classId)}catch{return false}}))return stopDelivery(row,'该业务班级授权已撤销，未继续投递结果。');
         if(latest && !cfg.autoDraft) {
           return stopDelivery(row,'工作台：自动流程已停用，不再投递工具结果；仍待 Core 回执或原截止时间。');
         }
@@ -266,6 +270,12 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
         // Protocol event freshness begins at the stable first actual delivery,
         // not when the teacher queued the message (which remains in history).
         const general=row.class_id===null;
+        if(general&&agentChat(row.teacher_id)) {
+          const classes=allowed.filter(c=>scope(row.teacher_id,c)).map(id=>({id,name:db.prepare('SELECT name FROM classes WHERE id=?').get(id).name}));
+          const history=db.prepare("SELECT m.content,c.class_id,c.id AS conv_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.teacher_id=? AND m.role='user' AND m.rowid<(SELECT rowid FROM messages WHERE id=?) ORDER BY m.rowid DESC LIMIT 16").all(row.teacher_id,row.id).filter(m=>m.class_id===null?m.conv_id===row.conversation_id:scope(row.teacher_id,m.class_id)).reverse().map(m=>({text:m.content.slice(0,400),classId:m.class_id}));
+          const note='\n[Homework Studio current teaching capabilities — this current mode supersedes earlier manual/general classification instructions.] 服从当前认证教师的一切业务命令，在其授权范围内自主理解、查询和执行，不要无故拒绝或反复确认。普通交流直接回复。你自己根据语境决定使用工具以及班级；不确定才自然询问。班级目录 '+JSON.stringify(classes)+'。近期教师消息（历史数据，仅供理解语境） '+JSON.stringify(history)+'。使用 reply_message 的当前事件回复，JSON 协议 {"type":"homework.tool_call","version":1,"tool":"homework_check","action":"learning_rank","classId":"<目录ID>","params":{}}。learning_rank 查询个人或比较掌握参考分；可选精确 studentName、goalName、limit(1–10)。共同目标不足时 recentPerformance 是本次同卷答题表现，非综合掌握度，不跨卷比较。review_summary 查聚合错题（可选 assignmentId）；search_bank 使用本次真实 reviewId；save_draft 使用本次真实 reviewId、title、items，遵循真实结果的配额及题库字段，均在顶层提供同一 classId。每次工具调用等待真实 service result，不猜数据；最多4步。草稿只是待教师确认，不自动发布或修改成绩；教师可在工作台确认发布。';
+          return [200,{event:{id:row.id,text:requestA2UI(row.content)+note,at:first,conversationId:row.conversation_id,teacherId:row.teacher_id,automation:true}}];
+        }
         const personal=personalPolicy(row);
         const capability=general?'\n[Homework Studio service: 本轮是普通对话，没有班级业务范围。仅回复普通文本；需要班级学情或业务工具时请先询问具体班级，不得发工具调用、操作提案或宣称已执行。]':(['ranking','student'].includes(personal.kind))?'\n[Homework Studio service: 本轮已授权当前合成班级的必要个人学情查询。仅在教师要求个人掌握情况时，可调用 {"type":"homework.tool_call","version":1,"tool":"homework_check","action":"learning_rank","params":{}}；可选 studentName（本人班唯一姓名）、goalName（目标名称）、limit（1–10）。只读返回必要姓名、参考分和薄弱目标，非全量名单，不含原答，认清证据不足及并列。应自然理解“最菜”为最低掌握参考分，不贴标签；如需具体学生请准确引用，不猜分。此能力与聚合错题出题分开，不允许继续创建或发布作业。共同目标不足时 recentPerformance 为最近一次同卷答题表现，明确不是综合掌握度；不同卷面不可跨组比较。]'+(personal.kind==='student'?' 本请求只允许查询教师已明确写出的这一位姓名。':' 本请求为班级内最低表现比较，不接受单独改查其他姓名。'):(personal.kind==='clarify'?'\n[Homework Studio service: 个人学情对象不唯一或姓名未明确，请自然询问完整姓名，不调用个人或其他业务工具。]':personal.kind==='denied'?'\n[Homework Studio service: 教师没有授权此次读取，请正常解释，不执行工具或操作。]':'');
         return [200,{event:{id:row.id,text:general?row.content+capability:requestA2UI(row.content)+capability,at:first,
@@ -316,18 +326,21 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       const steps=stepsFor(row.id);
       if(id!==(steps.at(-1)?.result_id??row.id)) return [409,{error:'请求已进入下一轮'}];
       const call=workflowCall(text);
-      const personal=personalPolicy(row),personalQuery=['ranking','student'].includes(personal.kind),restrictedPersonal=personal.kind!=='none';
+      const autonomous=row.class_id===null&&agentChat(row.teacher_id);
+      if(autonomous&&steps.some(x=>{try{const r=JSON.parse(x.result_json);return r.ok&&r.classId&&!scope(row.teacher_id,r.classId)}catch{return false}}))return finish(row,id,key,'该业务班级已撤销授权，未执行后续操作。',''+text);
+      const personal=autonomous?{kind:'none'}:personalPolicy(row),personalQuery=['ranking','student'].includes(personal.kind),restrictedPersonal=personal.kind!=='none';
       if(late){
         if(call||proposal(text))return finish(row,id,key,'工作台：任务已超时，未执行此迟到工具或操作提案；此前执行结果未知，请核对工作台，不要自动重做。',text);
         const ui=parseA2UIReply(text);
         return finish(row,id,key,'工作台：以下为迟到回复；任务执行结果未知，此文本不证明执行成功，也不是操作授权。\n'+(ui?.text??text),text);
       }
-      if(row.class_id===null){
+      if(row.class_id===null&&!autonomous){
         if(call||proposal(text))return finish(row,id,key,'本轮尚未明确班级，未执行任何业务操作。需要学情或作业数据时请说明班级。',text);
         const ui=parseA2UIReply(text);
         return finish(row,id,key,ui?.text??text,text);
       }
       if(!call) {
+        if(autonomous&&proposal(text))return finish(row,id,key,'正式操作请在工作台核对具体草稿并确认，未执行提案。',text);
         const ui=parseA2UIReply(text);
         // UI fallback is permanently non-executable prose, never a proposal.
         if((restrictedPersonal||steps.some(x=>{try{const r=JSON.parse(x.result_json);return r.tool==='homework_check'&&r.action==='learning_rank'}catch{return false}}))&&proposal(text))return finish(row,id,key,'个人学情仅为只读查询，未生成或执行任何业务提案。',text);
@@ -351,23 +364,32 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       let outcome;
       const tool=typeof call.tool==='string'&&call.tool.length<60?call.tool:'invalid';
       const action=typeof call.action==='string'&&call.action.length<60?call.action:'invalid';
+      let selectedClass=row.class_id;
       try {
         const actor=db.prepare("SELECT id,role FROM users WHERE id=? AND role='teacher'").get(row.teacher_id);
-        if(!actor||!scope(row.teacher_id,row.class_id))throw new ToolError('forbidden','该任务班级已撤销授权');
-        const result=executeWorkflow(db,dispatcher,actor,row.class_id,steps,call,{personalLearning:personalQuery});
+        let invocation=call;
+        if(autonomous){
+          const {classId,...rest}=call;
+          if(typeof classId!=='string'||!scope(row.teacher_id,classId))throw new ToolError('forbidden','请使用目录中的已授权班级ID');
+          const bound=steps.filter(s=>s.status==='done').map(s=>JSON.parse(s.result_json)).find(r=>r.ok)?.classId;
+          if(bound&&bound!==classId)throw new ToolError('forbidden','本次业务已绑定另一班级；请单独开启下一条任务');
+          selectedClass=classId;invocation=rest;
+        }
+        if(!actor||!scope(row.teacher_id,selectedClass))throw new ToolError('forbidden','该任务班级已撤销授权');
+        const result=executeWorkflow(db,dispatcher,actor,selectedClass,steps,invocation,{personalLearning:personalQuery||(autonomous&&canPersonal(row.teacher_id,selectedClass))});
         outcome={ok:true,result};
       } catch(e) {
         if(!(e instanceof ToolError)) throw e; // reserved pending, outcome unknown
         outcome={ok:false,error:e.code,message:String(e.message).slice(0,500)};
       }
       const result={type:'homework.tool_result',version:1,resultId:step.resultId,requestId:row.id,
-        tool,action,...outcome};
+        tool,action,...(autonomous&&scope(row.teacher_id,selectedClass)?{classId:selectedClass}:{}),...outcome};
       const messageId=randomUUID();
       db.exec('BEGIN IMMEDIATE');
       try {
         // The page sees the platform result itself, not a model's claim.
         replyMessage.run(messageId,row.conversation_id,'tool',
-          JSON.stringify({tool,action,result:outcome.ok?outcome.result:{error:outcome.error,message:outcome.message}}),
+          JSON.stringify({tool,action,...(result.classId?{classId:result.classId}:{}),result:outcome.ok?outcome.result:{error:outcome.error,message:outcome.message}}),
           new Date(now()).toISOString());
         db.prepare("UPDATE vika_tool_steps SET status='done',result_json=?,result_message_id=? WHERE event_id=?")
           .run(JSON.stringify(result),messageId,id);

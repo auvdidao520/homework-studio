@@ -427,7 +427,7 @@ body:has(#chatView:not([hidden])) .sidebar{overflow-x:hidden}
 #chatView .message-delivery[hidden]{display:none}
 #chatView .message-delivery[data-state="queued"],#chatView .message-delivery[data-state="delivered"]{min-width:30px;height:22px;display:flex;align-items:center}
 #chatView .message-delivery[data-state="queued"] span,#chatView .message-delivery[data-state="delivered"] span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-#chatView .message-delivery[data-state="queued"]::before,#chatView .message-delivery[data-state="delivered"]::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor;box-shadow:9px 0 currentColor,18px 0 currentColor;animation:chat-waiting 1.4s ease-in-out infinite}
+#chatView .message-delivery[data-state="queued"][data-connected="true"]::before,#chatView .message-delivery[data-state="delivered"][data-connected="true"]::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor;box-shadow:9px 0 currentColor,18px 0 currentColor;animation:chat-waiting 1.4s ease-in-out infinite}
 @keyframes chat-waiting{0%,100%{opacity:.35}50%{opacity:1}}
 @media(prefers-reduced-motion:reduce){#chatView .message-delivery::before{animation:none}}
 #chatView .turn-steps,#chatView .msg.tool,#chatView .msg.tool .tool-head{font-size:15px;line-height:1.6;color:#444}
@@ -499,3 +499,30 @@ a.action-link:hover { background: #d6e7fa; border-color: #b8d5f8; }
 a.action-link:focus-visible, a.btn:focus-visible, button:focus-visible { outline: 2px solid var(--accent-dark); outline-offset: 2px; }
 a.action-link:active { background: #c5def9; }
 @media (max-width: 760px) { a.action-link, a.btn { min-height: 44px; } }
+
+/* Product motion: short, truthful, local and reduced-motion aware. */
+:root { --motion-ease: cubic-bezier(.2,.75,.25,1); }
+@keyframes hs-arrival { from { opacity: 0; transform: translateY(9px); } to { opacity: 1; transform: translateY(0); } }
+#chatView .motion-arrival { animation: hs-arrival 240ms var(--motion-ease) both; }
+.login-card { animation: hs-arrival 260ms var(--motion-ease) both; }
+.sidebar { transition: margin-left 240ms var(--motion-ease); }
+body.sb-dragging .sidebar { transition: none; }
+.drawer { transition: transform 300ms var(--motion-ease); }
+.drawer-veil { transition: opacity 220ms ease-out; }
+#chatView .message-delivery:is([data-state="queued"],[data-state="delivered"])[data-connected="false"] { gap: 7px; height: auto; min-height: 22px; }
+#chatView .message-delivery:is([data-state="queued"],[data-state="delivered"])[data-connected="false"]::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .6; flex: none; }
+#chatView .message-delivery:is([data-state="queued"],[data-state="delivered"])[data-connected="false"] span { position: static; width: auto; height: auto; overflow: visible; clip-path: none; white-space: normal; }
+@supports selector(details::details-content) {
+  #chatView details { interpolate-size: allow-keywords; }
+  #chatView details::details-content { height: 0; overflow: clip; opacity: 0; transition: height 220ms var(--motion-ease), opacity 160ms ease-out, content-visibility 220ms allow-discrete; }
+  #chatView details[open]::details-content { height: auto; opacity: 1; }
+}
+/* Restrained glass, kept away from question content and tables. */
+.login-wrap { background: radial-gradient(ellipse at 26% 25%, #e7f1fe 0, transparent 48%), radial-gradient(ellipse at 78% 80%, #eef5ff 0, transparent 43%), var(--bg); }
+.login-card .card { background: rgba(255,255,255,.92); border: 1px solid rgba(255,255,255,.96); box-shadow: 0 1px 2px #395e8a14, 0 18px 45px #315f9a16, inset 0 1px 0 #fff; }
+.login-role-switch { background: rgba(218,233,251,.72); box-shadow: inset 0 1px 3px #375f8d10, 0 1px 0 #ffffffb0; }
+.login-role-switch a { transition: background 160ms ease, box-shadow 160ms ease, transform 120ms ease; }
+.login-role-switch a[aria-current="page"] { background: linear-gradient(155deg,#2585ed,#0668d2); box-shadow: inset 0 1px 0 #ffffff66, 0 3px 9px #1064b933; }
+.nav-item.active { background: linear-gradient(150deg,#fff,#ebf3ff); box-shadow: inset 0 1px 0 #ffffffde, 0 2px 8px #315f9a12; color: var(--accent-dark); }
+@supports (backdrop-filter: blur(8px)) { .login-card .card { backdrop-filter: blur(12px); } }
+@media (prefers-reduced-motion: reduce) { #chatView .motion-arrival, .login-card { animation: none !important; } }

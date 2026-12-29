@@ -47,8 +47,8 @@ function setComposerBusy(busy) {
   $('sendBtn').disabled=busy;$('attachBtn').disabled=busy;$('input').disabled=busy;
   for(const b of document.querySelectorAll('#quickChips button'))b.disabled=busy;
 }
-function userBubble(content,id=null) {
-  const bubble=addMsg('user',content,id);
+function userBubble(content,id=null,animate=false) {
+  const bubble=addMsg('user',content,id,animate);
   if(id){const status=document.createElement('div');status.className='message-delivery';status.setAttribute('role','status');status.hidden=true;ownerTurn(id).response.appendChild(status);statusById.set(id,status);}
   return bubble;
 }
@@ -57,6 +57,7 @@ function updateJob(id,state,connected=true) {
   const pending=state==='queued'||state==='delivered';
   const label=pending?(connected?'等待回复':'暂时离线，等待连接'):state==='local'?'已本地保存，未发送 AI。':state==='expired'?'等待已停止，结果未知。不会自动重做；刷新可查看迟到回复。':'';
   status.setAttribute('data-state',state);
+  status.setAttribute('data-connected',String(!!connected));
   status.hidden=!label;
   if(status.textContent!==label){
     status.textContent='';
@@ -97,18 +98,19 @@ async function loadHistory(onlyReplies=false,forceFollow=false) {
     if(epoch===sendEpoch) waiting=pending;
     $('conversationStatus').textContent='';
     followMessages=forceFollow||!onlyReplies||nearBottom();
+    const animateNew=onlyReplies&&followMessages;
     for (const m of messages) {
       replyCursor=Math.max(replyCursor,m.seq);if(seenMessages.has(m.id))continue;seenMessages.add(m.id);
       if (m.role === 'assistant') {
         if(m.workflow?.jobId){finishWorkflow(m.workflow.jobId);updateJob(m.workflow.jobId,'replied');}
-        if (!m.proposal) { const bubble=addMsg('assistant',m.content,m.workflow?.jobId||m.id);if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);continue; }
+        if (!m.proposal) { const bubble=addMsg('assistant',m.content,m.workflow?.jobId||m.id,animateNew);if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);continue; }
         const action=m.proposal.action==='publish'?'发布作业':m.proposal.action==='save_draft'?'保存作业草稿':m.proposal.tool+'.'+m.proposal.action;
-        const bubble=addMsg('assistant',m.applied?'已执行：'+action:'建议'+action+'，等待你的确认。',m.workflow?.jobId);
+        const bubble=addMsg('assistant',m.applied?'已执行：'+action:'建议'+action+'，等待你的确认。',m.workflow?.jobId,animateNew);
         if(m.proposal.action==='save_draft'){
           const info=document.createElement('div');info.textContent='草稿：'+(m.proposal.params.title||'未命名')+'；'+(m.proposal.params.items?.length??0)+' 条题库题目。';bubble.appendChild(info);
         }
         appendDiagnostic(bubble,m.proposal.params,'查看操作参数');
-        if(m.applied){if(m.artifact?.draftId)showArtifact(ownerTurn(m.workflow?.jobId),{draftId:m.artifact.draftId},m.artifact);continue;}
+        if(m.applied){if(m.artifact?.draftId)showArtifact(ownerTurn(m.workflow?.jobId),{draftId:m.artifact.draftId},m.artifact,animateNew);continue;}
         const button=document.createElement('button');
         if(m.proposal.action==='publish') {
           if(!m.publication) {
@@ -126,16 +128,16 @@ async function loadHistory(onlyReplies=false,forceFollow=false) {
         button.onclick=async()=>{
           button.disabled=true;
           try { const r=await api('/api/conversations/'+m.conversationId+'/confirm/'+m.id,{method:'POST',body:JSON.stringify({confirmation:m.publication?.confirmation})});
-            if(view===viewEpoch)addToolResult(TOOL_LABEL[m.proposal.tool],r.toolResult,{workflow:m.workflow,artifact:r.artifact});
+            if(view===viewEpoch)addToolResult(TOOL_LABEL[m.proposal.tool],r.toolResult,{workflow:m.workflow,artifact:r.artifact,animate:nearBottom()});
           } catch(e) { if(view===viewEpoch){addMsg('note',e.message,m.workflow?.jobId);button.disabled=false;} }
         };
         bubble.appendChild(button);
       } else if (m.role === 'tool') {
-        try { const t=JSON.parse(m.content);addToolResult(TOOL_LABEL[t.tool]||t.tool,t.result,{workflow:m.workflow,tool:t.tool,action:t.action,artifact:m.artifact,messageId:m.parentMessageId||m.id}); } catch { /* 损坏记录 */ }
+        try { const t=JSON.parse(m.content);addToolResult(TOOL_LABEL[t.tool]||t.tool,t.result,{workflow:m.workflow,tool:t.tool,action:t.action,artifact:m.artifact,messageId:m.parentMessageId||m.id,animate:animateNew}); } catch { /* 损坏记录 */ }
       } else if (m.role === 'user') {
-        if (m.content){const bubble=userBubble(m.content,m.id);if(m.delivery==='local')updateJob(m.id,'local');if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);}
+        if (m.content){const bubble=userBubble(m.content,m.id,animateNew);if(m.delivery==='local')updateJob(m.id,'local');if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);}
         if(!m.content&&m.attachments?.length)currentTurn=newTurn(m.id);
-        for (const a of m.attachments || []) addMsg('attachment', `📎 附件：${a.name}（${a.size} 字节，仅本地保存；AI 未读取）`);
+        for (const a of m.attachments || []) addMsg('attachment', `📎 附件：${a.name}（${a.size} 字节，仅本地保存；AI 未读取）`,null,animateNew);
       }
     }
     for(const j of jobs)updateJob(j.id,j.state,connected);
@@ -190,13 +192,20 @@ function renderAssistant(div,text){
     }).join('\n');
   }).join('');
 }
-function addMsg(cls,text,id=null) {
+// Initial history and duplicate polls never receive the arrival class.
+function animateArrival(node, enabled) {
+  if(!enabled || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  node.classList.add('motion-arrival');
+  setTimeout(()=>node.classList.remove('motion-arrival'),300);
+}
+function addMsg(cls,text,id=null,animate=false) {
   const div=document.createElement('div');div.className='msg '+cls;if(cls==='assistant')renderAssistant(div,text);else div.textContent=text;
   if(cls==='user'||cls==='attachment'){
     const turn=cls==='user'?newTurn(id):ownerTurn(id);
     currentTurn=turn;
     turn.root.insertBefore(div,turn.response);
   }else ownerTurn(id).response.appendChild(div);
+  animateArrival(div,animate);
   scrollBottom();return div;
 }
 function addStep(turn,div) {
@@ -223,7 +232,7 @@ function updateStepSummary(turn){
   turn.steps.failure.hidden=!reasons.length;
   turn.steps.failure.textContent=reasons.join('\n');
 }
-function showArtifact(turn,result,artifact) {
+function showArtifact(turn,result,artifact,animate=false) {
   if(!result?.draftId||turn.artifacts.has(result.draftId))return;
   turn.artifacts.add(result.draftId);
   const card=document.createElement('div');card.className='draft-artifact';
@@ -237,7 +246,7 @@ function showArtifact(turn,result,artifact) {
     const total=document.createElement('div');total.className='artifact-total';total.textContent='题库共 '+artifact.itemCount+' 条';card.appendChild(total);
   }
   if(artifact?.assignmentId)appendLink(card,'/assignments.html?assignmentId='+encodeURIComponent(artifact.assignmentId),'查看已发布作业');else if(artifact?.status==='draft')appendLink(card,'/compose.html?draftId='+encodeURIComponent(result.draftId),'查看草稿并编辑');else if(artifact)appendLink(card,'/assignments.html','查看已发布作业');else{const unavailable=document.createElement('div');unavailable.textContent='当前草稿不可访问或不存在。';card.appendChild(unavailable);}
-  turn.response.appendChild(card);
+  turn.response.appendChild(card);animateArrival(card,animate);
 }
 const TOOL_LABEL = { homework_check: '/check 检查批改', homework_build: '/build 构建分层作业', homework_assign: '/assign 分发作业' };
 
@@ -310,7 +319,7 @@ function addToolResult(command, result, meta={}) {
     if(lines.length){for(const text of lines){const row=document.createElement('div');row.textContent=text;body.appendChild(row);}if(link)appendLink(body,...link);}
     else appendDiagnostic(body,result,'查看工具结果详情');
   }
-  div.appendChild(body);addStep(turn,div);if(!failed)showArtifact(turn,result,meta.artifact);scrollBottom();
+  div.appendChild(body);addStep(turn,div);if(!failed)showArtifact(turn,result,meta.artifact,meta.animate);scrollBottom();
   return div;
 }
 
@@ -333,7 +342,7 @@ async function send() {
   } catch (e) {
     if($('input').value===submittedInput)$('input').value=submittedInput;
     $('sendStatus').textContent = `发送未确认：${e.message}。内容已保留；刷新记录核实后再重试。`;
-    addMsg('note', `发送失败：${e.message}（输入已保留）`);
+    addMsg('note', `发送失败：${e.message}（输入已保留）`,null,nearBottom());
   } finally {
     sending=false;setComposerBusy(false);
   }

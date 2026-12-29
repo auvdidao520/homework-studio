@@ -690,7 +690,7 @@ test('教师实际会话脚本：自动讲评结果和已存草稿可见，不�
     const d=createDispatcher({db:fx.db,handlers:[buildHandlers(),assignHandlers(),gradingHandlers(),checkHandlers()]});
     const answer=fx.db.prepare('SELECT id FROM answers LIMIT 1').get();
     d.dispatch(teacher,'homework_check','manual_judge',{answerId:answer.id,verdict:'wrong',cause:'synthetic error'},{classId:fx.cls.id});
-    const {doc,$}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),
+    const {doc,$,sandbox}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),
       ready:({$})=>!$('chatView').hidden && $('cmdList').innerHTML.includes('/check')});
     const post=async(path,body)=>(await fetch(fx.base+'/api/vika/'+path,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)})).json();
     const call=(tool,action,params)=>JSON.stringify({type:'homework.tool_call',version:1,tool,action,params});
@@ -704,6 +704,8 @@ test('教师实际会话脚本：自动讲评结果和已存草稿可见，不�
     const items=Array.from({length:10},(_,i)=>({prompt:'新题'+i,itemType:'解答',difficulty:'基础',sourceItemId:item.id,variantKey:i<6?'base':i<8?'support':'challenge'}));
     await post('reply',{id:e.id,key:'invalid-save',text:call('homework_build','save_draft',{reviewId:'wrong-review-id',title:'Invalid draft',items})});
     e=(await post('poll',{})).event;assert.equal(JSON.parse(e.text).ok,false);
+    await vm.runInContext('loadHistory(true)',sandbox);
+    assert.equal($('messages').querySelectorAll('.draft-artifact').length,0,'失败不能渲染草稿成功卡');
     await post('reply',{id:e.id,key:'save',text:call('homework_build','save_draft',{reviewId:r.resultId,title:'自动分层草稿',items})});
     e=(await post('poll',{})).event;
     const saved=JSON.parse(e.text);assert.ok(saved.ok);
@@ -721,6 +723,11 @@ test('教师实际会话脚本：自动讲评结果和已存草稿可见，不�
     assert.ok(link);assert.match(link.textContent,/查看草稿并编辑/);
     const turn=$('messages').querySelector('.chat-turn'),artifact=turn.querySelector('.draft-artifact');
     assert.ok(artifact);assert.match(artifact.textContent,/自动分层草稿/);
+    await vm.runInContext('loadHistory(true)',sandbox);
+    assert.equal($('messages').querySelectorAll('.draft-artifact').length,1,'增量重放不得重复草稿卡');
+    const replay=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>!!$('messages').querySelector('.draft-artifact')});
+    assert.equal(replay.$('messages').querySelectorAll('.draft-artifact').length,1);
+    assert.equal(replay.$('messages').querySelectorAll('.motion-arrival').length,0,'历史重放不得伪造新消息动效');
     assert.match(artifact.textContent,/support 层 8 题/);assert.match(artifact.textContent,/challenge 层 8 题/);
     assert.match(artifact.textContent,/公共题 6 道/);
     assert.equal(artifact.textContent.includes(saved.result.draftId),false);
@@ -1153,12 +1160,12 @@ test('聊天等待指示只显示在当前回复区域，真实领取、超时�
     const turn=$('messages').querySelector('.chat-turn'),status=turn.querySelector('.message-delivery');
     assert.equal(turn.querySelector('.msg.user').textContent,'自然请求');
     assert.equal(status.parent.className,'turn-response');assert.equal(status.getAttribute('role'),'status');assert.equal(status.hidden,false);
-    assert.match(status.textContent,/暂时离线/);
+    assert.match(status.textContent,/暂时离线/);assert.equal(status.getAttribute('data-connected'),'false');assert.equal(turn.querySelector('.msg.user').classList.contains('motion-arrival'),false);
     const {event}=await call('/api/vika/poll',token,{});
     assert.equal(event.id,sent.messageId);
     await vm.runInContext('loadHistory(true)',sandbox);
     assert.equal(status.getAttribute('data-state'),'delivered');assert.equal(status.hidden,false);
-    assert.equal(status.textContent,'等待回复');
+    assert.equal(status.textContent,'等待回复');assert.equal(status.getAttribute('data-connected'),'true');
     fx.db.prepare('UPDATE messages SET created_at=? WHERE id=?').run(new Date(Date.now()-360000).toISOString(),event.id);
     await vm.runInContext('loadHistory(true)',sandbox);
     assert.equal(status.getAttribute('data-state'),'expired');assert.equal(status.hidden,false);assert.match(status.textContent,/结果未知/);

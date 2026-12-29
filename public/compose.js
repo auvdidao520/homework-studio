@@ -83,7 +83,8 @@ async function loadBank() {
   renderBank(questions);
 }
 function renderBank(questions) {
-  const view=hsPageSlice(questions,bankPage,10);bankPage=view.page;
+  const view=hsPageSlice(questions,bankPage,18);bankPage=view.page;
+  $('bankList').classList.toggle('bank-short',view.rows.length<=3);
   $('bankList').innerHTML = view.rows.map((q) => `<div class="bank-item">
       <div class="bank-prompt bank-preview">${renderBankPrompt(q.prompt,true)}</div>
 <details class="bank-detail"><summary>题目详情</summary><div class="bank-full">${renderBankPrompt(q.prompt)}${q.hint?`<div class="muted">提示：${hsEsc(q.hint)}</div>`:''}${q.referenceAnswer?`<div class="bank-answer"><strong>教师参考答案</strong>${renderBankPrompt(q.referenceAnswer)}</div>`:''}</div></details>

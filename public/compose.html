@@ -32,7 +32,7 @@
 .bank-form > summary { font-weight:600;color:#275e91; }
 .bank-form-body { padding-top:12px; }
 #bankList { columns:15.5rem 3; column-gap:12px; }
-#bankList .bank-item { display:inline-flex; width:100%; flex-direction:column; gap:9px; vertical-align:top; break-inside:avoid; overflow-wrap:anywhere; border:1px solid #dce7f3; border-radius:15px; padding:14px; margin:0 0 12px; background:#fff; box-shadow:0 3px 10px #305d8510; }
+#bankList .bank-item { display:inline-flex; width:100%; flex-direction:column; gap:9px; vertical-align:top; break-inside:avoid; overflow-wrap:anywhere; border:1px solid #dce7f3; border-radius:15px; padding:14px; margin:0 0 10px; background:#fff; box-shadow:0 3px 10px #305d8510; }
 .bank-prompt { font-weight:550; }
 .bank-prose { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.55; }
 .bank-preview .bank-prose { display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden; }
@@ -46,7 +46,7 @@
 .bank-answer > strong { font-size:12px;color:#416d98;display:block;margin-bottom:5px; }
 .bank-tags,.bank-actions { display:flex; flex-wrap:wrap;align-items:center;gap:6px; }
 .bank-tags .chip { max-width:100%;white-space:normal; }
- .bank-pager { clear:both; margin:12px 0 2px; }
+ .bank-pager { clear:both; margin:0; padding:8px 0 0; }
 @media(min-width:1100px) and (min-height:560px){.compose-bank{display:flex;flex-direction:column;overflow:hidden;} .bank-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding-right:4px;} }
 .bank-actions button { padding:6px 10px; font-size:12px; }
 .bank-actions [data-add] { color:var(--accent-dark); background:var(--accent-soft);font-weight:600; }
@@ -111,7 +111,9 @@
 .compose-editor{max-width:960px;margin:0 auto;}
 .compose-editor .editor-fields{grid-template-columns:1fr 1fr;}
 .bank-filter-panel .toolbar-filters{grid-template-columns:minmax(120px,1fr) minmax(120px,1fr) minmax(200px,1.5fr);}
-#bankList{columns:17rem 4;}
+#bankList{columns:17rem 3;column-fill:balance;}
+#bankList.bank-short{columns:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,17rem),1fr));align-items:start;gap:10px;}
+#bankList.bank-short .bank-item{margin-bottom:10px;}
 @media(max-width:500px){.compose-editor .editor-fields{grid-template-columns:1fr}.bank-filter-panel .toolbar-filters{grid-template-columns:1fr 1fr}.compose-segment{align-self:stretch}.compose-segment button{flex:1;min-width:0}.compose-editor{width:100%;}}
 </style>
 </head>

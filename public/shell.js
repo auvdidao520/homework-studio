@@ -38,9 +38,7 @@ const HS_NAV = [
     { key: 'notifications', href: '/notifications.html', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 17h14l-2-3v-3a5 5 0 0 0-10 0v3zM10 20h4"/></svg>', label: '通知' },
   ] },
   { block: '管理', items: [
-    { key: 'classes', href: '/classes.html', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 18c0-3 2-5 6-5s6 2 6 5M16 5a3 3 0 0 1 0 6M18 13c2 1 3 3 3 5"/></svg>', label: '班级管理' },
-    { key: 'criteria', href: '/criteria.html', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="m10 12 2 2 6-6"/></svg>', label: '判据管理' },
-  ] },
+    { key: 'classes', href: '/classes.html', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 18c0-3 2-5 6-5s6 2 6 5M16 5a3 3 0 0 1 0 6M18 13c2 1 3 3 3 5"/></svg>', label: '班级管理' },  ] },
 ];
 
 function hsSidebarHtml(active, extraHtml = '') {

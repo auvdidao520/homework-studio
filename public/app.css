@@ -264,8 +264,8 @@ button.primary-nav:hover { background: var(--accent-dark); }
 details.cause { border-top: 1px solid var(--line); padding: 10px 0 2px; }
 details.cause summary { cursor: pointer; font-weight: 600; font-size: 14px; padding: 2px 0 8px; list-style: none; }
 details.cause summary::-webkit-details-marker { display: none; }
-details.cause summary::before { content: "▸ "; color: var(--faint); }
-details.cause[open] summary::before { content: "▾ "; }
+details.cause summary::before { color: var(--faint); }
+
 .rep-answer {
   background: #fafafc; border: 1px solid var(--line); border-radius: var(--radius-sm);
   padding: 10px 12px; font-size: 14px; margin: 6px 0; display: flex; gap: 10px; align-items: flex-start;
@@ -446,8 +446,6 @@ body:has(#chatView:not([hidden])) .sidebar{overflow-x:hidden}
 #chatView details>summary{display:flex;align-items:center;gap:12px;min-height:40px;padding:5px 4px;list-style:none;cursor:pointer;line-height:1.5}
 #chatView details>summary::marker{content:""}
 #chatView details>summary::-webkit-details-marker{display:none}
-#chatView details>summary::before{content:"";flex:none;width:9px;height:9px;border-right:1.7px solid currentColor;border-top:1.7px solid currentColor;transform:rotate(45deg);transform-origin:center;transition:transform .16s ease}
-#chatView details[open]>summary::before{transform:rotate(135deg)}
 #chatView details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:6px}
 #chatView .turn-steps>summary{width:100%}
 @media(max-width:760px){
@@ -572,3 +570,24 @@ body.hs-student-page.hs-authenticated header.top { position: sticky; top: 12px; 
 
 .sidebar .hs-mobile-close { display: none; }
 @media(max-width:760px){body.hs-authenticated .sidebar .brand{gap:7px;padding-right:0}body.hs-authenticated .sidebar .hs-mobile-close{display:inline-flex;align-items:center;justify-content:center;width:29px;height:36px;flex:none;margin-left:auto;padding:0;background:#e3edf9;color:#365d85;border-radius:9px;font-size:22px}}
+
+/* Consistent thin-line disclosure and select chevrons; retain native controls and keyboard semantics. */
+details > summary { list-style:none; display:flex;align-items:center;gap:9px;cursor:pointer; }
+details > summary::marker { content:""; }
+details > summary::-webkit-details-marker { display:none; }
+details > summary::before,details.cause > summary::before { content:""; width:7px;height:7px;flex:none; border-right:1.6px solid currentColor;border-bottom:1.6px solid currentColor;transform:rotate(-45deg);transform-origin:center;transition:transform 160ms ease; }
+details[open] > summary::before,details.cause[open] > summary::before { transform:rotate(45deg); }
+details > summary:focus-visible { outline:2px solid var(--accent);outline-offset:3px;border-radius:5px; }
+select:not([multiple]),#chatView .chat-session-bar select:not([multiple]) { appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none'%3E%3Cpath d='m5 8 5 5 5-5' stroke='%2359718a' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 9px center;background-size:16px 16px;padding-right:30px; }
+select[multiple] { background-image:none; }
+@media(prefers-reduced-motion:reduce){details > summary::before{transition:none}}
+
+/* Use one viewport-anchored, non-repeating canvas across every long authenticated page. */
+body.hs-authenticated { background-attachment: fixed; background-repeat: no-repeat; background-size: 100% 100%; }
+body.hs-authenticated .shell > .sidebar { overflow-x:hidden; }
+body.hs-authenticated .sidebar .sb-resizer { right:0; }
+/* Remove platform scrollbar triangles; retain scrollable content and a visible thumb. */
+*::-webkit-scrollbar { width:8px;height:8px; }
+*::-webkit-scrollbar-track { background:transparent; }
+*::-webkit-scrollbar-thumb { background:#b6cbe1;border-radius:99px;border:2px solid transparent;background-clip:padding-box; }
+*::-webkit-scrollbar-button { display:none;width:0;height:0; }

@@ -32,19 +32,30 @@ function itemRow(it, i) {
   </div>`;
 }
 
+function updateMixStats(rows,countId,mixId,min=null){
+  $(countId).textContent='已选 '+rows.length+' 题'+(min===null?'':'（至少 '+min+' 题）');
+  $(mixId).innerHTML=DIFFS.map(d=>'<span class="difficulty-pill"><i></i>'+d+' <b>'+rows.filter(r=>r.difficulty===d).length+'</b></span>').join('');
+}
 function renderItems() {
-  $('itemsBox').innerHTML = items.map(itemRow).join('') || '<p class="muted">还没有题目：从右侧题库添加，或手编一题。</p>';
+  $('itemsBox').innerHTML = items.map(itemRow).join('') || '<p class="muted">还没有题目：从左侧题库添加，或手编一题。</p>';
   const min = quotas?.minItems ?? 8;
-  $('countLine').textContent = `已选 ${items.length} 题（下限 ${min} 题）`;
+  updateMixStats(items,'countLine','difficultyStats',min);
   $('itemsBox').querySelectorAll('.qrow').forEach((row) => {
     const i = Number(row.dataset.i);
     row.querySelectorAll('[data-f]').forEach((el) => {
-      el.onchange = () => { items[i][el.dataset.f] = el.value; };
+      el.onchange = () => { items[i][el.dataset.f] = el.value; updateMixStats(items,'countLine','difficultyStats',quotas?.minItems??8); };
     });
     row.querySelector('[data-act="del"]').onclick = () => { items.splice(i, 1); renderItems(); };
   });
 }
 
+function renderBankPrompt(value,preview=false) {
+ const text=String(value??''),lines=text.split(/\r?\n/);const fence=String.fromCharCode(96).repeat(3);
+ const codeAt=lines.findIndex(line=>line.startsWith(fence)||/^(?:\s{2,}\S|(?:for|while|if|elif|else|def|return|print)\b|[A-Za-z_]\w*(?:\[[^\]]+\])?\s*=(?!=))/.test(line));
+ if(codeAt<0)return '<div class="bank-prose">'+hsEsc(text)+'</div>';
+ const prose=lines.slice(0,codeAt).join('\n'),code=lines.slice(codeAt).filter(line=>!line.startsWith(fence)).join('\n');
+ return (prose?'<div class="bank-prose">'+hsEsc(prose)+'</div>':'')+'<pre class="bank-code'+(preview?' preview':'')+'"><code>'+hsEsc(code)+'</code></pre>';
+}
 async function loadBank() {
   const qs = new URLSearchParams();
   if ($('bankUnit').value) qs.set('unit', $('bankUnit').value);
@@ -55,9 +66,10 @@ async function loadBank() {
     $('bankUnit').innerHTML = '<option value="">全部单元</option>' + units.map((u) => `<option>${hsEsc(u)}</option>`).join('');
     $('bankUnit').dataset.filled = '1';
   }
+  $('bankCount').textContent=questions.length+' 道题';
   $('bankList').innerHTML = questions.map((q) => `<div class="bank-item">
-      <div class="bank-prompt">${hsEsc(q.prompt)}</div>
-      ${q.hint ? `<div class="muted">提示：${hsEsc(q.hint)}</div>` : ''}
+      <div class="bank-prompt bank-preview">${renderBankPrompt(q.prompt,true)}</div>
+<details class="bank-detail"><summary>题目详情</summary><div class="bank-full">${renderBankPrompt(q.prompt)}${q.hint?`<div class="muted">提示：${hsEsc(q.hint)}</div>`:''}${q.referenceAnswer?`<div class="bank-answer"><strong>教师参考答案</strong>${renderBankPrompt(q.referenceAnswer)}</div>`:''}</div></details>
       <div class="bank-tags">
         <span class="chip plain">${hsEsc(q.unit)}</span><span class="chip plain">${hsEsc(q.itemType)}</span>
         <span class="chip plain">${hsEsc(q.difficulty)}</span>
@@ -72,11 +84,12 @@ async function loadBank() {
   $('bankList').querySelectorAll('[data-add]').forEach((b) => {
     b.onclick = () => {
       const q = questions.find((x) => x.id === b.dataset.add);
-      items.push({
+      const row={
         prompt: q.prompt, itemType: q.itemType, difficulty: q.difficulty,
         examMethod: q.examMethod || '', hint: q.hint || '', referenceAnswer:q.referenceAnswer||'', variantKey: 'base', goalId: '',
-      });
-      renderItems();
+      };
+      if(editingDraft){if(savingContent||publishing)return;draftRows.push(row);markDraftDirty();renderDraftRows();}else{items.push(row);renderItems();}
+      hsToast('已添加到当前卷面');
     };
   });
   // 题库管理（I-31）：编辑回填下方表单；删除两步确认（与草稿删除同式）
@@ -105,6 +118,7 @@ let bankEditing = null;
 function fillBankForm(q) {
   if (!q) return;
   bankEditing = q.id;
+  $('bankForm').open=true;
   $('bankFormTitle').textContent = '编辑题目';
   $('bankFUnit').value = q.unit || '';
   $('bankFPrompt').value = q.prompt || '';
@@ -155,7 +169,7 @@ async function loadDrafts() {
       </div>
       ${d.status === 'draft' ? `<div style="margin-top:8px"><button class="secondary" data-open="${d.id}">打开</button> <button class="secondary" data-del="${d.id}">删除</button></div>` : ''}
     </div>`).join('') || '<p class="muted">暂无草稿。</p>';
-  $('draftList').querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => openDraft(b.dataset.open).catch(e=>hsToast('打开草稿失败：'+e.message)); });
+  $('draftList').querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => { $('draftPanel').open=false;return openDraft(b.dataset.open).catch(e=>hsToast('打开草稿失败：'+e.message)); }; });
   // 草稿删除（I-32）：两步确认（首击改文案，再击执行），已发布草稿无删除入口
   $('draftList').querySelectorAll('[data-del]').forEach((b) => {
     b.onclick = async () => {
@@ -347,6 +361,7 @@ async function loadRevisionProposal(id) {
   }
 }
 function renderDraftRows() {
+  updateMixStats(draftRows,'draftCountLine','draftDifficultyStats');
   $('detailItems').innerHTML=draftRows.map((it,i)=>`<div class="qrow" data-draft-row="${i}">
     <strong>题目 ${i+1}</strong>
     ${aiRevisionEnabled&&it.id?`<label><input type="checkbox" data-ai-revision-item value="${hsEsc(it.id)}" style="width:auto"> 交给 AI 提出修改建议</label>`:''}
@@ -366,7 +381,7 @@ function renderDraftRows() {
     for(const control of row.querySelectorAll('[data-draft-field]')){
       const key=control.dataset.draftField;
       if(control.tagName.toLowerCase()==='select')control.value=draftRows[i][key]||'';
-      control.oninput=control.onchange=()=>{draftRows[i][key]=control.value;markDraftDirty();};
+      control.oninput=control.onchange=()=>{draftRows[i][key]=control.value;markDraftDirty();updateMixStats(draftRows,'draftCountLine','draftDifficultyStats');};
     }
     row.querySelector('[data-draft-delete]').onclick=()=>{draftRows.splice(i,1);markDraftDirty();renderDraftRows();};
   }
@@ -419,24 +434,48 @@ async function openDraft(id) {
 }
 
 function renderCompose() {
-  $('composeRoot').innerHTML = `<div class="cols">
-      <div>
-        <div class="card" id="editorCard">
+  $('composeRoot').innerHTML = `<div class="compose-toolbar card"><div class="toolbar-heading"><strong>题库筛选</strong><span id="bankCount" class="muted"></span></div><div class="toolbar-filters"><select id="bankUnit"><option value="">全部单元</option></select>
+          <select id="bankDiff"><option value="">全部难度</option>${DIFFS.map((d) => `<option>${d}</option>`).join('')}</select>
+          <input id="bankQ" placeholder="关键词" aria-label="题目搜索">
+        </div><div class="toolbar-tools"><details class="toolbar-disclosure" id="draftPanel"><summary>草稿记录</summary><div class="toolbar-pop"><h3>草稿与发布记录</h3><div id="draftList"></div></div></details><details class="toolbar-disclosure quota-settings" id="quotaSettings">
+          <summary>配额设置</summary>
+          <div class="toolbar-pop"><h3>班级默认出题配额</h3><div id="quotaRoot"></div></div>
+        </details>
+        </div></div><div class="compose-cols"><section class="compose-bank" aria-label="题库主区"><div class="bank-heading"><div><h2>题库</h2><p class="muted">选择题目并加入当前卷面</p></div></div><details class="bank-form card" id="bankForm"><summary>＋ 新增个人题目 / 编辑题目</summary><div class="bank-form-body">
+          <h4 style="margin:0 0 8px;font-size:14px" id="bankFormTitle">新增题目</h4>
+          <input id="bankFUnit" placeholder="单元（如 函数与极限）" style="width:100%;margin-bottom:6px">
+          <textarea id="bankFPrompt" placeholder="题面" style="width:100%;min-height:52px"></textarea>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+            <select id="bankFType">${TYPES.map((t) => `<option>${t}</option>`).join('')}</select>
+            <select id="bankFDiff">${DIFFS.map((d) => `<option>${d}</option>`).join('')}</select>
+            <input id="bankFExam" placeholder="考法（难题必填）" style="width:150px">
+          </div>
+          <input id="bankFHint" placeholder="提示（分层支持，学生可见；可空）" style="width:100%;margin-top:6px">
+          <textarea id="bankFAnswer" placeholder="教师参考答案（学生不可见；可空）" style="width:100%;margin-top:6px;min-height:52px"></textarea>
+          <div style="display:flex;gap:8px;margin-top:8px">
+            <button id="bankFSave">保存到题库</button>
+            <button class="secondary" id="bankFCancel" style="display:none">取消编辑</button>
+          </div>
+          <div class="muted" id="bankFMsg" style="margin-top:6px"></div>
+        </div></details><div id="bankList"></div></section><aside class="compose-editor" aria-label="组卷编辑区"><div class="card compose-editor-card" id="editorCard">
+<div class="editor-title"><span>组卷编辑器</span><span class="editor-badge">新草稿</span></div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <input id="titleIn" placeholder="作业标题" style="flex:2;min-width:180px">
             <input id="unitIn" placeholder="单元（如 函数与极限）" style="flex:1;min-width:140px">
           </div>
-          <div id="itemsBox" style="margin-top:12px"></div>
-          <div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap">
+          <div class="editor-unit-actions"><button class="ghost small" id="criteriaBtn" type="button" title="新标签打开，保留当前组卷内容">评价规则与目标 →</button></div>
+<div class="editor-stats"><strong id="countLine"></strong><div id="difficultyStats" class="difficulty-stats"></div></div>
+<div id="itemsBox" class="editor-items"></div>
+          <div class="editor-actions">
             <button class="secondary" id="addBlank">＋ 手编一题</button>
-            <span class="muted" id="countLine"></span>
+
             <span style="flex:1"></span>
             <button id="saveDraft">存草稿</button>
           </div>
           <div class="muted" id="saveMsg" style="margin-top:6px"></div>
         </div>
-        <div class="card" id="detailCard" style="display:none">
-          <h3 style="margin-top:0;font-size:16px" id="detailTitle"></h3>
+        <div class="card compose-editor-card" id="detailCard" style="display:none">
+          <div class="editor-title"><span id="detailTitle"></span><span class="editor-badge">已存草稿</span></div><div class="editor-stats"><strong id="draftCountLine"></strong><div id="draftDifficultyStats" class="difficulty-stats"></div></div>
           <label>作业标题 <input id="editDraftTitle" style="width:100%"></label>
           <div id="detailItems"></div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0">
@@ -463,7 +502,7 @@ function renderCompose() {
             <button id="recommendLoad" class="secondary small">获取分层建议</button>
           </div>
           <div id="recipientList"></div>
-          <div style="display:flex;gap:8px;margin-top:6px">
+          <div class="editor-actions">
             <button id="publishBtn">预览发布</button>
             <button class="secondary" id="backBtn">返回</button>
           </div>
@@ -475,42 +514,7 @@ function renderCompose() {
             </div>
           </div>
         </div>
-        <details class="card quota-settings" id="quotaSettings" style="margin-top:14px">
-          <summary>高级设置 · 班级默认出题配额</summary>
-          <div id="quotaRoot"></div>
-        </details>
-        <div class="card" style="margin-top:14px">
-          <h3 style="margin-top:0;font-size:16px">草稿</h3>
-          <div id="draftList"></div>
-        </div>
-      </div>
-      <div class="card">
-        <h3 style="margin-top:0;font-size:16px">题库</h3>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-          <select id="bankUnit"><option value="">全部单元</option></select>
-          <select id="bankDiff"><option value="">全部难度</option>${DIFFS.map((d) => `<option>${d}</option>`).join('')}</select>
-          <input id="bankQ" placeholder="关键词" style="width:110px">
-        </div>
-        <div id="bankList"></div>
-        <div style="border-top:1px solid var(--line);margin-top:12px;padding-top:10px">
-          <h4 style="margin:0 0 8px;font-size:14px" id="bankFormTitle">新增题目</h4>
-          <input id="bankFUnit" placeholder="单元（如 函数与极限）" style="width:100%;margin-bottom:6px">
-          <textarea id="bankFPrompt" placeholder="题面" style="width:100%;min-height:52px"></textarea>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
-            <select id="bankFType">${TYPES.map((t) => `<option>${t}</option>`).join('')}</select>
-            <select id="bankFDiff">${DIFFS.map((d) => `<option>${d}</option>`).join('')}</select>
-            <input id="bankFExam" placeholder="考法（难题必填）" style="width:150px">
-          </div>
-          <input id="bankFHint" placeholder="提示（分层支持，学生可见；可空）" style="width:100%;margin-top:6px">
-          <textarea id="bankFAnswer" placeholder="教师参考答案（学生不可见；可空）" style="width:100%;margin-top:6px;min-height:52px"></textarea>
-          <div style="display:flex;gap:8px;margin-top:8px">
-            <button id="bankFSave">保存到题库</button>
-            <button class="secondary" id="bankFCancel" style="display:none">取消编辑</button>
-          </div>
-          <div class="muted" id="bankFMsg" style="margin-top:6px"></div>
-        </div>
-      </div>
-    </div>`;
+        </aside></div>`;
     $('bankFSave').onclick = async () => {
       const body = {
         unit: $('bankFUnit').value.trim(), prompt: $('bankFPrompt').value,
@@ -537,6 +541,7 @@ function renderCompose() {
       items.push({ prompt: '', itemType: '计算', difficulty: '基础', examMethod: '', hint: '', variantKey: 'base', goalId: '' });
       renderItems();
     };
+    $('criteriaBtn').onclick=()=>{const unit=$('unitIn').value.trim();if(!unit){hsToast('请先填写本次作业的单元');return;}window.open('/criteria.html?unit='+encodeURIComponent(unit),'_blank','noopener');};
     $('unitIn').onchange = loadContext;
     $('saveDraft').onclick = async () => {
       if(savingNewDraft)return;
@@ -630,7 +635,7 @@ function renderCompose() {
     for (const id of ['bankUnit', 'bankDiff']) $(id).onchange = loadBank;
     $('bankQ').oninput = loadBank;
     renderItems();
-    quotaEditor=hsMountQuotaForm($('quotaRoot'),{getClassId:()=>classId,onChanged:q=>{quotas=q;$('countLine').textContent='已选 '+items.length+' 题（至少 '+q.minItems+' 题）';}});
+    quotaEditor=hsMountQuotaForm($('quotaRoot'),{getClassId:()=>classId,onChanged:q=>{quotas=q;updateMixStats(items,'countLine','difficultyStats',q.minItems);}});
     quotaEditor.load();
     loadBank();
     loadContext();

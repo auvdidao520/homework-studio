@@ -6,34 +6,84 @@
 <title>出题 · 分层作业</title>
 <link rel="stylesheet" href="/app.css">
 <style>
-  .page#wrap { max-width: 100rem; }
-  #composeRoot { container-type: inline-size; }
-  .cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
-  @container (min-width: 62rem) {
-    .cols { grid-template-columns: minmax(21rem, .8fr) minmax(0, 1.4fr); }
-    @media (min-height: 460px) {
-      .cols > :first-child {
-        position: sticky;
-        top: 76px;
-        max-height: calc(100vh - 88px);
-        max-height: calc(100dvh - 88px);
-        min-width: 0;
-        overflow-y: auto;
-        scroll-padding-block: 8px;
-      }
-    }
-  }
-  .qrow { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
-  .qrow textarea { width: 100%; min-height: 52px; }
-  .qmeta { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
-  .qmeta select, .qmeta input { width: auto; }
-  #bankList { columns: 16rem 3; column-gap: 12px; }
-  #bankList .bank-item { display: inline-flex; width: 100%; flex-direction: column; gap: 8px; vertical-align: top; break-inside: avoid; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin: 0 0 12px; }
-  .bank-tags, .bank-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  .bank-tags .chip { max-width: 100%; white-space: normal; }
-  .bank-actions button { padding: 5px 10px; }
-  .bank-actions [data-add] { color: var(--accent-dark); background: var(--accent-soft); }
-  .bank-prompt { font-weight: 600; white-space: pre-wrap; } #tierPreview li { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.page#wrap { max-width:none; padding:18px 18px 16px; }
+#wrap .page-head { margin:0 0 12px; }
+#wrap .page-head h1 { margin:0;font-size:22px;color:#24415e; }
+#composeRoot { container-type:inline-size; display:flex; flex-direction:column; min-height:0; gap:14px; }
+.compose-toolbar { position:relative; z-index:12; display:flex; gap:12px; align-items:center; padding:12px 14px; border-color:#d7e6f4; background:#ffffffef; border-radius:15px; }
+.toolbar-heading { display:flex; flex-direction:column; flex:none; font-size:14px;white-space:nowrap;color:#294761; }
+.toolbar-filters { display:flex; gap:8px; flex:1; min-width:0; align-items:center; }
+.toolbar-filters select { width:auto; max-width:38%;min-width:90px; }
+.toolbar-filters #bankQ { flex:1; min-width:100px; }
+.toolbar-tools { display:flex; gap:7px; flex:none; align-items:center; }
+.toolbar-disclosure { position:relative; }
+.toolbar-disclosure > summary { padding:8px 10px; border:1px solid #d8e6f4; border-radius:10px; background:#eef5fd; color:#285c8c; white-space:nowrap; font-size:13px; }
+.toolbar-disclosure[open] > summary { background:#dceeff; }
+.toolbar-pop { position:absolute; top:calc(100% + 8px); right:0; width:min(410px,88vw); max-height:60vh; overflow:auto; padding:14px; background:#fff; border:1px solid #d5e5f5; border-radius:14px; box-shadow:0 12px 32px #325b8330; z-index:15; }
+.toolbar-pop h3 { font-size:16px; margin:0 0 12px; }
+.compose-cols { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(350px,.85fr); gap:14px; min-height:0; }
+.compose-bank,.compose-editor { min-width:0; }
+.compose-bank { padding:0 2px; }
+.bank-heading { display:flex; align-items:center; justify-content:space-between; margin:2px 0 10px; }
+.bank-heading h2 { font-size:20px; margin:0; color:#294761; }
+.bank-heading p { margin:4px 0 0; }
+.bank-form { margin-bottom:12px; padding:10px 14px; border-color:#d9e7f4; }
+.bank-form > summary { font-weight:600;color:#275e91; }
+.bank-form-body { padding-top:12px; }
+#bankList { columns:15.5rem 3; column-gap:12px; }
+#bankList .bank-item { display:inline-flex; width:100%; flex-direction:column; gap:9px; vertical-align:top; break-inside:avoid; overflow-wrap:anywhere; border:1px solid #dce7f3; border-radius:15px; padding:14px; margin:0 0 12px; background:#fff; box-shadow:0 3px 10px #305d8510; }
+.bank-prompt { font-weight:550; }
+.bank-prose { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.55; }
+.bank-preview .bank-prose { display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden; }
+.bank-code { font:12px/1.55 ui-monospace,Consolas,"Courier New",monospace; white-space:pre; overflow:auto; padding:10px 12px; margin:8px 0 0; background:#f4f7fb; color:#24415e; border:1px solid #e1eaf5; border-radius:9px; tab-size:4; max-width:100%; font-weight:400; }
+.bank-code.preview { max-height:81px; overflow:hidden; }
+.bank-code code { font:inherit; white-space:inherit; }
+.bank-detail { border-top:1px solid #e6edf5; padding-top:7px; }
+.bank-detail summary { font-size:12px;color:#326da3; }
+.bank-full { padding:8px 0 0; font-size:13px; }
+.bank-answer { background:#f7faff; border-radius:9px; padding:9px;margin-top:8px; }
+.bank-answer > strong { font-size:12px;color:#416d98;display:block;margin-bottom:5px; }
+.bank-tags,.bank-actions { display:flex; flex-wrap:wrap;align-items:center;gap:6px; }
+.bank-tags .chip { max-width:100%;white-space:normal; }
+.bank-actions button { padding:6px 10px; font-size:12px; }
+.bank-actions [data-add] { color:var(--accent-dark); background:var(--accent-soft);font-weight:600; }
+.compose-editor-card { border:1px solid #d8e5f2; border-radius:16px; padding:16px; background:#fff; box-shadow:0 6px 20px #305d8510; }
+.editor-title { display:flex; justify-content:space-between; align-items:center;gap:8px; color:#294761; font-size:17px;font-weight:700;margin-bottom:14px; }
+.editor-title > span:first-child { overflow-wrap:anywhere; min-width:0; }
+.editor-badge { flex:none;font-size:11px; font-weight:600; background:#e9f3ff; color:#326da3; border-radius:99px;padding:5px 9px; }
+.editor-unit-actions { display:flex;justify-content:flex-end;margin:2px 0 8px; }
+.editor-stats { border:1px solid #dce9f5; border-radius:11px; background:#f7fbff;padding:10px 12px;margin:10px 0; }
+.editor-stats strong { font-size:14px; color:#2c577c; }
+.difficulty-stats { display:flex; flex-wrap:wrap;gap:7px; margin-top:7px; }
+.difficulty-pill { display:inline-flex;align-items:center;gap:5px; border-radius:7px; color:#4d6580; background:#fff;padding:4px 7px; border:1px solid #e0e9f3; font-size:12px; }
+.difficulty-pill i { height:7px;width:7px;border-radius:50%;background:#76ade8; }
+.difficulty-pill:nth-child(2) i { background:#a49bd7; }
+.difficulty-pill:nth-child(3) i { background:#d29c68; }
+.editor-items { min-height:60px; margin-top:12px; }
+.editor-actions { display:flex; gap:8px; align-items:center;flex-wrap:wrap; padding:12px 0 3px; position:sticky; bottom:0; background:#fff; z-index:2; border-top:1px solid #dbe7f2; }
+.qrow { border:1px solid #dce7f3; border-radius:11px;padding:10px 12px;margin-bottom:10px;background:#fff; }
+.qrow textarea { width:100%; min-height:64px; font-family:ui-monospace,Consolas,"Microsoft YaHei",monospace; line-height:1.55; }
+.qmeta { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+.qmeta select,.qmeta input { width:auto; max-width:100%; }
+#tierPreview li { white-space:pre-wrap;overflow-wrap:anywhere; }
+@media(min-width:1100px) and (min-height:560px) {
+ body.hs-authenticated:has(#composeRoot) .main-col { height:100vh;height:100dvh; min-height:0; overflow:hidden; }
+ .page#wrap { display:flex; flex-direction:column; flex:1; min-height:0; }
+ #composeRoot { flex:1; }
+ .compose-cols { flex:1; min-height:0; overflow:hidden; }
+ .compose-bank,.compose-editor { overflow-y:auto; height:100%; min-height:0; overscroll-behavior:contain; padding-bottom:4px; }
+ .compose-editor { padding-right:3px; }
+}
+@container(max-width:900px) {
+ .compose-toolbar{flex-wrap:wrap;}
+ .toolbar-heading{flex-basis:100%;flex-direction:row;gap:10px;align-items:center}
+ .toolbar-tools{margin-left:auto;}
+ .compose-cols{grid-template-columns:minmax(0,1fr) minmax(310px,.95fr);}
+}
+@media(max-width:900px){ .compose-cols{grid-template-columns:minmax(0,1fr)}.compose-toolbar{flex-wrap:wrap;}.toolbar-filters{flex-basis:100%;flex-wrap:wrap}.toolbar-filters #bankQ{min-width:120px}.toolbar-tools{margin-left:0}.toolbar-pop{left:0;right:auto;width:min(410px,calc(100vw - 64px))}.compose-editor{order:-1}.editor-actions{position:static} }
+@media(max-width:500px){.page#wrap{padding:12px 10px 28px}.compose-toolbar{padding:10px}.toolbar-filters select{max-width:none;flex:1}.toolbar-filters #bankQ{flex-basis:100%}.compose-editor-card{padding:12px} }
+
 </style>
 </head>
 <body>
@@ -47,7 +97,7 @@
     <div id="gate"></div>
     <div class="page" id="wrap" hidden>
       <div class="page-head">
-        <div><h1>出题</h1></div>
+        <div><h1>组卷工作台</h1></div>
         <div class="task-class-scope" id="taskClassScope" hidden></div>
       </div>
       <div id="composeRoot"></div>

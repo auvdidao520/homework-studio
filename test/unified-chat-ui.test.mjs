@@ -41,10 +41,10 @@ await ev(()=>loadHistory(true,true));assert(await ev(()=>document.querySelector(
 assert.equal(await ev(()=>document.querySelector('#clarifyTarget')),null);
 await sendText('给二班生成练习');const b=(await post('poll',{})).event;assert(b&&b.text.includes('二班'));
 await sendText('给三班生成练习');assert.equal((await post('poll',{})).event,null,'_core fence_');
-db.prepare('UPDATE vika_jobs SET first_delivered_at=? WHERE id=?').run(Date.now()-6*60*1000,b.id);
+await post('reply',{id:b.id,key:'b-save',text:JSON.stringify({tool:'homework_build',action:'save_draft',params:{title:'二班草稿测试',unit:'测试',items}})});
 const cjob=(await post('poll',{})).event;assert(cjob&&cjob.text.includes('三班'));assert.notEqual(b.conversationId,cjob.conversationId);
 await post('reply',{id:cjob.id,key:'c-save',text:JSON.stringify({tool:'homework_build',action:'save_draft',params:{title:'三班草稿测试',unit:'测试',items}})});
-await post('reply',{id:b.id,key:'b-save-late',text:JSON.stringify({tool:'homework_build',action:'save_draft',params:{title:'二班草稿测试',unit:'测试',items}})});
+await post('reply',{id:b.id,key:'b-save',text:JSON.stringify({tool:'homework_build',action:'save_draft',params:{title:'二班草稿测试',unit:'测试',items}})});
 await ev(()=>loadHistory(true,true));await waitFor(()=>document.querySelectorAll('#messages button').length>=2);
 const cards=await ev(()=>[...document.querySelectorAll('.chat-turn')].filter(t=>t.querySelector('button')).map(t=>({badge:t.querySelector('.chat-target-badge')?.textContent,text:t.textContent})));assert(cards.some(x=>x.badge==='二班'&&x.text.includes('二班草稿测试')));assert(cards.some(x=>x.badge==='三班'&&x.text.includes('三班草稿测试')));
 await ev(()=>[...document.querySelectorAll('.chat-turn')].find(t=>t.querySelector('.chat-target-badge')?.textContent==='三班'&&t.textContent.includes('三班草稿测试')).querySelector('button').onclick());

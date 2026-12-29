@@ -189,7 +189,7 @@ function studentDetail(ctx, { studentId, assignmentId }) {
       const corrections = db.prepare('SELECT * FROM corrections WHERE answer_id = ? ORDER BY created_at').all(ans.id);
       return {
         submissionId:sub.id, kind: sub.kind, receivedAt: sub.received_at, answerId: ans.id, text: ans.text,
-        judgment: j ? { verdict: j.verdict, cause: j.cause, source: j.source, evidenceQuote: j.evidence_quote } : null,
+        judgment: j ? { id:j.id, verdict: j.verdict, cause: j.cause, source: j.source, evidenceQuote: j.evidence_quote } : null,
         corrections: corrections.map((c) => ({ verdict: c.verdict, reason: c.reason, at: c.created_at })),
       };
     }).filter(Boolean);
@@ -198,8 +198,8 @@ function studentDetail(ctx, { studentId, assignmentId }) {
   return { assignmentId: a.id, studentId, variantKey: rec.variant_key, items: detailItems };
 }
 
-function correct(ctx, { answerId, verdict, reason = '' }) {
-  return applyTeacherCorrection(ctx.db, { teacherId: ctx.actor.id, answerId, verdict, reason });
+function correct(ctx, { answerId, verdict, reason = '',expectedJudgmentId }) {
+  return applyTeacherCorrection(ctx.db, { teacherId: ctx.actor.id,classId:ctx.classId, answerId, verdict, reason,expectedJudgmentId });
 }
 
 function learning(ctx, { studentId, goalId } = {}) {

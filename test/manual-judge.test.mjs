@@ -157,3 +157,22 @@ test('J6 手判后仍可用改判改结论，更正链 +1 且判断变教师改�
     assert.equal(round.corrections[0].reason, '复核后成立');
   } finally { fx.server.close(); }
 });
+
+test('CAS initial manual judgment allows null exactly once; notification failure rolls all state back',async()=>{
+  const fx=await fixture();
+  try{
+    const body={classId:fx.cls.id,answerId:fx.answerId,verdict:'wrong',cause:'synthetic',expectedJudgmentId:null};
+    const state=()=>({judgments:fx.db.prepare('SELECT count(*) n FROM judgments').get().n,notifications:fx.db.prepare('SELECT count(*) n FROM notifications').get().n,task:fx.db.prepare('SELECT status FROM ai_tasks WHERE answer_id=?').get(fx.answerId).status});
+    const before=state();
+    fx.db.exec("CREATE TRIGGER fail_judgment_notification BEFORE INSERT ON notifications WHEN NEW.type='judgment_done' BEGIN SELECT RAISE(ABORT,'test notification failure'); END;");
+    assert.equal((await call(fx.base,'POST','/api/teacher/judge',fx.tok1,body)).status,500);
+    assert.deepEqual(state(),before);
+    fx.db.exec('DROP TRIGGER fail_judgment_notification');
+    const results=await Promise.all([call(fx.base,'POST','/api/teacher/judge',fx.tok1,body),call(fx.base,'POST','/api/teacher/judge',fx.tok1,{...body,verdict:'correct'})]);
+    assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
+    const winner=results.find(r=>r.status===200).data;
+    assert.equal(winner.judgment.id,winner.judgmentId);
+    assert.deepEqual(state(),{judgments:before.judgments+1,notifications:before.notifications+1,task:'done'});
+    assert.equal((await call(fx.base,'GET',detailPath(fx),fx.tok1)).data.items[0].currentRound.judgment.id,winner.judgmentId);
+  }finally{fx.server.closeAllConnections();fx.server.close();fx.db.close();}
+});

@@ -85,3 +85,46 @@ test('C2 改判入口：他人作业改判被拒（forbidden）且不落库', as
     assert.equal(after.items[0].rounds.at(-1).corrections.length, 0);
   } finally { fx.server.close(); }
 });
+
+test('CAS correction conflicts never mutate judgments, notifications or cross-class records',async()=>{
+  const fx=await fixture();
+  try{
+    const path=`/api/teacher/student-detail?classId=${fx.cls.id}&studentId=${fx.s1.id}&assignmentId=${fx.pub.assignmentId}`;
+    const current=(await call(fx.base,'GET',path,fx.tok1)).data.items[0].currentRound;
+    assert.equal(current.judgment.source,'auto');
+    assert.ok(current.judgment.id);
+    const body={classId:fx.cls.id,answerId:current.answerId,expectedJudgmentId:current.judgment.id,verdict:'correct',reason:'revision'};
+    const counts=()=>['judgments','corrections','notifications','ai_tasks'].map(t=>fx.db.prepare('SELECT count(*) n FROM '+t).get().n);
+    const before=counts();
+    const other=A.createClass(fx.db,fx.t.id,'另一班');
+    assert.equal((await call(fx.base,'POST','/api/teacher/correct',fx.tok1,{...body,classId:other.id})).status,403);
+    assert.equal((await call(fx.base,'POST','/api/teacher/correct',fx.tok2,body)).status,403);
+    assert.equal((await call(fx.base,'POST','/api/teacher/correct',fx.tok1,{...body,expectedJudgmentId:null})).status,409);
+    assert.equal((await call(fx.base,'POST','/api/teacher/correct',fx.tok1,{...body,expectedJudgmentId:[] })).status,400);
+    assert.deepEqual(counts(),before);
+    fx.db.exec("CREATE TRIGGER fail_first_correction BEFORE INSERT ON notifications WHEN NEW.type='judgment_corrected' BEGIN SELECT RAISE(ABORT,'first correction failure'); END;");
+    assert.equal((await call(fx.base,'POST','/api/teacher/correct',fx.tok1,body)).status,500);
+    assert.deepEqual(counts(),before);
+    assert.equal(fx.db.prepare('SELECT superseded FROM judgments WHERE id=?').get(current.judgment.id).superseded,0);
+    fx.db.exec('DROP TRIGGER fail_first_correction');
+    // Both clients submit the same visible baseline; exactly one may win.
+    const results=await Promise.all([call(fx.base,'POST','/api/teacher/correct',fx.tok1,body),call(fx.base,'POST','/api/teacher/correct',fx.tok1,{...body,verdict:'partial'})]);
+    assert.deepEqual(results.map(x=>x.status).sort(),[200,409]);
+    assert.equal(results.find(x=>x.status===409).data.code,'stale_judgment');
+    const winner=results.find(x=>x.status===200).data;
+    assert.equal(winner.judgment.id,winner.judgmentId);
+    assert.equal(winner.correctedFrom,current.judgment.id);
+    const after=counts();
+    assert.deepEqual(after,[before[0]+1,before[1]+1,before[2]+1,before[3]]);
+    assert.equal(fx.db.prepare('SELECT superseded FROM judgments WHERE id=?').get(current.judgment.id).superseded,1);
+    const latest=(await call(fx.base,'GET',path,fx.tok1)).data.items[0].currentRound;
+    assert.equal(latest.judgment.id,winner.judgmentId);
+    // Notification failure is inside the same transaction: do not persist any
+    // new correction, effective judgment or notification.
+    fx.db.exec("CREATE TRIGGER fail_correction_notification BEFORE INSERT ON notifications WHEN NEW.type='judgment_corrected' BEGIN SELECT RAISE(ABORT,'test notification failure'); END;");
+    const failed=await call(fx.base,'POST','/api/teacher/correct',fx.tok1,{...body,expectedJudgmentId:winner.judgmentId});
+    assert.equal(failed.status,500);
+    assert.deepEqual(counts(),after);
+    assert.equal((await call(fx.base,'GET',path,fx.tok1)).data.items[0].currentRound.judgment.id,winner.judgmentId);
+  }finally{fx.server.closeAllConnections();fx.server.close();fx.db.close();}
+});

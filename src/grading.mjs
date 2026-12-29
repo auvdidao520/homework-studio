@@ -104,30 +104,46 @@ function insertTeacherJudgment(db, { answerId, verdict, cause, criteriaVersionId
 
 // 教师手判（I-27）：尚无判断的作答的首次判断。不写更正链——
 // 更正链只记录对已有判断的改判；手判后迟到的自动判断不得落库。
-function manualJudge(ctx, { answerId, verdict, cause = '' }) {
-  const db = ctx.db;
-  const answer = db.prepare(
-    `SELECT an.*, s.assignment_id, s.student_id FROM answers an JOIN submissions s ON s.id = an.submission_id WHERE an.id = ?`,
-  ).get(answerId);
-  if (!answer) throw new ToolError('not_found', '作答不存在');
-  const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(answer.assignment_id);
-  if (assignment.teacher_id !== ctx.actor.id) throw new ToolError('forbidden', '无权评判他人作业的作答');
-  if (getEffectiveJudgment(db, answerId)) {
-    throw new ToolError('invalid_state', '该作答已有判断，请用改判');
-  }
-  const problems = [];
-  if (!['correct', 'wrong', 'partial', 'unjudgeable'].includes(verdict)) problems.push(`结论 ${verdict} 不在枚举内`);
-  if (!answer.text.trim()) problems.push('空白作答不进批改管线');
-  if (verdict !== 'correct' && !String(cause).trim()) problems.push('非 correct 结论须带错因说明');
-  if (String(cause).length > MAX_CAUSE_LENGTH) problems.push(`错因说明超过 ${MAX_CAUSE_LENGTH} 字`);
-  if (problems.length) throw new ToolError('invalid_params', problems.join('；'));
-
-  const jid = insertTeacherJudgment(db, {
-    answerId, verdict, cause: String(cause), criteriaVersionId: assignment.criteria_version_id,
-  });
-  finishTask(db, answerId);
-  notifyJudgmentDone(db, answer, assignment);
-  return { judgmentId: jid, verdict };
+// CAS is optional for older trusted callers. When present, it must compare
+// against the actual current effective judgment inside the write transaction.
+function verifyExpectedJudgment(expectedJudgmentId,prev){
+  if(expectedJudgmentId===undefined)return;
+  if(expectedJudgmentId!==null&&(typeof expectedJudgmentId!=='string'||!expectedJudgmentId.length||expectedJudgmentId.length>128))
+    throw new ToolError('invalid_params','expectedJudgmentId 必须为有效判据 ID 或 null');
+  if(expectedJudgmentId!==(prev?.id??null))throw new ToolError('stale_judgment','判定已变化，请刷新并核对后重新提交');
+}
+function teacherJudgmentTarget(db,teacherId,classId,answerId){
+  const answer=db.prepare(`SELECT an.*,s.assignment_id,s.student_id FROM answers an JOIN submissions s ON s.id=an.submission_id WHERE an.id=?`).get(answerId);
+  if(!answer)throw new ToolError('not_found','作答不存在');
+  const assignment=db.prepare(`SELECT a.* FROM assignments a JOIN classes c ON c.id=a.class_id AND c.teacher_id=a.teacher_id WHERE a.id=? AND a.teacher_id=?`).get(answer.assignment_id,teacherId);
+  if(!assignment||(classId!=null&&classId!==assignment.class_id))throw new ToolError('forbidden','无权评判该班级作答');
+  return {answer,assignment};
+}
+function judgmentView(db,answerId){
+  const j=getEffectiveJudgment(db,answerId);
+  return j?{id:j.id,verdict:j.verdict,cause:j.cause,source:j.source,evidenceQuote:j.evidence_quote}:null;
+}
+function manualJudge(ctx,{answerId,verdict,cause='',expectedJudgmentId}){
+  const db=ctx.db;
+  db.exec('BEGIN IMMEDIATE');
+  try{
+    const {answer,assignment}=teacherJudgmentTarget(db,ctx.actor.id,ctx.classId,answerId);
+    const prev=getEffectiveJudgment(db,answerId);
+    verifyExpectedJudgment(expectedJudgmentId,prev);
+    if(prev)throw new ToolError(expectedJudgmentId===undefined?'invalid_state':'stale_judgment','该作答已有判断，请用改判');
+    const problems=[];
+    if(!['correct','wrong','partial','unjudgeable'].includes(verdict))problems.push(`结论 ${verdict} 不在枚举内`);
+    if(!answer.text.trim())problems.push('空白作答不进批改管线');
+    if(verdict!=='correct'&&!String(cause).trim())problems.push('非 correct 结论须带错因说明');
+    if(String(cause).length>MAX_CAUSE_LENGTH)problems.push(`错因说明超过 ${MAX_CAUSE_LENGTH} 字`);
+    if(problems.length)throw new ToolError('invalid_params',problems.join('；'));
+    const jid=insertTeacherJudgment(db,{answerId,verdict,cause:String(cause),criteriaVersionId:assignment.criteria_version_id});
+    finishTask(db,answerId);
+    notifyJudgmentDone(db,answer,assignment);
+    const judgment=judgmentView(db,answerId);
+    db.exec('COMMIT');
+    return {judgmentId:jid,verdict,judgment};
+  }catch(e){db.exec('ROLLBACK');throw e;}
 }
 
 function recordJudgment(ctx, { answerId, verdict, evidenceQuote, cause = '' }) {
@@ -198,32 +214,22 @@ export function retryTask(db, answerId) {
 
 // 教师改判（I-11 的 correct 动作复用）：写更正链 + 教师判断，
 // 此前的自动判断标记 superseded 但保留可查；落库后通知作答学生（I-40）。
-export function applyTeacherCorrection(db, { teacherId, answerId, verdict, reason = '' }) {
-  const answer = db.prepare(
-    `SELECT an.*, s.assignment_id, s.student_id FROM answers an JOIN submissions s ON s.id = an.submission_id WHERE an.id = ?`,
-  ).get(answerId);
-  if (!answer) throw new ToolError('not_found', '作答不存在');
-  const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(answer.assignment_id);
-  if (assignment.teacher_id !== teacherId) throw new ToolError('forbidden', '无权改判他人作业');
-  const prev = getEffectiveJudgment(db, answerId);
-  const t = now();
-  let jid;
-  db.exec('BEGIN');
-  try {
-    db.prepare("UPDATE judgments SET superseded = 1 WHERE answer_id = ? AND source = 'auto'").run(answerId);
-    jid = insertTeacherJudgment(db, {
-      answerId, verdict, cause: reason, criteriaVersionId: assignment.criteria_version_id,
-    });
-    db.prepare(
-      'INSERT INTO corrections (id, answer_id, teacher_id, from_judgment_id, verdict, reason, created_at) VALUES (?,?,?,?,?,?,?)',
-    ).run(randomUUID(), answerId, teacherId, prev?.id ?? null, verdict, reason, t);
+export function applyTeacherCorrection(db,{teacherId,classId=null,answerId,verdict,reason='',expectedJudgmentId}){
+  db.exec('BEGIN IMMEDIATE');
+  try{
+    const {answer,assignment}=teacherJudgmentTarget(db,teacherId,classId,answerId);
+    const prev=getEffectiveJudgment(db,answerId);
+    verifyExpectedJudgment(expectedJudgmentId,prev);
+    const t=now();
+    db.prepare("UPDATE judgments SET superseded=1 WHERE answer_id=? AND source='auto'").run(answerId);
+    const jid=insertTeacherJudgment(db,{answerId,verdict,cause:reason,criteriaVersionId:assignment.criteria_version_id});
+    db.prepare('INSERT INTO corrections (id,answer_id,teacher_id,from_judgment_id,verdict,reason,created_at) VALUES (?,?,?,?,?,?,?)')
+      .run(randomUUID(),answerId,teacherId,prev?.id??null,verdict,reason,t);
+    notifyCorrection(db,answer,assignment);
+    const judgment=judgmentView(db,answerId);
     db.exec('COMMIT');
-  } catch (e) {
-    db.exec('ROLLBACK');
-    throw e;
-  }
-  notifyCorrection(db, answer, assignment);
-  return { judgmentId: jid, correctedFrom: prev?.id ?? null };
+    return {judgmentId:jid,correctedFrom:prev?.id??null,judgment};
+  }catch(e){db.exec('ROLLBACK');throw e;}
 }
 
 export function gradingHandlers() {

@@ -249,6 +249,11 @@ button.primary-nav:hover { background: var(--accent-dark); }
 }
 .login-card h1 { font-size: 23px; margin: 0 0 4px; }
 .login-card .card { padding: 26px; }
+.login-role-switch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 4px; margin: 0 0 18px; background: var(--accent-soft); border-radius: 12px; }
+.login-role-switch a { display: flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 12px; border-radius: 9px; font-weight: 600; color: var(--accent-dark); text-align: center; }
+.login-role-switch a:hover { background: rgba(255,255,255,.6); }
+.login-role-switch a[aria-current="page"] { background: var(--accent); color: #fff; }
+.login-role-switch a:focus-visible { outline: 2px solid var(--accent-dark); outline-offset: 2px; }
 
 /* ---------- 看板 ---------- */
 .matrix-cell { text-align: center; font-weight: 600; border-radius: 8px; padding: 3px 8px; display: inline-block; min-width: 58px; }

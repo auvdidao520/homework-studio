@@ -161,7 +161,12 @@ $('loginBtn').onclick = async () => {
       method: 'POST',
       body: JSON.stringify({ username: $('username').value, password: $('password').value }),
     });
-    if (data.user.role !== 'student') throw new Error('请使用学生账号');
+    if (data.user.role === 'teacher') {
+      localStorage.setItem('hs_teacher_token', data.token);
+      location.href = '/teacher.html';
+      return;
+    }
+    if (data.user.role !== 'student') throw new Error('不支持的账号类型');
     token = data.token; me = data.user;
     localStorage.setItem('hs_student_token', token);
     localStorage.setItem('hs_student_name', data.user.displayName || data.user.username);

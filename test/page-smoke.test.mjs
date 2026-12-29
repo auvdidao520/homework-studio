@@ -537,6 +537,43 @@ test('S9 未登录教师页启动：登录卡渲染，不是一片空白', async
   } finally { fx.server.close(); }
 });
 
+test('登录角色切换：未登录双端入口，按服务器角色跳转且跨端 API 拒绝', async () => {
+  const fx = await fixture();
+  try {
+    const teacher = await runPage(fx, {
+      page: 'teacher', scripts: TEACHER_SCRIPTS('teacher'), tokenKind: 'none',
+      ready: ({ $ }) => !!$('hsLoginBtn'),
+    });
+    const student = await runPage(fx, {
+      page: 'student', scripts: ['/student.js'], tokenKind: 'none',
+      ready: ({ $ }) => !$('loginView').hidden && !!$('loginBtn'),
+    });
+    const checkNav = ({doc}, active) => {
+      const links = doc.querySelectorAll('.login-role-switch a');
+      assert.deepEqual(links.map(a => a.getAttribute('href')), ['/teacher.html', '/student.html']);
+      assert.equal(links.find(a => a.getAttribute('aria-current') === 'page').getAttribute('href'), active);
+    };
+    checkNav(teacher, '/teacher.html');
+    checkNav(student, '/student.html');
+    teacher.$('hsLoginUser').value = 's1';
+    teacher.$('hsLoginPass').value = 'pw';
+    await teacher.$('hsLoginBtn').onclick();
+    assert.equal(teacher.sandbox.location.href, '/student.html');
+    assert.equal(teacher.sandbox.localStorage.getItem('hs_teacher_token'), null);
+    const studentToken = teacher.sandbox.localStorage.getItem('hs_student_token');
+    assert.ok(studentToken);
+    assert.equal((await fetch(fx.base + '/api/teacher/me', {headers:{authorization:'Bearer '+studentToken}})).status,403);
+    student.$('username').value = 't1';
+    student.$('password').value = 'pw1';
+    await student.$('loginBtn').onclick();
+    assert.equal(student.sandbox.location.href, '/teacher.html');
+    assert.equal(student.sandbox.localStorage.getItem('hs_student_token'), null);
+    const teacherToken = student.sandbox.localStorage.getItem('hs_teacher_token');
+    assert.ok(teacherToken);
+    assert.equal((await fetch(fx.base + '/api/student/assignments', {headers:{authorization:'Bearer '+teacherToken}})).status,403);
+  } finally { fx.server.close(); }
+});
+
 test('S11 出题页高级设置：同一表单保存班级默认，不改冻结稿，旧页面兼容', async () => {
   const fx=await fixture();
   try{

@@ -75,6 +75,7 @@ function hsRenderLogin(mount, onDone) {
       <div class="login-card">
         <div class="brand-c"><div class="logo">分</div><h1>教师登录</h1></div>
         <div class="card">
+          <nav class="login-role-switch" aria-label="选择登录端"><a href="/teacher.html" aria-current="page">教师端</a><a href="/student.html">学生端</a></nav>
           <div class="field"><label>用户名<input id="hsLoginUser" autocomplete="username"></label></div>
           <div class="field"><label>密码<input id="hsLoginPass" type="password" autocomplete="current-password"></label></div>
           <p class="error" id="hsLoginErr"></p>
@@ -93,7 +94,13 @@ function hsRenderLogin(mount, onDone) {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || '登录失败');
-      if (data.user.role !== 'teacher') throw new Error('请使用教师账号');
+      if (data.user.role === 'student') {
+        localStorage.setItem('hs_student_token', data.token);
+        localStorage.setItem('hs_student_name', data.user.displayName || data.user.username);
+        location.href = '/student.html';
+        return;
+      }
+      if (data.user.role !== 'teacher') throw new Error('不支持的账号类型');
       localStorage.setItem('hs_teacher_token', data.token);
       onDone();
     } catch (e) { document.getElementById('hsLoginErr').textContent = e.message; }

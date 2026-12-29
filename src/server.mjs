@@ -895,6 +895,10 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
             // client. Use the existing teacher write+queue transaction only.
             const [status,out]=submitChatMessage(db,bridge,dispatcher,user,conv,action.content,[],{ownTransaction:false,messageId:id});
             if(status!==202){db.exec('ROLLBACK');return sendJson(res,status>=400?status:409,status>=400?out:{error:'交互操作无法进入教学队列'});}
+            const sourceClassId=db.prepare("SELECT result_json FROM vika_tool_steps WHERE job_id=? AND status='done' ORDER BY ordinal").all(row.reply_job_id)
+              .map(x=>JSON.parse(x.result_json)).find(x=>x.ok&&x.classId)?.classId??null;
+            db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('a2ui-click:'+id,JSON.stringify({
+              messageId:row.id,jobId:row.reply_job_id,surfaceId:body.surfaceId,componentId:body.componentId,classId:sourceClassId}));
             db.exec('COMMIT');return sendJson(res,status,{...out,...meta});
           }catch(e){db.exec('ROLLBACK');throw e;}
         }

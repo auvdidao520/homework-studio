@@ -100,7 +100,7 @@ export function validateA2UI(messages){
     const state=states.get(p.surfaceId);
     if(op==='createSurface'){
       if(state||states.size>=3||!keys(p,['surfaceId','catalogId','sendDataModel','components','dataModel'],['surfaceId','catalogId'])||p.catalogId!==CATALOG_ID||(Object.hasOwn(p,'sendDataModel')&&p.sendDataModel!==false))fail();
-      const data=p.dataModel??{};if(!obj(data))fail();checkData(data);
+      const data=Object.hasOwn(p,'dataModel')?p.dataModel:{};if(!obj(data))fail();checkData(data);
       const created={components:new Map(),data:structuredClone(data)};
       if(Object.hasOwn(p,'components'))addComponents(created,p.components,true);
       states.set(p.surfaceId,created);
@@ -111,7 +111,7 @@ export function validateA2UI(messages){
       if(op==='updateComponents'){
         if(!keys(p,['surfaceId','components'],['surfaceId','components']))fail();addComponents(state,p.components);
       }else{
-        if(!keys(p,['surfaceId','path','value'],['surfaceId','value']))fail();replaceData(state,p.path??'/',p.value);
+        if(!keys(p,['surfaceId','path','value'],['surfaceId','value']))fail();replaceData(state,Object.hasOwn(p,'path')?p.path:'/',p.value);
       }
     }
   }

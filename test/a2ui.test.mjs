@@ -40,3 +40,21 @@ test('platform tool conversion is structured and rejects invalid/fake values',()
  assert.equal(toolA2UI(JSON.stringify({tool:'homework_build',action:'search_bank',result:{availableByDifficulty:{基础:-1,中等:8,困难:8}}})),null);
  assert.equal(toolA2UI(JSON.stringify({tool:'homework_assign',action:'publish',result:{draftId:'x'}})),null);
 });
+
+test('omitted defaults are valid; explicit null path/dataModel and malformed deletes are rejected',()=>{
+ const {dataModel,...withoutData}=c([txt()]).createSurface;
+ assert.deepEqual(validateA2UI([{version:'1.0',createSurface:withoutData}])[0].createSurface.dataModel,{});
+ const root={version:'1.0',updateDataModel:{surfaceId:'view',value:{name:'new'}}};
+ assert.deepEqual(validateA2UI([c([txt()]),root])[0].createSurface.dataModel,{name:'new'});
+ const badData={version:'1.0',createSurface:{...withoutData,dataModel:null}};
+ const badPath={...root,updateDataModel:{...root.updateDataModel,path:null}};
+ const badDelete={version:'1.0',deleteSurface:{surfaceId:null}};
+ for(const stream of [[badData],[c([txt()]),badPath],[c([txt()]),badDelete]]){
+   assert.throws(()=>validateA2UI(stream));assert.deepEqual(parseA2UIReply(wrap(stream)),{text:'fallback',messages:null});
+ }
+ const unknown={version:'1.0',deleteSurface:{surfaceId:'unknown'}};
+ assert.deepEqual(validateA2UI([c([txt()]),unknown,unknown]),validateA2UI([c([txt()])]));
+ const deleted={version:'1.0',deleteSurface:{surfaceId:'view'}};
+ assert.throws(()=>validateA2UI([c([txt()]),deleted,deleted]),'empty batch has no displayable surface');
+ assert.deepEqual(validateA2UI([c([txt()]),deleted,deleted,c([txt()])]),validateA2UI([c([txt()])]));
+});

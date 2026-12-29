@@ -27,7 +27,7 @@ to fetch. Example:
 
 This is a restricted display-only subset, not full v1.0 streaming, A2A/MCP
 transport or bidirectional RPC. A batch may create, update components, replace
-data at a safe object path, and delete surfaces. Define bound data before
+data at a safe object path, and delete surfaces. Deleting a nonexistent or already deleted surface is a no-op (the official v1.0 behavior); the final batch must still contain at least one valid surface. Explicit null dataModel/path are invalid, while omitted dataModel/path default to an empty object/root. Define bound data before
 components; the server validates and canonicalizes the final trees before
 delivery. Source labels distinguish unverified model suggestions from genuine
 tool receipts, which are adapted on the server. No registered action, URL,

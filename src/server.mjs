@@ -223,7 +223,8 @@ function readChatHistory(db,bridge,user,conversations,cursor,{repliesOnly=false,
   const messages=rows.filter(m=>convById.has(m.conversation_id)).map(m=>{
     const conv=convById.get(m.conversation_id);
     if(!conv.class_id&&(m.reply_job_id||m.tool_job_id)){const bound=db.prepare("SELECT result_json FROM vika_tool_steps WHERE job_id=? AND status='done' ORDER BY ordinal").all(m.reply_job_id||m.tool_job_id).map(x=>JSON.parse(x.result_json)).find(x=>x.ok&&x.classId)?.classId;if(bound&&!bridge.scope(user.id,bound))return null;}
-    let effectiveConv=conv;
+    const unified=m.role==='assistant'&&conv.class_id===null?bridge.chatPublication(user,conv,m.id):null;
+    let effectiveConv=unified?{...conv,class_id:unified.classId}:conv;
     if(!conv.class_id&&m.role==='tool'&&m.tool_job_id){try{const classId=JSON.parse(m.content).classId;if(classId&&bridge.scope(user.id,classId))effectiveConv={...conv,class_id:classId};else if(classId)return null;}catch{}}
     const special=(m.root_job_id||m.reply_job_id)?revisionProposalView(db,user,m.root_job_id||m.reply_job_id):null;
     const agentUI=m.role==='assistant'&&m.reply_job_id&&!special&&m.reply_input?parseA2UIReply(m.reply_input):null;
@@ -238,7 +239,7 @@ function readChatHistory(db,bridge,user,conversations,cursor,{repliesOnly=false,
       ...(m.role==='user'&&!m.root_job_id&&m.content.trim()&&!m.content.trim().startsWith('/')?{delivery:'local'}:{}),
       ...(m.tool_job_id?{workflow:{jobId:m.tool_job_id,ordinal:m.tool_ordinal,completed:!!m.tool_job_reply_id}}:
         m.reply_job_id?{workflow:{jobId:m.reply_job_id,completed:true}}:{}),
-      ...(m.role==='assistant'?{proposal:conv.class_id===null?null:proposal(m.content),publication:conv.class_id===null?null:bridge.publication(user,conv,proposal(m.content)),applied:!!m.applied&&m.applied!=='pending'}:{}),
+      ...(m.role==='assistant'?{proposal:unified?.p??(conv.class_id===null?null:proposal(m.content)),publication:unified?.publication??(conv.class_id===null?null:bridge.publication(user,conv,proposal(m.content))),applied:!!m.applied&&m.applied!=='pending'}:{}),
       ...(special?{revisionProposal:{id:special.id,draftId:special.draftId,state:special.state}}:{})
     };
   }).filter(Boolean);
@@ -915,7 +916,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           if(conv.class_id&&!A.isClassTeacher(db,conv.class_id,user.id))return sendJson(res,403,{error:'无权访问该班级会话'});
           const body=actorBody;
           const [status,data] = bridge.confirm(user,conv,confirmMatch[2],dispatcher,body.confirmation);
-          return sendJson(res,status,{...data,artifact:draftArtifact(db,user,conv,data.toolResult)});
+          return sendJson(res,status,{...data,artifact:draftArtifact(db,user,conv.class_id?conv:{...conv,class_id:bridge.chatPublication(user,conv,confirmMatch[2])?.classId},data.toolResult)});
         }
         const msgMatch = /^\/api\/conversations\/([\w-]+)\/messages$/.exec(path);
         if (req.method === 'GET' && msgMatch) {

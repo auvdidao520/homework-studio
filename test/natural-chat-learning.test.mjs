@@ -165,3 +165,51 @@ test('persisted autonomous class binding survives mode disable and revoked class
   assert.equal(restarted.handle('poll',{})[1].event,null,mode);
  }
 });
+test('unified chat displays a real tiered publication preview and one teacher click publishes each own paper',async t=>{
+ const f=await fixture(t,true),db=f.db,at=new Date().toISOString();
+ db.prepare('INSERT INTO assignments(id,class_id,teacher_id,title,unit,created_at,published_at) VALUES(?,?,?,?,?,?,?)').run('latest',f.a.id,f.teacher.id,'latest','unit',at,at);
+ for(let i=0;i<3;i++)db.prepare("INSERT INTO assignment_items(id,assignment_id,ordinal,prompt,item_type,difficulty,goal_id) VALUES(?,?,?,?,'解答','基础','g')").run('latest-i'+i,'latest',i+1,'old'+i);
+ for(let i=0;i<4;i++){
+  const stu=f.students[i];db.prepare('INSERT INTO assignment_recipients(id,assignment_id,student_id) VALUES(?,?,?)').run('latest-r'+i,'latest',stu.id);
+  if(i===3)continue;
+  db.prepare("INSERT INTO submissions(id,assignment_id,student_id,kind,received_at) VALUES(?,?,?,'initial',?)").run('latest-s'+i,'latest',stu.id,at);
+  for(let j=0;j<3;j++){let id='latest-answer'+i+'-'+j;db.prepare('INSERT INTO answers(id,submission_id,assignment_item_id,text,created_at) VALUES(?,?,?,?,?)').run(id,'latest-s'+i,'latest-i'+j,'synthetic',at);const v=i===0?'wrong':i===2?'correct':j===0?'wrong':'correct';db.prepare("INSERT INTO judgments(id,answer_id,source,verdict,created_at) VALUES(?,?,'teacher',?,?)").run(id+'-j',id,v,at);}
+ }
+ const items=['基础','中等','困难'].flatMap((difficulty,i)=>Array.from({length:8},(_,j)=>({prompt:'tier-'+i+'-'+j,itemType:'解答',difficulty,variantKey:['foundation','consolidation','challenge'][i],...(i===2?{examMethod:'推导'}:{})})));
+ const made=await f.api('/api/teacher/drafts',f.auth,{classId:f.a.id,title:'three tiers',unit:'unit',items});assert.equal(made.status,200,JSON.stringify(made.data));const draftId=made.data.draftId;
+ const baseline=f.count(['assignments','assignment_recipients','notifications']);
+ async function offer(classId=f.a.id){
+  const sent=await f.send('发出去，给学生',null);assert.equal(sent.status,202);
+  const event=await f.poll();assert.equal(event.id,sent.data.messageId);assert.ok(event.text.includes(draftId));
+  const r=await f.reply(event.id,JSON.stringify({tool:'homework_assign',action:'publish',classId,params:{draftId}}));assert.equal(r.status,200);
+  const h=(await f.api('/api/teacher/chat/messages?after=0',f.auth)).data;
+  return h.messages.find(m=>m.id===r.data.message_id);
+ }
+ const wrong=await offer(f.b.id);assert.equal(wrong.proposal,null);
+ let m=await offer();assert.equal(m.proposal.action,'publish');assert.equal(m.classId,f.a.id);assert.equal(m.publication.recipients.length,4);assert.equal(m.publication.insufficientEvidenceCount,1);
+ const byStudent=Object.fromEntries(m.publication.recipients.map(r=>[r.studentId,r.variantKey]));
+ assert.deepEqual(f.students.map(s=>byStudent[s.id]),['foundation','consolidation','challenge','foundation']);
+ assert.deepEqual(f.count(['assignments','assignment_recipients','notifications']),baseline);
+ const url='/api/conversations/'+m.conversationId+'/confirm/'+m.id;
+ assert.equal((await f.api(url,f.other,{confirmation:m.publication.confirmation})).status,404);
+ assert.equal((await f.api(url,f.auth,{confirmation:'forged'})).status,409);
+ db.prepare("UPDATE drafts SET title='title revised' WHERE id=?").run(draftId);
+ assert.equal((await f.api(url,f.auth,{confirmation:m.publication.confirmation})).status,409);
+ assert.deepEqual(f.count(['assignments','assignment_recipients','notifications']),baseline);
+ m=await offer();const url2='/api/conversations/'+m.conversationId+'/confirm/'+m.id;
+ const done=await f.api(url2,f.auth,{confirmation:m.publication.confirmation});assert.equal(done.status,200,JSON.stringify(done));assert.equal(done.data.toolResult.recipientCount,4);assert.equal(done.data.artifact.assignmentId,done.data.toolResult.assignmentId);
+ const assignmentId=done.data.toolResult.assignmentId;
+ for(let i=0;i<4;i++){
+  const auth=(await f.api('/api/login',null,{username:'student-'+i,password:'pw'})).data.token;
+  const detail=await f.api('/api/student/assignments/'+assignmentId,auth);
+  assert.equal(detail.status,200,JSON.stringify(detail));assert.equal(detail.data.items.length,8);
+  assert.ok(detail.data.items.every(x=>x.prompt.startsWith('tier-'+[0,1,2,0][i]+'-')));
+ }
+ const out=(await f.api('/api/login',null,{username:'outside-student',password:'pw'})).data.token;
+ assert.notEqual((await f.api('/api/student/assignments/'+assignmentId,out)).status,200);
+ const after=f.count(['assignments','assignment_recipients','notifications']);
+ assert.equal((await f.api(url2,f.auth,{confirmation:m.publication.confirmation})).status,200);
+ assert.deepEqual(f.count(['assignments','assignment_recipients','notifications']),after);
+ const h=(await f.api('/api/teacher/chat/messages?after=0',f.auth)).data.messages.find(x=>x.id===m.id);
+ assert.equal(h.applied,true);assert.equal(h.artifact.assignmentId,assignmentId);
+});

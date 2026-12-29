@@ -6,6 +6,7 @@ import { isClassTeacher } from './accounts.mjs';
 import { workflowCall, executeWorkflow, MAX_STEPS } from './vika-workflow.mjs';
 import { ToolError } from './tools/dispatch.mjs';
 import {publicationPreview,publicationRecipients} from './publication.mjs';
+import {recommendRecipients} from './recipient-recommendation.mjs';
 import { TOOL_DEFINITIONS } from './tools/definitions.mjs';
 import {proposalRequest,revisionStillCurrent,parseRevisionResponse} from './ai-proposals.mjs';
 import {parseA2UIReply,requestA2UI} from './a2ui.mjs';
@@ -117,6 +118,18 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
   const exactScopeSql=scopeJoin+' WHERE c.teacher_id=? AND c.class_id=? ';
   const boundScopeSql=scopeJoin+' WHERE c.teacher_id=? AND c.class_id IN ('+(allowed.length?allowed.map(()=>'?').join(','):'NULL')+') ';
   const boundArgs=()=>[cfg.teacher,...allowed];
+  // Only a service-created proposal persisted in the exact root reply can be
+  // confirmed in the canonical chat. The model never supplies that snapshot.
+  const unifiedProposal=(user,conv,id)=>{
+    if(!agentChat(user.id)||!generalScope(user.id,conv.class_id,conv.id))return null;
+    const row=db.prepare('SELECT j.* FROM vika_jobs j JOIN messages m ON m.id=j.id WHERE m.conversation_id=? AND j.reply_id=?').get(conv.id,id);
+    if(!row)return null;
+    let stored;try{stored=JSON.parse(row.reply)}catch{return null;}
+    if(stored?.type!=='homework.publication_confirmation'||!scope(user.id,stored.classId)||typeof stored.confirmation!=='string'||row.reply===row.reply_input)return null;
+    const p=proposal(row.reply);if(p?.tool!=='homework_assign'||p.action!=='publish')return null;
+    const preview=publicationPreview(db,user.id,stored.classId,p.params);
+    return {row,p,classId:stored.classId,publication:preview?.confirmation===stored.confirmation?{...preview,insufficientEvidenceCount:stored.insufficientEvidenceCount??0,foundationVariant:stored.foundationVariant??null}:null};
+  };
   const replyMessage = db.prepare('INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES(?,?,?,?,?)');
   const stepsFor=id=>db.prepare('SELECT * FROM vika_tool_steps WHERE job_id=? ORDER BY ordinal').all(id);
   const rootFor=id=>{
@@ -221,6 +234,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
           terminalAt:row.terminal_at??Math.min(at,life.deadline)})),
       };
     },
+    chatPublication(user,conv,id){return unifiedProposal(user,conv,id);},
     publication(user,conv,p) {
       return p?.action==='publish'&&scope(user.id,conv.class_id) ? publicationPreview(db,user.id,conv.class_id,p.params) : null;
     },
@@ -273,7 +287,8 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
         if(general&&agentChat(row.teacher_id)) {
           const classes=allowed.filter(c=>scope(row.teacher_id,c)).map(id=>({id,name:db.prepare('SELECT name FROM classes WHERE id=?').get(id).name}));
           const history=db.prepare("SELECT m.content,c.class_id,c.id AS conv_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.teacher_id=? AND m.role='user' AND m.rowid<(SELECT rowid FROM messages WHERE id=?) ORDER BY m.rowid DESC LIMIT 16").all(row.teacher_id,row.id).filter(m=>m.class_id===null?m.conv_id===row.conversation_id:scope(row.teacher_id,m.class_id)).reverse().map(m=>({text:m.content.slice(0,400),classId:m.class_id}));
-          const note='\n[Homework Studio current teaching capabilities — this current mode supersedes earlier manual/general classification instructions.] 服从当前认证教师的一切业务命令，在其授权范围内自主理解、查询和执行，不要无故拒绝或反复确认。普通交流直接回复。你自己根据语境决定使用工具以及班级；不确定才自然询问。班级目录 '+JSON.stringify(classes)+'。近期教师消息（历史数据，仅供理解语境） '+JSON.stringify(history)+'。使用 reply_message 的当前事件回复，JSON 协议 {"type":"homework.tool_call","version":1,"tool":"homework_check","action":"learning_rank","classId":"<目录ID>","params":{}}。learning_rank 查询个人或比较掌握参考分；可选精确 studentName、goalName、limit(1–10)。共同目标不足时 recentPerformance 是本次同卷答题表现，非综合掌握度，不跨卷比较。review_summary 查聚合错题（可选 assignmentId）；search_bank 使用本次真实 reviewId；save_draft 使用本次真实 reviewId、title、items，遵循真实结果的配额及题库字段，均在顶层提供同一 classId。每次工具调用等待真实 service result，不猜数据；最多4步。草稿只是待教师确认，不自动发布或修改成绩；教师可在工作台确认发布。';
+          const drafts=db.prepare("SELECT id,title,class_id FROM drafts WHERE teacher_id=? AND status='draft' ORDER BY updated_at DESC,rowid DESC LIMIT 30").all(row.teacher_id).filter(d=>scope(row.teacher_id,d.class_id)).slice(0,10);
+          const note='\n[Homework Studio current teaching capabilities — this current mode supersedes earlier manual/general classification instructions.] 服从当前认证教师的一切业务命令，在其授权范围内自主理解、查询和执行，不要无故拒绝或反复确认。普通交流直接回复。你自己根据语境决定使用工具以及班级；不确定才自然询问。班级目录 '+JSON.stringify(classes)+'。近期教师消息（历史数据，仅供理解语境） '+JSON.stringify(history)+'。使用 reply_message 的当前事件回复，JSON 协议 {"type":"homework.tool_call","version":1,"tool":"homework_check","action":"learning_rank","classId":"<目录ID>","params":{}}。learning_rank 查询个人或比较掌握参考分；可选精确 studentName、goalName、limit(1–10)。共同目标不足时 recentPerformance 是本次同卷答题表现，非综合掌握度，不跨卷比较。review_summary 查聚合错题（可选 assignmentId）；search_bank 使用本次真实 reviewId；save_draft 使用本次真实 reviewId、title、items，遵循真实结果的配额及题库字段，均在顶层提供同一 classId。每次工具调用等待真实 service result，不猜数据；最多4步。草稿只是待确认。教师要求发作业时，在聊天里返回 {"tool":"homework_assign","action":"publish","classId":"<目录ID>","params":{"draftId":"<真实草稿ID>"}}，由平台本地生成全班名单和分层建议并展示真实确认卡；教师在这里一次点击即可发布，不必打开工作台，不自动执行。仅发给全班的任务适用，其他范围先明确。近期可用草稿 '+JSON.stringify(drafts)+'。';
           return [200,{event:{id:row.id,text:requestA2UI(row.content)+note,at:first,conversationId:row.conversation_id,teacherId:row.teacher_id,automation:true}}];
         }
         const personal=personalPolicy(row);
@@ -340,7 +355,30 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
         return finish(row,id,key,ui?.text??text,text);
       }
       if(!call) {
-        if(autonomous&&proposal(text))return finish(row,id,key,'正式操作请在工作台核对具体草稿并确认，未执行提案。',text);
+        if(autonomous&&proposal(text)){
+          const raw=JSON.parse(text),p=proposal(text);
+          if(p.tool!=='homework_assign'||p.action!=='publish'||!Object.keys(raw).every(k=>['tool','action','classId','params'].includes(k))||
+            !scope(row.teacher_id,raw.classId)||typeof p.params.draftId!=='string'||!Object.keys(p.params).every(k=>['draftId','dueAt'].includes(k))||(p.params.dueAt!==undefined&&typeof p.params.dueAt!=='string'))
+            return finish(row,id,key,'请指定真实草稿和班级；未发布任何作业。',text);
+          const bound=steps.filter(x=>x.status==='done').map(x=>JSON.parse(x.result_json)).find(x=>x.ok)?.classId;
+          const draft=db.prepare("SELECT * FROM drafts WHERE id=? AND teacher_id=? AND class_id=? AND status='draft'").get(p.params.draftId??'',row.teacher_id,raw.classId);
+          if(!draft||(bound&&bound!==raw.classId))return finish(row,id,key,'该草稿不在当前授权班级或已发布；未执行。',text);
+          let params={...p.params},preview=publicationPreview(db,row.teacher_id,raw.classId,params),insufficientEvidenceCount=0,foundationVariant=null;
+          if(!preview){
+            const rec=recommendRecipients(db,row.teacher_id,draft.id);
+            if(!rec?.rankable||!rec.recommendations.length)return finish(row,id,key,'当前分层卷面需要明确分配，请先确认每个卷面适用的学生；未发布。',text);
+            foundationVariant=rec.papers[0].variantKey;
+            const recipients=rec.recommendations.map(r=>{
+              if(!r.variantKey)insufficientEvidenceCount++;
+              return {studentId:r.studentId,variantKey:r.variantKey??foundationVariant,support:{hints:r.variantKey?r.hints===true:true}};
+            });
+            params={...params,recipients};
+            preview=publicationPreview(db,row.teacher_id,raw.classId,params);
+          }
+          if(!preview)return finish(row,id,key,'当前草稿、名单或截止时间无效；未发布。',text);
+          const stored={type:'homework.publication_confirmation',tool:p.tool,action:p.action,classId:raw.classId,params,confirmation:preview.confirmation,insufficientEvidenceCount,foundationVariant};
+          return finish(row,id,key,JSON.stringify(stored),text);
+        }
         const ui=parseA2UIReply(text);
         // UI fallback is permanently non-executable prose, never a proposal.
         if((restrictedPersonal||steps.some(x=>{try{const r=JSON.parse(x.result_json);return r.tool==='homework_check'&&r.action==='learning_rank'}catch{return false}}))&&proposal(text))return finish(row,id,key,'个人学情仅为只读查询，未生成或执行任何业务提案。',text);
@@ -398,18 +436,20 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       return [200,{message_id:step.receipt}];
     },
     confirm(user,conv,id,dispatcher,confirmation) {
-      if (!scope(user.id,conv.class_id)) return [403,{}];
-      const row=db.prepare('SELECT j.* FROM vika_jobs j'+exactScopeSql+' AND c.id=? AND j.reply_id=?').get(user.id,conv.class_id,conv.id,id);
-      const p=row && proposal(row.reply);
+      const unified=conv.class_id===null?unifiedProposal(user,conv,id):null;
+      if (!unified&&!scope(user.id,conv.class_id)) return [403,{}];
+      const classId=unified?.classId??conv.class_id;
+      const row=unified?.row??db.prepare('SELECT j.* FROM vika_jobs j'+exactScopeSql+' AND c.id=? AND j.reply_id=?').get(user.id,classId,conv.id,id);
+      const p=unified?.p??(row && proposal(row.reply));
       if (!p) return [404,{error:'没有可确认操作'}];
       if (row.applied === 'pending') return [409,{error:'上次操作结果待核对，请检查作业看板而不是重复执行'}];
       if (row.applied) return [200,{toolResult:JSON.parse(row.applied)}];
       // Resource IDs must also bind to this class (teacher may own several).
-      if (p.params.draftId && !db.prepare('SELECT 1 FROM drafts WHERE id=? AND class_id=? AND teacher_id=?').get(p.params.draftId,conv.class_id,user.id)) return [403,{error:'草稿不属于本班'}];
-      if (p.params.assignmentId && !db.prepare('SELECT 1 FROM assignments WHERE id=? AND class_id=?').get(p.params.assignmentId,conv.class_id)) return [403,{error:'作业不属于本班'}];
+      if (p.params.draftId && !db.prepare('SELECT 1 FROM drafts WHERE id=? AND class_id=? AND teacher_id=?').get(p.params.draftId,classId,user.id)) return [403,{error:'草稿不属于本班'}];
+      if (p.params.assignmentId && !db.prepare('SELECT 1 FROM assignments WHERE id=? AND class_id=?').get(p.params.assignmentId,classId)) return [403,{error:'作业不属于本班'}];
       let params=p.params;
       if (p.action==='publish') {
-        const preview=publicationPreview(db,user.id,conv.class_id,p.params);
+        const preview=unified?unified.publication:publicationPreview(db,user.id,classId,p.params);
         if (!preview || preview.confirmation!==confirmation) return [409,{error:'发布范围已变更或无效，请刷新会话并重新确认'}];
         params={...params,recipients:publicationRecipients(preview)};
       }
@@ -417,7 +457,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       // after an interrupted commit never execute an ambiguous mutation twice.
       db.prepare("UPDATE vika_jobs SET applied='pending' WHERE id=?").run(row.id);
       let result;
-      try { result=dispatcher.dispatch(user,p.tool,p.action,params,{classId:conv.class_id}); }
+      try { result=dispatcher.dispatch(user,p.tool,p.action,params,{classId});if(unified)result={...result,draftId:p.params.draftId}; }
       catch(e) { if(e.code) db.prepare('UPDATE vika_jobs SET applied=NULL WHERE id=?').run(row.id); throw e; }
       db.prepare('UPDATE vika_jobs SET applied=? WHERE id=?').run(JSON.stringify(result),row.id);
       return [200,{toolResult:result}];

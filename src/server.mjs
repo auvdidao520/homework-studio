@@ -1,3 +1,4 @@
+import {parseA2UIReply,toolA2UI} from './a2ui.mjs';
 // 平台唯一服务端（I-12 起）：node:http，无框架。
 // 本 Issue 落地学生端 API 与页面；教师会话页在 I-13 扩展同一服务。
 import { bridgeConfig, createBridge, proposal } from './vika.mjs';
@@ -159,7 +160,7 @@ function readChatHistory(db,bridge,user,conversations,cursor,{repliesOnly=false,
     'm.conversation_id IN (SELECT c.id FROM conversations c WHERE c.teacher_id=? AND EXISTS(SELECT 1 FROM classes k WHERE k.id=c.class_id AND k.teacher_id=c.teacher_id))':
     'm.conversation_id IN (SELECT id FROM conversations WHERE teacher_id=? AND class_id IS ?)';
   const args=single?[conversations[0].id,cursor]:allOwned?[user.id,cursor]:[user.id,classId,cursor];
-  const rows=db.prepare(`SELECT m.*,m.rowid AS seq,j.applied,j.id AS reply_job_id,
+  const rows=db.prepare(`SELECT m.*,m.rowid AS seq,j.applied,j.id AS reply_job_id,j.reply_input AS reply_input,
       s.job_id AS tool_job_id,s.ordinal AS tool_ordinal,w.reply_id AS tool_job_reply_id,root.id AS root_job_id,
       CASE WHEN m.role='tool' AND s.job_id IS NULL THEN
         (SELECT CASE WHEN trim(prev.content) LIKE '/%' THEN prev.id ELSE NULL END FROM messages prev
@@ -178,8 +179,13 @@ function readChatHistory(db,bridge,user,conversations,cursor,{repliesOnly=false,
   const messages=rows.filter(m=>convById.has(m.conversation_id)).map(m=>{
     const conv=convById.get(m.conversation_id);
     const special=(m.root_job_id||m.reply_job_id)?revisionProposalView(db,user,m.root_job_id||m.reply_job_id):null;
+    const agentUI=m.role==='assistant'&&m.reply_job_id&&!special&&m.reply_input?parseA2UIReply(m.reply_input):null;
+    const toolUI=m.role==='tool'&&m.tool_job_id?toolA2UI(m.content):null;
+    const recordedUI=agentUI?.messages&&m.content==='AI 建议：'+agentUI.text?agentUI.messages:null;
+    const a2ui=recordedUI??toolUI;
     return {
       id:m.id,conversationId:m.conversation_id,classId:conv.class_id??null,className:classNames.get(conv.class_id)??null,seq:m.seq,role:m.role,content:m.content,
+      ...(a2ui?{a2ui,a2uiSource:recordedUI?'agent':'tool'}:{}),
       artifact:storedArtifact(db,user,conv,m),attachments:JSON.parse(m.attachments||'[]'),createdAt:m.created_at,
       ...(m.local_parent_id?{parentMessageId:m.local_parent_id}:{}),
       ...(m.role==='user'&&!m.root_job_id&&m.content.trim()&&!m.content.trim().startsWith('/')?{delivery:'local'}:{}),

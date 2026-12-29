@@ -8,6 +8,7 @@ import { ToolError } from './tools/dispatch.mjs';
 import {publicationPreview,publicationRecipients} from './publication.mjs';
 import { TOOL_DEFINITIONS } from './tools/definitions.mjs';
 import {proposalRequest,revisionStillCurrent,parseRevisionResponse} from './ai-proposals.mjs';
+import {parseA2UIReply,requestA2UI} from './a2ui.mjs';
 
 export function bridgeConfig(env) {
   const fields = [env.HS_VIKA_TOKEN, env.HS_VIKA_TEACHER, env.HS_VIKA_CLASS];
@@ -153,7 +154,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
         }
         if(row.lease_until>lastPoll) return [200,{event:null}];
         db.prepare('UPDATE vika_jobs SET lease_until=? WHERE id=?').run(lastPoll+60000,row.id);
-        return [200,{event:{id:row.id,text:row.content,at:Date.parse(row.created_at),
+        return [200,{event:{id:row.id,text:requestA2UI(row.content),at:Date.parse(row.created_at),
           conversationId:row.conversation_id,teacherId:row.teacher_id,automation:cfg.autoDraft===true}}];
       }
       if (path !== 'reply') return [404,{}];
@@ -194,7 +195,11 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       const steps=stepsFor(row.id);
       if(id!==(steps.at(-1)?.result_id??row.id)) return [409,{error:'请求已进入下一轮'}];
       const call=workflowCall(text);
-      if(!call) return finish(row,id,key,text);
+      if(!call) {
+        const ui=parseA2UIReply(text);
+        // UI fallback is permanently non-executable prose, never a proposal.
+        return ui?finish(row,id,key,'AI 建议：'+ui.text,text):finish(row,id,key,text);
+      }
       if(row.created_at<=cutoff()||!cfg.autoDraft||!dispatcher||steps.length>=MAX_STEPS) {
         return finish(row,id,key,'工作台：自动工具流程已停用、超时或达到轮次上限；未执行此操作。',text);
       }

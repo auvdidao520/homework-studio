@@ -332,3 +332,38 @@ test('B and C complete independent review/search/save workflows using only their
  const history=await f.history();
  for(const root of [rootB,rootC])assert.ok(history.messages.filter(m=>m.workflow?.jobId===root.messageId).every(m=>m.classId===root.classId&&m.conversationId===root.conversationId));
 });
+
+test('A2UI authenticated replies are message-local, replay safe, never confirmation or foreign scope',async(t)=>{
+ const f=await fixture(t),{a,b,auth,stranger,db}=f;
+ const {CATALOG_ID}=await import('../src/a2ui.mjs');
+ const raw=(surface,text='可视化建议')=>JSON.stringify({type:'homework.a2ui',version:1,text,messages:[{version:'1.0',createSurface:{surfaceId:'same',catalogId:CATALOG_ID,components:surface}}]});
+ const aRoot=await f.chat(a.id,a.name+' 可视化建议');
+ const bRoot=await f.chat(b.id,b.name+' 可视化建议');
+ const ae=await f.poll();assert.equal(ae.id,aRoot.messageId);assert.match(ae.text,/Homework Studio display-only capability/);
+ const input=raw([{id:'root',component:'Column',children:['one']},{id:'one',component:'Text',text:'A'}]);
+ const received=await f.reply(ae,input);
+ const replay=await f.reply(ae,input);assert.deepEqual(received,replay);
+ assert.equal((await f.api('/api/vika/reply',{id:ae.id,key:'key-'+ae.id,text:raw([{id:'root',component:'Text',text:'changed'}])},token)).status,409);
+ const be=await f.poll();assert.equal(be.id,bRoot.messageId);
+ await f.reply(be,raw([{id:'root',component:'Metric',label:'B',value:8}],JSON.stringify({tool:'homework_assign',action:'publish',params:{draftId:'test'}})));
+ const h=await f.history(),views=h.messages.filter(m=>m.a2ui);
+ assert.equal(views.length,2);assert.deepEqual(views.map(m=>m.classId),[a.id,b.id]);
+ assert.deepEqual(views.map(m=>m.conversationId),[aRoot.conversationId,bRoot.conversationId]);assert.ok(views.every(m=>m.a2uiSource==='agent'&&!m.proposal));
+ assert.deepEqual((await f.history()).messages.filter(m=>m.a2ui),views);
+ assert.equal((await f.history(views.at(-1).seq)).messages.length,0);
+ assert.equal((await f.history(0,stranger)).messages.length,0);
+ const before=f.counts();
+ assert.equal(db.prepare("SELECT count(*) n FROM assignments").get().n,3);
+ const badRoot=await f.chat(a.id,a.name+' 生成界面');const badEvent=await f.poll();assert.equal(badEvent.id,badRoot.messageId);
+ const bad=await f.reply(badEvent,raw([{id:'root',component:'Button',action:{event:{name:'publish'}}}],'安全文字'));
+ const invalid=(await f.history()).messages.find(m=>m.id===bad.message_id);
+ assert.equal(invalid.content,'AI 建议：安全文字');assert.equal(invalid.a2ui,undefined);assert.equal(invalid.proposal,null);
+ assert.equal(f.counts()[4],before[4]);assert.equal(f.counts()[3],before[3]);
+ const standardRoot=await f.chat(a.id,a.name+' 普通文字');const standard=await f.poll();assert.equal(standard.id,standardRoot.messageId);assert.equal(standard.text,a.name+' 普通文字');
+ await f.reply(standard,'普通回答');
+ assert.equal((await f.history()).messages.at(-1).content,'普通回答');
+ const reviewRoot=await f.chat(a.id,a.name+' 讲评图表');const reviewEvent=await f.poll();assert.equal(reviewEvent.id,reviewRoot.messageId);
+ await f.reply(reviewEvent,tool('homework_check','review_summary',{}));
+ const real=(await f.history()).messages.find(m=>m.role==='tool'&&m.workflow?.jobId===reviewRoot.messageId);
+ assert.equal(real.a2uiSource,'tool');assert.equal(real.a2ui[0].createSurface.dataModel.received,1);assert.equal(real.a2ui[0].createSurface.dataModel.submitted,0);
+});

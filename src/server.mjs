@@ -603,19 +603,40 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           if (!A.isClassTeacher(db, importMatch[1], user.id)) {
             return sendJson(res, 403, { error: '无权访问该班级' });
           }
-          const body = await readJson(req);
-          const created = A.importStudents(db, user.id, importMatch[1], body.students ?? []);
-          return sendJson(res, 200, { created: created.map((u) => ({ id: u.id, username: u.username, displayName: u.displayName })) });
+          let body;
+          try { body = await readJson(req); }
+          catch (e) {
+            if (e instanceof SyntaxError) return sendJson(res, 400, { error: '学生清单格式无效' });
+            throw e;
+          }
+          const fields = ['displayName', 'username', 'password'];
+          if (!body || typeof body !== 'object' || Array.isArray(body) ||
+              Object.keys(body).length !== 1 || !Object.hasOwn(body, 'students') ||
+              !Array.isArray(body.students) || !body.students.length ||
+              body.students.some(s => !s || typeof s !== 'object' || Array.isArray(s) ||
+                Object.keys(s).length !== fields.length ||
+                fields.some(k => !Object.hasOwn(s, k) || typeof s[k] !== 'string' || !s[k].trim()))) {
+            return sendJson(res, 400, { error: '学生清单仅允许姓名 displayName、用户名 username 和密码 password' });
+          }
+          const students = body.students.map(({ displayName, username, password }) => ({ displayName, username, password }));
+          const created = A.importStudents(db, user.id, importMatch[1], students);
+          return sendJson(res, 200, { created: created.map((u) => ({ id: u.id, username: u.username, displayName: u.display_name })) });
         }
         const resetMatch = /^\/api\/teacher\/students\/([\w-]+)\/reset-password$/.exec(path);
         if (req.method === 'POST' && resetMatch) {
-          const owned = db.prepare(
-            `SELECT 1 FROM class_members m JOIN classes c ON c.id = m.class_id
-             WHERE m.user_id = ? AND c.teacher_id = ? LIMIT 1`,
-          ).get(resetMatch[1], user.id);
-          if (!owned) return sendJson(res, 403, { error: '该学生不在你负责的班级中' });
-          const body = await readJson(req);
-          A.resetPassword(db, resetMatch[1], String(body.password ?? ''));
+          let body;
+          try { body = await readJson(req); }
+          catch (e) {
+            if (e instanceof SyntaxError) return sendJson(res, 400, { error: '新密码格式无效' });
+            throw e;
+          }
+          if (!body || typeof body !== 'object' || Array.isArray(body) ||
+              Object.keys(body).length !== 1 || typeof body.password !== 'string' || body.password.length < 4) {
+            return sendJson(res, 400, { error: '新密码至少 4 位且须为字符串' });
+          }
+          if (!A.resetStudentPassword(db, user.id, resetMatch[1], body.password)) {
+            return sendJson(res, 403, { error: '该学生不在你负责的班级中' });
+          }
           return sendJson(res, 200, { ok: true });
         }
         if (req.method === 'POST' && path === '/api/teacher/criteria') {

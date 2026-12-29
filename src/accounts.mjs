@@ -69,6 +69,21 @@ export function resetPassword(db, userId, newPassword) {
   db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(now(), userId);
 }
 
+// Student password reset has its own authorization boundary. Keep the
+// general resetPassword helper available for unrelated authorized flows.
+export function resetStudentPassword(db, teacherId, studentId, newPassword) {
+  const owned = db.prepare(
+    `SELECT 1 FROM class_members m
+     JOIN classes c ON c.id = m.class_id
+     JOIN users u ON u.id = m.user_id
+     WHERE m.user_id = ? AND c.teacher_id = ? AND u.role = 'student' LIMIT 1`,
+  ).get(studentId, teacherId);
+  if (!owned) return false;
+  if (typeof newPassword !== 'string' || newPassword.length < 4) throw new Error('新密码至少 4 位');
+  resetPassword(db, studentId, newPassword);
+  return true;
+}
+
 export function createClass(db, teacherId, name) {
   const teacher = db.prepare('SELECT role FROM users WHERE id = ?').get(teacherId);
   if (!teacher || teacher.role !== 'teacher') throw new Error('只有教师能建班');
@@ -97,7 +112,10 @@ export function importStudents(db, teacherId, classId, students) {
   db.exec('BEGIN');
   try {
     for (const s of students) {
-      const user = createUser(db, { role: 'student', ...s });
+      // Only these fields belong to student registration. A caller cannot
+      // override the student role, even outside the HTTP validation boundary.
+      const { username, displayName, password } = s;
+      const user = createUser(db, { username, displayName, password, role: 'student' });
       insertMember.run(classId, user.id);
       created.push(user);
     }

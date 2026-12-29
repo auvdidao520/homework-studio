@@ -39,20 +39,63 @@ function sendJson(res, status, data) {
   res.end(body);
 }
 
-async function readJson(req,limit=Infinity) {
-  const chunks = [];let size=0;
-  for await (const c of req) {
-    size+=c.length;
-    if(size>limit)throw new ToolError('invalid_params','请求内容过大');
-    chunks.push(c);
+// Limits count encoded request bytes, not UTF-16 characters. Large legitimate
+// papers and 8 MiB binary attachments have explicit larger allowances.
+const MiB = 1024 * 1024;
+class RequestError extends Error {
+  constructor(status, message, { close = false, code } = {}) {
+    super(message);
+    this.status = status;
+    this.close = close;
+    this.code = code;
+  }
+}
+async function readJson(req, limit = MiB, invalidMessage = '请求 JSON 格式无效') {
+  const tooLarge = () => new RequestError(413, '请求内容过大', { close: true, code: 'invalid_params' });
+  const declared = req.headers['content-length'];
+  if (declared !== undefined && Number(declared) > limit) throw tooLarge();
+  const chunks = []; let size = 0;
+  // Returning from the ordinary async iterator destroys the socket, making
+  // the intended 413 unreachable. Close after the bounded error response.
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > limit) throw tooLarge();
+    chunks.push(chunk);
   }
   if (!chunks.length) return {};
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  let body;
+  try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))); }
+  catch { throw new RequestError(400, invalidMessage); }
+  if (!body || typeof body !== 'object' || Array.isArray(body))
+    throw new RequestError(400, invalidMessage);
+  return body;
 }
 
 function authUser(db, req) {
   const m = /^Bearer\s+(.+)$/.exec(req.headers.authorization ?? '');
   return m ? A.authenticate(db, m[1]) : null;
+}
+
+async function readActorJson(db, req, actor, limit, invalidMessage) {
+  const body = await readJson(req, limit, invalidMessage);
+  // The socket may spend seconds uploading. Reauthenticate the same token
+  // after that wait, before any resource reads or synchronous writes.
+  const current = authUser(db, req);
+  if (!current) throw new RequestError(401, '未登录');
+  if (current.id !== actor.id || current.role !== actor.role)
+    throw new RequestError(403, '登录身份已变更');
+  Object.assign(actor, current);
+  return body;
+}
+
+function teacherJsonLimit(path, method) {
+  if (/^\/api\/conversations\/[\w-]+\/attachments$/.test(path)) return 12 * MiB;
+  if (path === '/api/teacher/drafts' || (method === 'PUT' && /^\/api\/teacher\/drafts\/[\w-]+$/.test(path))) return 8 * MiB;
+  if (/\/students\/import$/.test(path) || /\/(preview-publish|publish-confirmed)$/.test(path)) return 2 * MiB;
+  if (/\/revision-request$/.test(path)) return 16 * 1024;
+  if (/^\/api\/teacher\/revision-proposals\/[\w-]+\/confirm$/.test(path) || path === '/api/teacher/conversation') return 4096;
+  if (path === '/api/teacher/chat/resolve' || path === '/api/teacher/chat/messages') return 32768;
+  return MiB;
 }
 
 function studentAssignments(db, studentId) {
@@ -260,18 +303,22 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
   const bridge = createBridge(db,vika,{dispatcher});
   const publicationTickets=createPublicationTickets();
   const server = createServer(async (req, res) => {
-    const url = new URL(req.url, 'http://localhost');
-    const path = url.pathname;
     try {
+      let url;
+      try { url = new URL(req.url, 'http://localhost'); }
+      catch { throw new RequestError(400, '无效请求地址', { close: true }); }
+      const path = url.pathname;
       if (path.startsWith('/api/vika/')) {
         if (!vika) return sendJson(res,404,{});
         if (!bridge.authorized(req.headers.authorization)) return sendJson(res,401,{error:'Unauthorized'});
         if (req.method !== 'POST') return sendJson(res,405,{});
-        const [status,data] = bridge.handle(path.slice('/api/vika/'.length),await readJson(req));
+        const [status,data] = bridge.handle(path.slice('/api/vika/'.length),await readJson(req,12*MiB));
         return sendJson(res,status,data);
       }
       if (req.method === 'POST' && path === '/api/login') {
-        const { username, password } = await readJson(req);
+        const { username, password } = await readJson(req,16384);
+        if (typeof (username ?? '') !== 'string' || typeof (password ?? '') !== 'string')
+          return sendJson(res,400,{error:'用户名和密码须为字符串'});
         // 登录限流（I-37）：按「账号+来源」计连续失败，锁定期间连正确密码也拒
         const throttleKey = `${String(username ?? '')}|${req.socket.remoteAddress ?? ''}`;
         if (loginThrottle.check(throttleKey).locked) {
@@ -297,7 +344,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
         const user = authUser(db, req);
         if (!user) return sendJson(res, 401, { error: '未登录' });
         if (user.role !== 'student') return sendJson(res, 403, { error: '学生端只对学生开放' });
-        const body = await readJson(req);
+        const body = await readActorJson(db,req,user);
         const ok = A.verifyCredentials(db, user.username, String(body.currentPassword ?? ''));
         if (!ok) return sendJson(res, 400, { error: '当前密码不正确' });
         const next = String(body.newPassword ?? '');
@@ -332,7 +379,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
         const user = authUser(db, req);
         if (!user) return sendJson(res, 401, { error: '未登录' });
         if (user.role !== 'student') return sendJson(res, 403, { error: '学生端只对学生开放' });
-        const body = await readJson(req,4*1024*1024);
+        const body = await readActorJson(db,req,user,4*MiB);
         const receipt = submitAnswers(db, user.id, submitMatch[1], body.answers ?? {}, {
           kind: body.kind ?? 'initial', hintSeen: !!body.hintSeen,requestKey:body.requestKey??null,
         });
@@ -348,7 +395,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
       if (req.method === 'POST' && path === '/api/notifications/read') {
         const user = authUser(db, req);
         if (!user) return sendJson(res, 401, { error: '未登录' });
-        const body = await readJson(req);
+        const body = await readActorJson(db,req,user);
         return sendJson(res, 200, markNotificationsRead(db, user.id, body.id ?? null));
       }
 
@@ -357,6 +404,15 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
         const user = authUser(db, req);
         if (!user) return sendJson(res, 401, { error: '未登录' });
         if (user.role !== 'teacher') return sendJson(res, 403, { error: '教师端只对教师开放' });
+        // All teacher JSON mutations pass one body/identity gate before
+        // fetching drafts, classes, accounts or conversations. This also
+        // prevents stale pre-upload resource snapshots after a scope change.
+        const actorBody = ['POST','PUT'].includes(req.method)
+          ? await readActorJson(db,req,user,teacherJsonLimit(path,req.method),
+              /\/students\/import$/.test(path) ? '学生清单格式无效'
+              : /\/students\/[\w-]+\/reset-password$/.test(path) ? '新密码格式无效' : undefined)
+          : undefined;
+
 
         if (req.method === 'GET' && path === '/api/teacher/commands') {
           return sendJson(res, 200, { commands: SLASH_COMMANDS });
@@ -365,7 +421,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           return sendJson(res, 200, { classes: A.listTeacherClasses(db, user.id) });
         }
         if (req.method === 'POST' && path === '/api/teacher/classes') {
-          const body = await readJson(req);
+          const body = actorBody;
           return sendJson(res, 200, { class: A.createClass(db, user.id, body.name ?? '') });
         }
         if (req.method === 'GET' && path === '/api/teacher/criteria') {
@@ -389,12 +445,12 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
         }
         if (req.method === 'POST' && path === '/api/teacher/question-bank') {
           // 题库界面管理（I-31）：新增题目，校验与去重在数据层（与导入同口径）
-          const body = await readJson(req);
+          const body = actorBody;
           return sendJson(res, 200, { question: createQuestion(db, body,user.id) });
         }
         const bankMatch = /^\/api\/teacher\/question-bank\/([\w-]+)$/.exec(path);
         if (bankMatch && req.method === 'PUT') {
-          const body = await readJson(req);
+          const body = actorBody;
           return sendJson(res, 200, { question: updateQuestion(db, bankMatch[1], body,user.id) });
         }
         if (bankMatch && req.method === 'DELETE') {
@@ -421,7 +477,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           return sendJson(res, 200, { quotas, ...(typeMixInvalid?{typeMixInvalid:true}:{}), ...(errors.length ? {warning: '历史配额无效，请检查后重新保存：'+errors.join('；')} : {}) });
         }
         if (req.method === 'PUT' && path === '/api/teacher/quotas') {
-          const body = await readJson(req);
+          const body = actorBody;
           if (!body.classId || !A.isClassTeacher(db, body.classId, user.id)) {
             return sendJson(res, 403, { error: '无权访问该班级' });
           }
@@ -441,7 +497,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           return sendJson(res, 200, { drafts });
         }
         if (req.method === 'POST' && path === '/api/teacher/drafts') {
-          const body = await readJson(req);
+          const body = actorBody;
           if (!body.classId || !A.isClassTeacher(db, body.classId, user.id)) {
             return sendJson(res, 403, { error: '无权访问该班级' });
           }
@@ -458,7 +514,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           if(req.method==='GET'&&!action)return sendJson(res,200,{proposal:view});
           if(req.method==='POST'&&action==='discard')return sendJson(res,200,discardRevisionProposal(db,user,id));
           if(req.method==='POST'&&action==='confirm'){
-            const body=await readJson(req,4096);
+            const body=actorBody;
             try{return sendJson(res,200,confirmRevisionProposal(db,bridge,user,id,body?.confirmation));}
             catch(e){if(e instanceof ToolError&&['stale_draft','invalid_state'].includes(e.code))return sendJson(res,409,{error:e.message,code:e.code});throw e;}
           }
@@ -486,13 +542,13 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           }
           if(req.method==='POST'&&action==='revision-request'){
             if(!bridge.canRevision(user.id,draft.class_id))return sendJson(res,403,{error:'当前接入未启用合成教学修订建议'});
-            const body=await readJson(req,16*1024);
+            const body=actorBody;
             try{return sendJson(res,202,createRevisionRequest(db,bridge,user,draft.class_id,draftId,body));}
             catch(e){if(e instanceof ToolError&&['stale_draft','invalid_state'].includes(e.code))return sendJson(res,409,{error:e.message,code:e.code});throw e;}
           }
           if (req.method === 'PUT' && !action) {
             if(draft.status!=='draft') return sendJson(res,409,{error:'已发布草稿不可修改'});
-            const body=await readJson(req,8*1024*1024);
+            const body=actorBody;
             if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['expectedRevision','title','items'].includes(k)))return sendJson(res,400,{error:'无效草稿编辑参数'});
             try{
               const result=reviseDraftContent({db,actor:user},{draftId,...body});
@@ -500,19 +556,19 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
             }catch(e){if(e instanceof ToolError&&e.code==='stale_draft')return sendJson(res,409,{error:e.message,code:e.code});throw e;}
           }
           if (req.method === 'POST' && action === 'revise') {
-            const body = await readJson(req);
+            const body = actorBody;
             const data = dispatcher.dispatch(user, 'homework_build', 'revise_classification', {
               draftId, itemId: body.itemId, classification: body.classification ?? {},
             }, { classId: draft.class_id });
             return sendJson(res, 200, data);
           }
           if(req.method==='POST'&&action==='cancel-publish'){
-            const body=await readJson(req);
+            const body=actorBody;
             publicationTickets.cancel(user.id,draftId,body?.confirmation);
             return sendJson(res,200,{ok:true});
           }
           if (req.method === 'POST' && (action === 'preview-publish'||action === 'publish-confirmed')) {
-            const body=await readJson(req);
+            const body=actorBody;
             const params=guiPublicationParams(draftId,body);
             if(!params) return sendJson(res,400,{error:'请明确选择学生、变体及提示支持，收件人不能为空'});
             const scopeIssue=C.draftScopeIssue(db,draft,db.prepare('SELECT goal_id FROM draft_items WHERE draft_id=?').all(draftId),user.id);
@@ -527,7 +583,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
             return sendJson(res,200,data);
           }
           if (req.method === 'POST' && action === 'publish') {
-            const body = await readJson(req);
+            const body = actorBody;
             if(!body||typeof body!=='object'||Array.isArray(body)) return sendJson(res,400,{error:'无效发布参数'});
             if(Object.hasOwn(body,'recipients')) return sendJson(res,400,{error:'指定名单须先预览并确认'});
             const data = dispatcher.dispatch(user, 'homework_assign', 'publish', { draftId, dueAt: body.dueAt }, { classId: draft.class_id });
@@ -549,7 +605,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
         if(path==='/api/teacher/accounts'&&['GET','POST'].includes(req.method)){
           if(!manageTeacherAccounts(user))return sendJson(res,403,{error:'此操作需要教师账号管理员权限',code:'forbidden'});
           if(req.method==='GET')return sendJson(res,200,{teachers:A.listTeachers(db)});
-          const body=await readJson(req);
+          const body=actorBody;
           if(!manageTeacherAccounts(authUser(db,req)))return sendJson(res,403,{error:'此操作需要教师账号管理员权限',code:'forbidden'});
           const fields=['username','displayName','password'];
           if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==fields.length||
@@ -572,7 +628,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           if(!target)return sendJson(res,404,{error:'账号不存在'});
           if(target.role!=='teacher')return sendJson(res,400,{error:'该账号不是教师，学生密码请在班级页重置'});
           if(target.id===user.id)return sendJson(res,400,{error:'本人密码请通过自助改密修改'});
-          const body=await readJson(req);
+          const body=actorBody;
           if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==1||
              !Object.hasOwn(body,'password')||typeof body.password!=='string'||body.password.length<4)
             return sendJson(res,400,{error:'新密码至少 4 位，且仅允许 password 字段'});
@@ -581,7 +637,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           return sendJson(res,200,{ok:true});
         }
         if (req.method === 'POST' && path === '/api/teacher/me/password') {
-          const body = await readJson(req);
+          const body = actorBody;
           const ok = A.verifyCredentials(db, user.username, String(body.currentPassword ?? ''));
           if (!ok) return sendJson(res, 400, { error: '当前密码不正确' });
           const next = String(body.newPassword ?? '');
@@ -601,12 +657,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           if (!A.isClassTeacher(db, importMatch[1], user.id)) {
             return sendJson(res, 403, { error: '无权访问该班级' });
           }
-          let body;
-          try { body = await readJson(req); }
-          catch (e) {
-            if (e instanceof SyntaxError) return sendJson(res, 400, { error: '学生清单格式无效' });
-            throw e;
-          }
+          const body = actorBody;
           const fields = ['displayName', 'username', 'password'];
           if (!body || typeof body !== 'object' || Array.isArray(body) ||
               Object.keys(body).length !== 1 || !Object.hasOwn(body, 'students') ||
@@ -622,12 +673,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
         }
         const resetMatch = /^\/api\/teacher\/students\/([\w-]+)\/reset-password$/.exec(path);
         if (req.method === 'POST' && resetMatch) {
-          let body;
-          try { body = await readJson(req); }
-          catch (e) {
-            if (e instanceof SyntaxError) return sendJson(res, 400, { error: '新密码格式无效' });
-            throw e;
-          }
+          const body = actorBody;
           if (!body || typeof body !== 'object' || Array.isArray(body) ||
               Object.keys(body).length !== 1 || typeof body.password !== 'string' || body.password.length < 4) {
             return sendJson(res, 400, { error: '新密码至少 4 位且须为字符串' });
@@ -638,7 +684,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           return sendJson(res, 200, { ok: true });
         }
         if (req.method === 'POST' && path === '/api/teacher/criteria') {
-          const body = await readJson(req);
+          const body = actorBody;
           if (!body || typeof body !== 'object' || Array.isArray(body) ||
               Object.keys(body).some(k=>!['unit','content'].includes(k)) ||
               typeof body.unit!=='string'||!body.unit.trim())
@@ -649,7 +695,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           return sendJson(res, 200, { criteria: saved });
         }
         if (req.method === 'POST' && path === '/api/teacher/goals') {
-          const body = await readJson(req);
+          const body = actorBody;
           if (!body || typeof body !== 'object' || Array.isArray(body) ||
               Object.keys(body).some(k=>!['unit','name','kind'].includes(k)) ||
               typeof body.unit!=='string'||!body.unit.trim()||typeof body.name!=='string'||!body.name.trim()||
@@ -673,7 +719,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
         const revMatch = /^\/api\/teacher\/assignments\/([\w-]+)\/revision$/.exec(path);
         if (req.method === 'POST' && revMatch) {
           // 订正开关（I-26）：复用数据层 setRevisionOpen（内含归属校验），不新写逻辑
-          const body = await readJson(req);
+          const body = actorBody;
           return sendJson(res, 200, setRevisionOpen(db, user.id, revMatch[1], !!body.open));
         }
         if (req.method === 'GET' && path === '/api/teacher/dashboard') {
@@ -713,7 +759,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           return sendJson(res, 200, detail);
         }
         if (req.method==='POST'&&['/api/teacher/correct','/api/teacher/judge'].includes(path)){
-          const body=await readJson(req),{answerId,verdict,expectedJudgmentId}=body;
+          const body=actorBody,{answerId,verdict,expectedJudgmentId}=body;
           const correcting=path.endsWith('/correct');
           if(!answerId||!['correct','partial','wrong','unjudgeable'].includes(verdict))
             return sendJson(res,400,{error:'须给出 answerId 与合法 verdict'});
@@ -749,12 +795,12 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           return sendJson(res,200,history);
         }
         if(req.method==='POST'&&path==='/api/teacher/chat/resolve'){
-          const body=await readJson(req,32768);
+          const body=actorBody;
           if(!safeChatContent(body,['content']))return sendJson(res,400,{error:'消息需为 1–6000 字符',code:'invalid_content'});
           return sendJson(res,200,resolveChatRoute(chatClasses(db,bridge,user.id),body.content));
         }
         if(req.method==='POST'&&path==='/api/teacher/chat/messages'){
-          const body=await readJson(req,32768);
+          const body=actorBody;
           if(!safeChatContent(body,['classId','content']))return sendJson(res,400,{error:'消息需为 1–6000 字符',code:'invalid_content'});
           const route=resolveChatRoute(chatClasses(db,bridge,user.id),body.content);
           if(typeof body.classId==='string'&&body.classId&&!A.isClassTeacher(db,body.classId,user.id))return sendJson(res,403,{error:'无权操作该班级',code:'forbidden'});
@@ -783,7 +829,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
         // Legacy per-class endpoint remains fully compatible; explicit
         // attachments and older clients can still resolve a canonical thread.
         if(req.method==='POST'&&path==='/api/teacher/conversation'){
-          const body=await readJson(req,4096),classId=body.classId??null;
+          const body=actorBody,classId=body.classId??null;
           if(classId!==null&&(typeof classId!=='string'||!A.isClassTeacher(db,classId,user.id)))return sendJson(res,403,{error:'无权访问该班级会话'});
           const conv=canonicalChatConversation(db,user,classId);
           return sendJson(res,200,{conversation:{id:conv.id,classId,title:conv.title}});
@@ -796,7 +842,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           return sendJson(res,200,readChatHistory(db,bridge,user,conversations,cursor,{classId}));
         }
         if (req.method === 'POST' && path === '/api/conversations') {
-          const body = await readJson(req);
+          const body = actorBody;
           const classId = body.classId ?? null;
           if (classId && !A.isClassTeacher(db, classId, user.id)) {
             return sendJson(res, 403, { error: '无权在该班级下建会话' });
@@ -816,7 +862,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           const conv = db.prepare('SELECT * FROM conversations WHERE id=? AND teacher_id=?').get(confirmMatch[1],user.id);
           if (!conv) return sendJson(res,404,{error:'会话不存在'});
           if(conv.class_id&&!A.isClassTeacher(db,conv.class_id,user.id))return sendJson(res,403,{error:'无权访问该班级会话'});
-          const body=await readJson(req);
+          const body=actorBody;
           const [status,data] = bridge.confirm(user,conv,confirmMatch[2],dispatcher,body.confirmation);
           return sendJson(res,status,{...data,artifact:draftArtifact(db,user,conv,data.toolResult)});
         }
@@ -834,7 +880,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           const conv = db.prepare('SELECT * FROM conversations WHERE id = ? AND teacher_id = ?').get(msgMatch[1], user.id);
           if (!conv) return sendJson(res, 404, { error: '会话不存在' });
           if(conv.class_id&&!A.isClassTeacher(db,conv.class_id,user.id))return sendJson(res,403,{error:'无权访问该班级会话'});
-          const body = await readJson(req);
+          const body = actorBody;
           const [status,data]=submitChatMessage(db,bridge,dispatcher,user,conv,String(body.content??''),body.attachments??[]);
           return sendJson(res,status,data);
         }
@@ -843,7 +889,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           const conv = db.prepare('SELECT * FROM conversations WHERE id = ? AND teacher_id = ?').get(attMatch[1], user.id);
           if (!conv) return sendJson(res, 404, { error: '会话不存在' });
           if(conv.class_id&&!A.isClassTeacher(db,conv.class_id,user.id))return sendJson(res,403,{error:'无权访问该班级会话'});
-          const body = await readJson(req,12*1024*1024);
+          const body = actorBody;
           if(!body||typeof body.name!=='string'||!body.name.trim()||body.name.length>150||
             typeof body.contentBase64!=='string'||body.contentBase64.length>Math.ceil(8*1024*1024/3)*4||
             !/^[A-Za-z0-9+/]*={0,2}$/.test(body.contentBase64)||body.contentBase64.length%4!==0)
@@ -872,8 +918,14 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
       }
       return sendJson(res, 404, { error: 'not found' });
     } catch (e) {
+      if (res.destroyed || res.writableEnded) return;
+      if (res.headersSent) { res.destroy(); return; }
+      if (e instanceof RequestError) {
+        if (e.close) res.setHeader('connection','close');
+        return sendJson(res,e.status,{error:e.message,...(e.code?{code:e.code}:{})});
+      }
       if (e instanceof ToolError) return sendJson(res,e.code==='queue_full'?429:400,{error:e.message,code:e.code});
-      return sendJson(res, 500, { error: String(e?.message ?? e) });
+      return sendJson(res, 500, { error: '服务器内部错误' });
     }
   });
   return server;

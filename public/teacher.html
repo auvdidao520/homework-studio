@@ -5,6 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>homework-studio · 教师会话</title>
 <link rel="stylesheet" href="/app.css">
+<style>
+/* Scope control belongs to the teacher's conversation, not the global sidebar. */
+#chatView .chat-session-bar:has(#chatClassScope:not([hidden])){display:flex;justify-content:space-between;align-items:center;gap:12px}
+#chatClassScope[hidden]{display:none}
+#chatClassScope label{font-size:13px;white-space:nowrap;gap:8px;min-width:0}
+#chatClassScope select{min-width:175px;max-width:260px}
+#chatView .chat-session-bar #conversationStatus{flex:1;min-width:0;line-height:1.45}
+#chatView .chat-session-bar button[hidden]{display:none}
+#chatScopeHint{font-size:12px;text-align:right;color:var(--sub)}
+@media(max-width:760px){#chatView .chat-session-bar:has(#chatClassScope:not([hidden])){align-items:flex-start;gap:6px}#chatClassScope{width:100%}#chatClassScope select{min-width:0;max-width:none}#chatScopeHint{text-align:left}}
+</style>
 </head>
 <body>
 <div class="shell">
@@ -21,7 +32,9 @@
 
     <section id="chatView" hidden style="display:flex;flex-direction:column;flex:1;min-height:0">
       <div class="chat-wrap">
-        <div class="chat-session-bar"><span class="muted" id="conversationStatus" aria-live="polite"></span></div>
+        <div class="chat-session-bar"><div class="task-class-scope" id="chatClassScope" hidden></div><span class="muted" id="conversationStatus" aria-live="polite"></span><button type="button" id="retryChatScope" hidden>重试</button></div>
+        <div id="chatModeNote" class="faint" hidden>老吴仅处理已绑定班级；未绑定班级的普通消息只本地保存。斜杠命令仍可在本班办理。</div>
+        <div id="chatScopeHint" aria-live="polite" hidden></div>
         <div id="messages">
           <div class="welcome" id="welcome">
             <div class="logo">分</div>

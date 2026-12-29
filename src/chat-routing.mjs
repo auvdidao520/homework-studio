@@ -17,11 +17,18 @@ const postNegative=/^\s*(?:除外|不选|不要|不查|不分析|先不看|先�
 const generic=/(?:这个|那个|哪个|这些|那些|各个|所有|全部|同一个|当前|按|以|每个|一个|多个|什么|几个|不同|任意|每一|同一|某个|本|该|全|同|每|各|某|分|上|下|加|值|排|新|旧|跨|换|调|带|轮|接|交|代|转|留|小|大|中)班$/u;
 function exactRx(s){return new RegExp([...compact(s)].map(escapeRx).join('\\s*'),'gu')}
 
+// Slash publishing is a direct legacy mutation and is not a valid unified
+// conversation action. Selecting a class is not teacher publication consent.
+export function isDirectChatPublication(content){
+  return typeof content==='string'&&/^\/assign\s+publish(?:\s|$)/iu.test(normalize(content).trim());
+}
+export const CHAT_PUBLICATION_CONFIRMATION='请打开对应草稿卡片或组卷工作台，预览收件范围并确认发布。';
 export function resolveChatRoute(classes,content){
   const allowed=Array.isArray(classes)?classes.filter(c=>c&&typeof c.id==='string'&&c.id&&typeof c.name==='string'&&c.name.trim()).map(c=>({id:c.id,name:c.name,aiAvailable:!!c.aiAvailable})):[];
   const owned=[...new Map(allowed.map(c=>[c.id,c])).values()];
   const base={classId:null,candidates:[],classes:owned};
   const input=typeof content==='string'?normalize(content):'';
+  if(isDirectChatPublication(input))return {...base,status:'ambiguous',message:CHAT_PUBLICATION_CONFIRMATION};
   // A bare publication command has no stable object across a unified timeline.
   // Require the actual class/draft to be specified or its own confirmation card.
   if(/^(?:(?:请|帮我|现在|直接|那就|可以|就|麻烦你|麻烦)\s*)*(?:确认发布|发布|发下去|发吧|发布作业|发布吧|确认分发|分发|发)\s*(?:吧|一下)?[。！!？?\s]*$/u.test(input.trim()))

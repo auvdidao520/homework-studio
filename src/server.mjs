@@ -1,7 +1,7 @@
 // 平台唯一服务端（I-12 起）：node:http，无框架。
 // 本 Issue 落地学生端 API 与页面；教师会话页在 I-13 扩展同一服务。
 import { bridgeConfig, createBridge, proposal } from './vika.mjs';
-import {resolveChatRoute} from './chat-routing.mjs';
+import {resolveChatRoute,isDirectChatPublication,CHAT_PUBLICATION_CONFIRMATION} from './chat-routing.mjs';
 import {createRevisionRequest,revisionProposalView,confirmRevisionProposal,discardRevisionProposal} from './ai-proposals.mjs';
 import {publicationPreview,publicationRecipients,guiPublicationParams,createPublicationTickets} from './publication.mjs';
 import {recommendRecipients} from './recipient-recommendation.mjs';
@@ -737,9 +737,12 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
         if(req.method==='POST'&&path==='/api/teacher/chat/messages'){
           const body=await readJson(req,32768);
           if(!safeChatContent(body,['classId','content']))return sendJson(res,400,{error:'消息需为 1–6000 字符',code:'invalid_content'});
-          if(typeof body.classId!=='string'||!body.classId)return sendJson(res,400,{error:'请先确认任务班级',code:'needs_class',route:resolveChatRoute(chatClasses(db,bridge,user.id),body.content)});
-          if(!A.isClassTeacher(db,body.classId,user.id))return sendJson(res,403,{error:'无权操作该班级',code:'forbidden'});
           const route=resolveChatRoute(chatClasses(db,bridge,user.id),body.content);
+          if(typeof body.classId==='string'&&body.classId&&!A.isClassTeacher(db,body.classId,user.id))return sendJson(res,403,{error:'无权操作该班级',code:'forbidden'});
+          // A confirmed class does not authorize direct publication. All
+          // publication requests require a separate preview and confirmation.
+          if(isDirectChatPublication(body.content))return sendJson(res,400,{error:CHAT_PUBLICATION_CONFIRMATION,code:'publication_requires_confirmation',route});
+          if(typeof body.classId!=='string'||!body.classId)return sendJson(res,400,{error:'请先确认任务班级',code:'needs_class',route});
           if(route.status==='ambiguous'||route.status==='unknown'||(route.status==='resolved'&&route.classId!==body.classId))
             return sendJson(res,400,{error:route.status==='resolved'?'任务文字中的班级与确认目标不同':route.message,code:'route_conflict',route});
           const conv=canonicalChatConversation(db,user,body.classId);

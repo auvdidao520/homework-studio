@@ -6,6 +6,9 @@ import {createAppServer} from '../src/server.mjs';
 import {createDispatcher} from '../src/tools/dispatch.mjs';
 import {buildHandlers} from '../src/build.mjs';
 import {assignHandlers} from '../src/assign.mjs';
+import {gradingHandlers} from '../src/grading.mjs';
+import {submitAnswers} from '../src/submissions.mjs';
+import {importPythonQuestionBank,importLeetCodeQuestionBank,PYTHON_BANK_UNIT,LEETCODE_BANK_UNIT} from '../src/question-bank.mjs';
 import {bridgeConfig} from '../src/vika.mjs';
 
 const token='unified-chat-bridge-local-only-test-123';
@@ -249,4 +252,83 @@ test('second and third class old draft proposals preserve original receipt route
  assert.equal(db.prepare('SELECT status FROM drafts WHERE id=?').get(draftC).status,'draft');
  assert.equal(db.prepare('SELECT count(*) n FROM assignments').get().n,before[4]);
  assert.equal(db.prepare('SELECT count(*) n FROM drafts').get().n,beforeForged[3]);
+});
+
+test('unified direct slash publication cannot bypass preview, including a valid same-class single paper draft',async(t)=>{
+ const f=await fixture(t,{multi:true,allowAll:true});
+ const {db,owner,a,b,x,auth}=f;
+ const d=createDispatcher({db,handlers:[buildHandlers(),assignHandlers()]});
+ const draft=d.dispatch(owner,'homework_build','save_draft',{title:'Valid yet unconfirmed B draft',unit:'Synthetic Unit',items:Array.from({length:8},(_,i)=>({prompt:'Fresh B item '+i,itemType:'解答',difficulty:'基础'}))},{classId:b.id});
+ // Prove the same-class draft would be publishable absent the new UI guard.
+ const row=db.prepare('SELECT id,status,class_id FROM drafts WHERE id=?').get(draft.draftId);
+ assert.equal(row.status,'draft');assert.equal(row.class_id,b.id);
+ assert.equal(db.prepare('SELECT count(*) n FROM draft_items WHERE draft_id=?').get(row.id).n,8);
+ assert.equal(db.prepare('SELECT count(*) n FROM class_members WHERE class_id=?').get(b.id).n,1);
+ const before=f.counts();
+ const bodies=['/assign publish','/assign publish   ','/assign publish invalid-draft','/assign publish '+row.id,' /ASSIGN PUBLISH '+row.id,'/assign\tpublish\t'+row.id];
+ for(const content of bodies){
+   const route=await f.resolve(content);assert.equal(route.status,'ambiguous');assert.match(route.message,/预览.*确认发布/);
+   for(const input of [{content},{classId:b.id,content},{classId:a.id,content},{classId:'',content}]){
+     const r=await f.api('/api/teacher/chat/messages',input,auth);
+     assert.equal(r.status,400);assert.equal(r.data.code,'publication_requires_confirmation');assert.match(r.data.error,/预览.*确认发布/);
+   }
+   const denied=await f.api('/api/teacher/chat/messages',{classId:x.id,content},auth);assert.equal(denied.status,403);
+ }
+ assert.deepEqual(f.counts(),before,'direct publication attempts cannot create even an empty class conversation or user message');
+ assert.equal(db.prepare('SELECT status FROM drafts WHERE id=?').get(row.id).status,'draft');
+ assert.equal(db.prepare('SELECT count(*) n FROM assignments WHERE draft_id=?').get(row.id).n,0);
+ assert.equal(await f.poll(),null);
+});
+
+test('B and C complete independent review/search/save workflows using only their judged evidence and curated units',async(t)=>{
+ const f=await fixture(t,{multi:true,allowAll:true});
+ const {db,owner,b,c}=f;
+ importPythonQuestionBank(db);importLeetCodeQuestionBank(db);
+ const dispatch=createDispatcher({db,handlers:[buildHandlers(),assignHandlers(),gradingHandlers()]});
+ const training=(cls,unit)=>{
+   const draft=dispatch.dispatch(owner,'homework_build','save_draft',{title:'Historical '+cls.name,unit,items:Array.from({length:8},(_,i)=>({prompt:cls.name+' historical question '+i,itemType:'解答',difficulty:'基础'}))},{classId:cls.id});
+   const pub=dispatch.dispatch(owner,'homework_assign','publish',{draftId:draft.draftId},{classId:cls.id});
+   const member=db.prepare('SELECT user_id FROM class_members WHERE class_id=?').get(cls.id).user_id;
+   const source=db.prepare('SELECT id FROM assignment_items WHERE assignment_id=? ORDER BY ordinal LIMIT 1').get(pub.assignmentId).id;
+   submitAnswers(db,member,pub.assignmentId,{[source]:'SYNTHETIC PRIVATE ANSWER'});
+   const answer=db.prepare('SELECT a.id FROM answers a JOIN submissions s ON s.id=a.submission_id WHERE s.assignment_id=? AND a.assignment_item_id=?').get(pub.assignmentId,source).id;
+   dispatch.dispatch(owner,'homework_check','manual_judge',{answerId:answer,verdict:'wrong',cause:'SYNTHETIC PRIVATE CAUSE'},{classId:cls.id});return {assignmentId:pub.assignmentId,source,unit};
+ };
+ const priorB=training(b,PYTHON_BANK_UNIT),priorC=training(c,LEETCODE_BANK_UNIT);
+ const before=db.prepare('SELECT count(*) n FROM assignments').get().n;
+ const rootB=await f.chat(b.id,'给二班根据错题分层练习'),rootC=await f.chat(c.id,'给三班根据错题分层练习');
+ const next=(root)=>async()=>{const e=await f.poll();assert.ok(e);assert.equal(e.conversationId,root.conversationId);return e;};
+ const btn=next(rootB),ctn=next(rootC);
+ let ev=await btn();assert.equal(ev.id,rootB.messageId);assert.equal(await f.poll(),null);
+ await f.reply(ev,tool('homework_check','review_summary',{assignmentId:priorC.assignmentId}));
+ ev=await btn();assert.equal(JSON.parse(ev.text).ok,false,'B cannot review C');
+ await f.reply(ev,tool('homework_check','review_summary',{assignmentId:priorB.assignmentId}));
+ ev=await btn();const reviewB=JSON.parse(ev.text);assert.ok(reviewB.ok);assert.equal(reviewB.result.assignmentId,priorB.assignmentId);assert.equal(reviewB.result.unit,PYTHON_BANK_UNIT);assert.doesNotMatch(ev.text,/SYNTHETIC PRIVATE/);
+ await f.reply(ev,tool('homework_build','search_bank',{reviewId:reviewB.resultId}));
+ ev=await btn();const bankB=JSON.parse(ev.text);assert.ok(bankB.ok);assert.equal(bankB.result.unit,PYTHON_BANK_UNIT);assert.equal(bankB.result.questions.length,24);
+ const select=(bank,source)=>bank.result.questions.slice(0,16).map((q,i)=>({bankId:q.bankId,sourceItemId:source,variantKey:i<8?'foundation':'challenge'}));
+ await f.reply(ev,tool('homework_build','save_draft',{reviewId:reviewB.resultId,title:'B scoped bank draft',items:select(bankB,priorB.source)}));
+ ev=await btn();const savedB=JSON.parse(ev.text);assert.ok(savedB.ok);assert.equal(savedB.result.published,false);
+ await f.reply(ev,'B scoped draft finished');
+ ev=await ctn();assert.equal(ev.id,rootC.messageId);assert.equal(await f.poll(),null);
+ await f.reply(ev,tool('homework_check','review_summary',{assignmentId:priorC.assignmentId}));
+ ev=await ctn();const reviewC=JSON.parse(ev.text);assert.ok(reviewC.ok);assert.equal(reviewC.result.assignmentId,priorC.assignmentId);assert.equal(reviewC.result.unit,LEETCODE_BANK_UNIT);assert.doesNotMatch(ev.text,/SYNTHETIC PRIVATE/);
+ await f.reply(ev,tool('homework_build','search_bank',{reviewId:reviewC.resultId}));
+ ev=await ctn();const bankC=JSON.parse(ev.text);assert.ok(bankC.ok);assert.equal(bankC.result.unit,LEETCODE_BANK_UNIT);assert.equal(bankC.result.questions.length,24);
+ assert.ok(bankC.result.questions.every(q=>!bankB.result.questions.some(v=>v.bankId===q.bankId)));
+ const legitimateC=select(bankC,priorC.source);
+ const crossed=[{...legitimateC[0],bankId:bankB.result.questions[0].bankId,sourceItemId:priorB.source},...legitimateC.slice(1)];
+ await f.reply(ev,tool('homework_build','save_draft',{reviewId:reviewC.resultId,title:'C forged crossed draft',items:crossed}));
+ ev=await ctn();assert.equal(JSON.parse(ev.text).ok,false);assert.equal(db.prepare("SELECT count(*) n FROM drafts WHERE title='C forged crossed draft'").get().n,0);
+ await f.reply(ev,tool('homework_build','save_draft',{reviewId:reviewC.resultId,title:'C scoped bank draft',items:legitimateC}));
+ ev=await ctn();const savedC=JSON.parse(ev.text);assert.ok(savedC.ok);assert.equal(savedC.result.published,false);await f.reply(ev,'C scoped draft finished');assert.equal(await f.poll(),null);
+ for(const [saved,cls,unit,bank] of [[savedB,b,PYTHON_BANK_UNIT,bankB],[savedC,c,LEETCODE_BANK_UNIT,bankC]]){
+   const row=db.prepare('SELECT class_id,unit,status FROM drafts WHERE id=?').get(saved.result.draftId);
+   assert.deepEqual({...row},{class_id:cls.id,unit,status:'draft'});
+   const items=db.prepare('SELECT prompt,reference_answer FROM draft_items WHERE draft_id=?').all(saved.result.draftId);
+   assert.equal(items.length,16);assert.ok(items.every(i=>i.reference_answer&&bank.result.questions.some(q=>q.prompt===i.prompt)));
+ }
+ assert.equal(db.prepare('SELECT count(*) n FROM assignments').get().n,before);
+ const history=await f.history();
+ for(const root of [rootB,rootC])assert.ok(history.messages.filter(m=>m.workflow?.jobId===root.messageId).every(m=>m.classId===root.classId&&m.conversationId===root.conversationId));
 });

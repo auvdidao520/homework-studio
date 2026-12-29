@@ -9,10 +9,17 @@ import { evaluateMastery } from './classroom-mastery.mjs';
 const DIFFICULTY_MAP = { '基础': 'easy', '中等': 'medium', '困难': 'hard', easy: 'easy', medium: 'medium', hard: 'hard' };
 const RESULT_MAP = { correct: 'met', wrong: 'gap' }; // partial 等不计分（引擎 usable 过滤）
 
-export function collectGoalRows(db, studentId, goalId) {
+function learningScope(scope={}) {
+  const {teacherId=null,classId=null}=scope;
+  if((teacherId===null)!==(classId===null))throw new Error('Incomplete learning scope');
+  return teacherId===null?{sql:'',args:[]}:{sql:' AND a.teacher_id=? AND a.class_id=?',args:[teacherId,classId]};
+}
+export function collectGoalRows(db, studentId, goalId, scope={}) {
+  const filter=learningScope(scope);
   const subs = db.prepare(
-    "SELECT id, received_at FROM submissions WHERE student_id = ? AND kind = 'initial' ORDER BY received_at",
-  ).all(studentId);
+    `SELECT s.id,s.received_at FROM submissions s JOIN assignments a ON a.id=s.assignment_id
+     WHERE s.student_id=? AND s.kind='initial'${filter.sql} ORDER BY s.received_at,s.rowid`,
+  ).all(studentId,...filter.args);
   const seq = new Map(subs.map((s, i) => [s.id, i + 1]));
   const rows = db.prepare(
     `SELECT an.id AS answer_id, an.text, an.submission_id, s.assignment_id, s.received_at,
@@ -21,9 +28,9 @@ export function collectGoalRows(db, studentId, goalId) {
      JOIN submissions s ON s.id = an.submission_id
      JOIN assignments a ON a.id = s.assignment_id
      JOIN assignment_items ai ON ai.id = an.assignment_item_id
-     WHERE s.student_id = ? AND s.kind = 'initial' AND ai.goal_id = ?
+     WHERE s.student_id = ? AND s.kind = 'initial' AND ai.goal_id = ?${filter.sql}
      ORDER BY s.received_at, ai.ordinal`,
-  ).all(studentId, goalId);
+  ).all(studentId, goalId,...filter.args);
   return rows.map((r) => {
     const j = db.prepare(
       `SELECT verdict FROM judgments WHERE answer_id = ?
@@ -47,13 +54,13 @@ export function collectGoalRows(db, studentId, goalId) {
   });
 }
 
-export function learningForStudent(db, studentId, { goalId = null } = {}) {
+export function learningForStudent(db, studentId, { goalId = null,teacherId=null,classId=null } = {}) {
   const goals = goalId
     ? db.prepare('SELECT * FROM goals WHERE id = ?').all(goalId)
     : db.prepare('SELECT * FROM goals ORDER BY created_at').all();
   const result = [];
   for (const goal of goals) {
-    const rows = collectGoalRows(db, studentId, goal.id);
+    const rows = collectGoalRows(db, studentId, goal.id,{teacherId,classId});
     if (!rows.length) continue;
     const evaluation = evaluateMastery(rows);
     result.push({

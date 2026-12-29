@@ -171,21 +171,19 @@ function correct(ctx, { answerId, verdict, reason = '' }) {
 
 function learning(ctx, { studentId, goalId } = {}) {
   const db = ctx.db;
-  if (studentId) {
-    const teaches = db.prepare(
-      `SELECT 1 FROM class_members m JOIN classes c ON c.id = m.class_id
-       WHERE m.user_id = ? AND c.teacher_id = ? LIMIT 1`,
-    ).get(studentId, ctx.actor.id);
-    if (!teaches) throw new ToolError('forbidden', '无权查看该学生学情');
-    return { studentId, goals: learningForStudent(db, studentId, { goalId }) };
-  }
   if (!ctx.classId || !isClassTeacher(db, ctx.classId, ctx.actor.id)) {
-    throw new ToolError('invalid_params', '全班学情须给出本人班级范围');
+    throw new ToolError('invalid_params', '学情查询须给出本人班级范围');
   }
-  const students = db.prepare('SELECT user_id FROM class_members WHERE class_id = ?').all(ctx.classId);
+  const scope={goalId,teacherId:ctx.actor.id,classId:ctx.classId};
+  if (studentId) {
+    const teaches=db.prepare('SELECT 1 FROM class_members WHERE class_id=? AND user_id=?').get(ctx.classId,studentId);
+    if(!teaches)throw new ToolError('forbidden','该学生不属于当前班级');
+    return {studentId,goals:learningForStudent(db,studentId,scope)};
+  }
+  const students=db.prepare('SELECT user_id FROM class_members WHERE class_id=?').all(ctx.classId);
   return {
-    classId: ctx.classId,
-    students: students.map((s) => ({ studentId: s.user_id, goals: learningForStudent(db, s.user_id, { goalId }) })),
+    classId:ctx.classId,
+    students:students.map(s=>({studentId:s.user_id,goals:learningForStudent(db,s.user_id,scope)})),
   };
 }
 

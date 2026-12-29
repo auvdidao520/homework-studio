@@ -120,20 +120,16 @@ async function loadBank() {
 function renderBank(questions) {
   const view=hsPageSlice(questions,bankPage,18);bankPage=view.page;visibleBankQuestions=view.rows;
   $('bankList').classList.toggle('bank-short',view.rows.length<=3);
-  $('bankList').innerHTML = view.rows.map((q) => `<div class="bank-item">
+  $('bankList').innerHTML = view.rows.map((q,i) => `<article class="bank-item">
+      <div class="bank-card-head"><div class="bank-identity"><span class="bank-ordinal">${String(view.start+i).padStart(2,'0')}</span><div><span class="bank-kind">${hsEsc(q.itemType)}</span><span class="bank-unit">${hsEsc(q.unit)}</span></div></div><span class="bank-difficulty" data-level="${DIFFS.indexOf(q.difficulty)}">${hsEsc(q.difficulty)}</span></div>
       <div class="bank-prompt bank-preview">${renderBankPrompt(q.prompt,true)}</div>
-<details class="bank-detail"><summary>题目详情</summary><div class="bank-full">${renderBankPrompt(q.prompt)}${q.hint?`<div class="muted">提示：${hsEsc(q.hint)}</div>`:''}${q.referenceAnswer?`<div class="bank-answer"><strong>教师参考答案</strong>${renderBankPrompt(q.referenceAnswer)}</div>`:''}</div></details>
-      <div class="bank-tags">
-        <span class="chip plain">${hsEsc(q.unit)}</span><span class="chip plain">${hsEsc(q.itemType)}</span>
-        <span class="chip plain">${hsEsc(q.difficulty)}</span>
-        ${q.examMethod ? `<span class="chip plain">${hsEsc(q.examMethod)}</span>` : ''}
-        ${q.source ? '<span class="chip blue">合成教学题 · 公共</span>' : q.personal?'<span class="chip plain">个人题库</span>':'<span class="chip plain">公共素材</span>'}
-      </div>
+      <div class="bank-meta"><span class="bank-source">${q.source?'合成教学题 · 公共':q.personal?'个人题库':'公共素材'}</span>${q.examMethod ? `<span class="bank-method" title="考法">${hsEsc(q.examMethod)}</span>`:''}</div>
+      <details class="bank-detail"><summary>查看完整题目</summary><div class="bank-full">${renderBankPrompt(q.prompt)}${q.hint?`<div class="muted">提示：${hsEsc(q.hint)}</div>`:''}${q.referenceAnswer?`<div class="bank-answer"><strong>教师参考答案</strong>${renderBankPrompt(q.referenceAnswer)}</div>`:''}</div></details>
       <div class="bank-actions">
-        <button class="secondary" data-add="${q.id}">添加</button>
-        ${q.editable===false ? '' : `<button class="secondary" data-edit="${q.id}">编辑</button><button class="secondary" data-delbank="${q.id}">删除</button>`}
+        <div class="bank-manage">${q.editable===false ? '' : `<button type="button" class="ghost small" data-edit="${q.id}">编辑</button><button type="button" class="ghost small" data-delbank="${q.id}">删除</button>`}</div>
+        <button type="button" class="secondary" data-add="${q.id}">添加</button>
       </div>
-    </div>`).join('') || '<p class="muted">题库无匹配题目。</p>';
+    </article>`).join('') || '<p class="muted">题库无匹配题目。</p>';
   $('bankList').querySelectorAll('[data-add]').forEach((b) => {
     b.onclick = () => {
       const q = questions.find((x) => x.id === b.dataset.add);

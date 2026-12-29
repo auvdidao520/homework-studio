@@ -12,6 +12,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as A from './accounts.mjs';
+import {loadTeacherAccountAdminIds,createTeacherAccountAdminCapability} from './account-admin.mjs';
 import * as C from './criteria.mjs';
 import { getQuotas, setQuotas, validateQuotas, LOGIN_THROTTLE } from './config.mjs';
 import { createLoginThrottle } from './login-throttle.mjs';
@@ -250,7 +251,8 @@ function submitChatMessage(db,bridge,dispatcher,user,conv,content,attachments=[]
   }
   return [200,{ok:true,toolResult,artifact:draftArtifact(db,user,conv,toolResult),routed:toolResult?'tool':'stored',messageId:id}];
 }
-export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeConfig(process.env), loginThrottle = createLoginThrottle(LOGIN_THROTTLE) }) {
+export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeConfig(process.env), loginThrottle = createLoginThrottle(LOGIN_THROTTLE),teacherAccountAdminIds=loadTeacherAccountAdminIds(db) }) {
+  const manageTeacherAccounts=createTeacherAccountAdminCapability(db,teacherAccountAdminIds);
   const dispatcher = createDispatcher({
     db,
     handlers: [buildHandlers(), assignHandlers(), gradingHandlers(), checkHandlers()],
@@ -538,49 +540,45 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           }
         }
         // ---- 管理页接口（I-17）：全部复用既有数据层函数，只做 HTTP 适配与权限转译 ----
-        if (req.method === 'GET' && path === '/api/teacher/me') {
-          return sendJson(res, 200, {
-            user: { id: user.id, username: user.username, displayName: user.display_name, role: user.role },
+        if(req.method==='GET'&&path==='/api/teacher/me'){
+          return sendJson(res,200,{
+            user:{id:user.id,username:user.username,displayName:user.display_name,role:user.role},
+            capabilities:{manageTeacherAccounts:manageTeacherAccounts(user)}
           });
         }
-        if (req.method === 'GET' && path === '/api/teacher/accounts') {
-          // 教师账号管理（I-34）：列表只回公开字段，不带 password_hash
-          return sendJson(res, 200, { teachers: A.listTeachers(db) });
-        }
-        if (req.method === 'POST' && path === '/api/teacher/accounts') {
-          // 新建教师账号（I-34）：复用 createUser 与 users.username 唯一约束，重名转译为 400
-          const body = await readJson(req);
-          const username = String(body.username ?? '').trim();
-          const displayName = String(body.displayName ?? '').trim();
-          const password = String(body.password ?? '');
-          if (!username || !displayName || !password) {
-            return sendJson(res, 400, { error: '用户名、显示名与初始密码必填' });
-          }
-          if (password.length < 4) return sendJson(res, 400, { error: '初始密码至少 4 位' });
-          try {
-            const created = A.createUser(db, { role: 'teacher', username, displayName, password });
-            return sendJson(res, 200, {
-              user: { id: created.id, username: created.username, displayName: created.display_name },
-            });
-          } catch (e) {
-            if (/UNIQUE constraint failed/.test(String(e?.message ?? e))) {
-              return sendJson(res, 400, { error: '用户名已被占用' });
-            }
+        if(path==='/api/teacher/accounts'&&['GET','POST'].includes(req.method)){
+          if(!manageTeacherAccounts(user))return sendJson(res,403,{error:'此操作需要教师账号管理员权限',code:'forbidden'});
+          if(req.method==='GET')return sendJson(res,200,{teachers:A.listTeachers(db)});
+          const body=await readJson(req);
+          if(!manageTeacherAccounts(authUser(db,req)))return sendJson(res,403,{error:'此操作需要教师账号管理员权限',code:'forbidden'});
+          const fields=['username','displayName','password'];
+          if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==fields.length||
+              fields.some(k=>!Object.hasOwn(body,k)||typeof body[k]!=='string'||!body[k].trim()))
+            return sendJson(res,400,{error:'教师账号仅允许用户名、显示名与初始密码'});
+          const {username:rawUsername,displayName:rawName,password}=body;
+          if(password.length<4)return sendJson(res,400,{error:'初始密码至少 4 位'});
+          try{
+            const created=A.createUser(db,{role:'teacher',username:rawUsername.trim(),displayName:rawName.trim(),password});
+            return sendJson(res,200,{user:{id:created.id,username:created.username,displayName:created.display_name}});
+          }catch(e){
+            if(/UNIQUE constraint failed/.test(String(e?.message??e)))return sendJson(res,400,{error:'用户名已被占用'});
             throw e;
           }
         }
-        const teacherResetMatch = /^\/api\/teacher\/accounts\/([\w-]+)\/reset-password$/.exec(path);
-        if (req.method === 'POST' && teacherResetMatch) {
-          // 密码找回最小路径（I-37）：无邮件通道，不做自助找回；已登录教师在账号管理里
-          // 重置其他教师的密码（学生走班级页重置，见 I-33），复用 resetPassword（改后会话全失效）
-          const target = db.prepare('SELECT id, role FROM users WHERE id = ?').get(teacherResetMatch[1]);
-          if (!target) return sendJson(res, 404, { error: '账号不存在' });
-          if (target.role !== 'teacher') return sendJson(res, 400, { error: '该账号不是教师，学生密码请在班级页重置' });
-          const body = await readJson(req);
-          const next = String(body.password ?? '');
-          if (next.length < 4) return sendJson(res, 400, { error: '新密码至少 4 位' });
-          A.resetPassword(db, target.id, next);
-          return sendJson(res, 200, { ok: true });
+        const teacherResetMatch=/^\/api\/teacher\/accounts\/([\w-]+)\/reset-password$/.exec(path);
+        if(req.method==='POST'&&teacherResetMatch){
+          if(!manageTeacherAccounts(user))return sendJson(res,403,{error:'此操作需要教师账号管理员权限',code:'forbidden'});
+          const target=db.prepare('SELECT id,role FROM users WHERE id=?').get(teacherResetMatch[1]);
+          if(!target)return sendJson(res,404,{error:'账号不存在'});
+          if(target.role!=='teacher')return sendJson(res,400,{error:'该账号不是教师，学生密码请在班级页重置'});
+          if(target.id===user.id)return sendJson(res,400,{error:'本人密码请通过自助改密修改'});
+          const body=await readJson(req);
+          if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==1||
+             !Object.hasOwn(body,'password')||typeof body.password!=='string'||body.password.length<4)
+            return sendJson(res,400,{error:'新密码至少 4 位，且仅允许 password 字段'});
+          if(!manageTeacherAccounts(authUser(db,req)))return sendJson(res,403,{error:'此操作需要教师账号管理员权限',code:'forbidden'});
+          if(!A.resetPassword(db,target.id,body.password,{expectedRole:'teacher'}))return sendJson(res,403,{error:'教师账号权限已变化',code:'forbidden'});
+          return sendJson(res,200,{ok:true});
         }
         if (req.method === 'POST' && path === '/api/teacher/me/password') {
           const body = await readJson(req);

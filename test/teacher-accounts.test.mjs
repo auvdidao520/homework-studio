@@ -14,7 +14,7 @@ async function fixture() {
   const cls = A.createClass(db, t.id, '一班');
   A.importStudents(db, t.id, cls.id, [{ username: 's1', displayName: '学生甲', password: 'pw-s1' }]);
   const uploadDir = mkdtempSync(join(tmpdir(), 'hs-ta-'));
-  const server = createAppServer({ db, uploadDir });
+  const server = createAppServer({ db, uploadDir,teacherAccountAdminIds:[t.id] });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   const login = await call(base, '/api/login', { method: 'POST', body: { username: 'admin-t', password: 'pw-admin' } });

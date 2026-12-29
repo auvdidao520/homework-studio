@@ -64,9 +64,18 @@ export function revokeSession(db, token) {
   db.prepare('UPDATE sessions SET revoked_at = ? WHERE token_hash = ?').run(now(), tokenHash(token));
 }
 
-export function resetPassword(db, userId, newPassword) {
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(newPassword), userId);
-  db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(now(), userId);
+export function resetPassword(db,userId,newPassword,{expectedRole=null}={}){
+  const passwordHash=hashPassword(newPassword);
+  db.exec('BEGIN IMMEDIATE');
+  try{
+    const updated=expectedRole===null
+      ?db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(passwordHash,userId)
+      :db.prepare('UPDATE users SET password_hash=? WHERE id=? AND role=?').run(passwordHash,userId,expectedRole);
+    if(expectedRole!==null&&updated.changes!==1){db.exec('ROLLBACK');return false;}
+    db.prepare('UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL').run(now(),userId);
+    db.exec('COMMIT');
+    return true;
+  }catch(e){db.exec('ROLLBACK');throw e;}
 }
 
 // Student password reset has its own authorization boundary. Keep the
@@ -80,8 +89,7 @@ export function resetStudentPassword(db, teacherId, studentId, newPassword) {
   ).get(studentId, teacherId);
   if (!owned) return false;
   if (typeof newPassword !== 'string' || newPassword.length < 4) throw new Error('新密码至少 4 位');
-  resetPassword(db, studentId, newPassword);
-  return true;
+  return resetPassword(db,studentId,newPassword,{expectedRole:'student'});
 }
 
 export function createClass(db, teacherId, name) {

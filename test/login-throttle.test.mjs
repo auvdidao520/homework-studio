@@ -52,7 +52,7 @@ async function fixture(limits) {
   const [s1] = A.importStudents(db, t.id, cls.id, [{ username: 's1', displayName: '学生甲', password: 'pw-s1' }]);
   const uploadDir = mkdtempSync(join(tmpdir(), 'hs-lt-'));
   const server = createAppServer({
-    db, uploadDir,
+    db, uploadDir,teacherAccountAdminIds:[t.id],
     loginThrottle: createLoginThrottle(limits ?? { maxFailures: 3, windowMs: 60_000, lockMs: 300 }),
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));

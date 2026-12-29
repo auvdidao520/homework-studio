@@ -12,10 +12,9 @@ const statusById=new Map(),seenMessages=new Set();
 const workflowErrors=new Map();
 const turns=new Map();let currentTurn=null,followMessages=true;
 let scopeReady=false,scopeLoading=false,confirming=false,attachIntent=null,uncertainSend=false;
-let authorizedClasses=[],targetSignature='',clarification=null;
+let authorizedClasses=[],clarification=null;
 const sameView=v=>v===viewEpoch;
 const operationBusy=()=>sending||attaching||confirming;
-const targetValue=()=>$('chatTargetSelect').value||'';
 const classRecord=id=>authorizedClasses.find(c=>c.id===id);
 function updateTargetOptions(classes){
   if(!Array.isArray(classes))return;
@@ -24,15 +23,11 @@ function updateTargetOptions(classes){
   for(const [key,turn] of turns){if(turn.classId&&!allowed.has(turn.classId)){turn.root.remove();turns.delete(key);if(currentTurn===turn)currentTurn=null;}}
   for(const [key,status] of statusById){const classId=status.getAttribute('data-class-id');if(classId&&!allowed.has(classId))statusById.delete(key);}
   for(const [conv,id] of lastTurnByConversation)if(!turns.has(id))lastTurnByConversation.delete(conv);
-  const signature=JSON.stringify(classes.map(c=>[c.id,c.name,c.aiAvailable]));
-  if(signature!==targetSignature){const before=targetValue();$('chatTargetSelect').innerHTML='<option value="">自动识别</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');$('chatTargetSelect').value=classes.some(c=>c.id===before)?before:'';targetSignature=signature;}
-  $('chatTargetBar').hidden=!classes.length;updateTargetHint();if(scopeReady&&!scopeLoading)setComposerBusy(false);
+  if(scopeReady&&!scopeLoading)setComposerBusy(false);
 }
-function updateTargetHint(){const c=classRecord(targetValue()),note=$('chatModeNote');note.textContent=c?.aiAvailable===false?'此班未配置 AI 绑定':'';
-  note.hidden=!note.textContent;}
 function clearClarification(){clarification=null;$('chatClarification').hidden=true;$('chatClarification').innerHTML='';}
 function showClarification(route,submittedInput,kind='message'){
-  clearClarification();clarification={route,submittedInput,kind};const box=$('chatClarification');
+  clearClarification();const active=clarification={route,submittedInput,kind};const box=$('chatClarification');
   const title=document.createElement('div');title.className='clarify-heading';title.textContent=kind==='attachment'?'确认附件所属班级':route.status==='needs_draft'?'确认具体草稿':route.status==='ambiguous'||route.status==='unknown'?'请先明确班级':'确认本轮任务对象';box.appendChild(title);
   const copy=document.createElement('p');copy.className='clarify-copy';copy.textContent=route.message||(kind==='attachment'?'请选择附件所属班级，附件仅本地保存。':'这条消息尚未发送，请确认任务对象。');box.appendChild(copy);
   const controls=document.createElement('div');controls.className='clarify-controls';box.appendChild(controls);
@@ -41,10 +36,10 @@ function showClarification(route,submittedInput,kind='message'){
     const sel=document.createElement('select');sel.setAttribute('id','clarifyTarget');sel.setAttribute('aria-label','确认本轮班级');sel.innerHTML='<option value="">请选择班级</option>'+candidates.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
     const confirm=document.createElement('button');confirm.type='button';confirm.setAttribute('id','clarifyConfirm');confirm.textContent=kind==='attachment'?'确认并选择附件':'确认发送';confirm.disabled=true;
     sel.onchange=()=>{confirm.disabled=!sel.value||operationBusy();};
-    confirm.onclick=()=>{const state=clarification,chosen=sel.value;if(!state||!classRecord(chosen)||operationBusy())return;
+    confirm.onclick=()=>{const state=clarification,chosen=sel.value;if(state!==active||!classRecord(chosen)||operationBusy())return;
       if(state.kind==='message'&&$('input').value!==state.submittedInput){clearClarification();return;}
-      $('chatTargetSelect').value=chosen;updateTargetHint();clearClarification();
-      if(state.kind==='attachment')openAttachmentPicker(chosen);else return send();
+      clearClarification();
+      if(state.kind==='attachment')openAttachmentPicker(chosen);else return send(chosen);
     };
     controls.appendChild(sel);controls.appendChild(confirm);
   }
@@ -69,8 +64,7 @@ async function boot(){
   if(window.hsVikaPoll){clearTimeout(window.hsVikaPoll);window.hsVikaPoll=null;}
   seenMessages.clear();shownExpired.clear();statusById.clear();turns.clear();workflowErrors.clear();lastTurnByConversation.clear();currentTurn=null;
   $('messages').innerHTML='<div class="welcome" id="welcome"><div class="logo">分</div><h2>今天想处理什么作业？</h2></div>';
-  targetSignature='';updateTargetOptions(shell.classes||[]);clearClarification();
-  $('chatTargetSelect').onchange=()=>{clearClarification();updateTargetHint();};
+  updateTargetOptions(shell.classes||[]);clearClarification();
   $('retryChatScope').onclick=()=>{if(!operationBusy())void openTimeline();};
   setComposerBusy(true);const initialLoad=openTimeline();
   try{const {commands}=await api('/api/teacher/commands');$('cmdList').innerHTML=commands.map(c=>'<option value="'+esc(c.command)+' ">'+esc(c.description)+'</option>').join('');}catch{}
@@ -79,7 +73,7 @@ async function boot(){
 function setComposerBusy(busy=false){
   const disabled=busy||scopeLoading||!scopeReady||!authorizedClasses.length||operationBusy();
   $('sendBtn').disabled=disabled||uncertainSend;$('attachBtn').disabled=disabled;$('input').disabled=disabled;
-  $('chatTargetSelect').disabled=disabled;const c=$('clarifyConfirm'),sel=$('clarifyTarget');if(c&&sel)c.disabled=disabled||uncertainSend||!sel.value;
+  const c=$('clarifyConfirm'),sel=$('clarifyTarget');if(c&&sel){sel.disabled=disabled;c.disabled=disabled||uncertainSend||!sel.value;}
   for(const b of document.querySelectorAll('#quickChips button'))b.disabled=disabled;
 }
 async function openTimeline(){
@@ -373,10 +367,10 @@ function addToolResult(command, result, meta={}) {
 }
 
 function barePublish(content){if(/^\/assign\s+publish(?:\s|$)/iu.test(content.trim()))return true;return /^(?:(?:确认|直接)?发布(?:吧|了|这份草稿|这个作业|这份作业)?|发下去|发出去|布置吧)[。！!，,\s]*$/u.test(content.normalize('NFKC').trim());}
-async function send(){
+async function send(confirmedClassId=null){
   const submittedInput=$('input').value,content=submittedInput.trim();if(!scopeReady||!content||operationBusy()||uncertainSend)return;
   if(barePublish(content)){showClarification({status:'needs_draft',message:'请在具体草稿卡片中查看并确认发布，不能仅凭这一句选择最近草稿。消息尚未发送。'},submittedInput);$('sendStatus').textContent='发布对象尚未确认';return;}
-  const view=viewEpoch;let target=targetValue(),dispatched=false;clearClarification();sending=true;setComposerBusy(true);$('sendStatus').textContent='正在确认本轮对象…';
+  const view=viewEpoch;let target=confirmedClassId,dispatched=false;clearClarification();sending=true;setComposerBusy(true);$('sendStatus').textContent='正在确认本轮对象…';
   try{
     if(!target){const route=await api('/api/teacher/chat/resolve',{method:'POST',body:JSON.stringify({content})});
       if(!sameView(view))return;updateTargetOptions(route.classes);if(route.status!=='resolved'||!route.classId){$('sendStatus').textContent='消息尚未发送';showClarification(route.message?.includes('草稿卡片')?{...route,status:'needs_draft'}:route,submittedInput);return;}target=route.classId;}
@@ -385,7 +379,7 @@ async function send(){
     const data=await api('/api/teacher/chat/messages',{method:'POST',body:JSON.stringify({classId:target,content})});
     if(!sameView(view))return;
     if($('input').value===submittedInput){$('input').value='';fitComposer();}
-    $('chatTargetSelect').value='';updateTargetHint();$('sendStatus').textContent='';
+    $('sendStatus').textContent='';
     if(data.routed==='queued'){sendEpoch++;waiting=true;}
     await syncAfterSend(view);
   }catch(e){
@@ -393,9 +387,9 @@ async function send(){
     if(e.code==='publication_requires_confirmation'||e.code==='draft_required'||e.code==='publication_target_required'||e.code==='confirmation_required'){showClarification({status:'needs_draft',message:e.message},submittedInput);$('sendStatus').textContent='发布对象尚未确认';}
     else if(e.route){updateTargetOptions(e.route.classes);showClarification({...e.route,message:e.message||e.route.message},submittedInput);$('sendStatus').textContent='消息尚未发送';}
     else{if(dispatched&&(!e.status||e.status>=500)){uncertainSend=true;$('conversationStatus').textContent='发送结果待核实';$('retryChatScope').hidden=false;}$('sendStatus').textContent='发送未确认：'+e.message+'。内容已保留；请先刷新记录核实，再决定是否重试。';}
-  }finally{if(sameView(view)){sending=false;setComposerBusy(false);}}
+  }finally{if(sameView(view)){sending=false;setComposerBusy(false);if(confirmedClassId&&!clarification&&!$('input').disabled)$('input').focus();}}
 }
-$('sendBtn').onclick = send;
+$('sendBtn').onclick = ()=>send();
 function fitComposer(){
   const input=$('input');input.style.height='auto';
   if(Number.isFinite(input.scrollHeight))input.style.height=Math.min(160,Math.max(46,input.scrollHeight))+'px';
@@ -411,7 +405,7 @@ document.querySelectorAll('#quickChips button').forEach((b) => {
 });
 
 function openAttachmentPicker(classId){if(scopeReady&&!operationBusy()&&classRecord(classId)){attachIntent={view:viewEpoch,classId};$('attach').click();}}
-$('attachBtn').onclick=()=>{if(!scopeReady||operationBusy())return;const target=targetValue();if(target)openAttachmentPicker(target);else showClarification({status:'needs_class',candidates:authorizedClasses,message:'请选择附件所属班级，附件仅本地保存，AI 不会读取。'},$('input').value,'attachment');};
+$('attachBtn').onclick=()=>{if(!scopeReady||operationBusy())return;showClarification({status:'needs_class',candidates:authorizedClasses,message:'请选择附件所属班级，附件仅本地保存，AI 不会读取。'},$('input').value,'attachment');};
 $('attach').onchange=async(e)=>{
   const file=e.target.files[0],intent=attachIntent;attachIntent=null;
   if(!intent||!scopeReady||!file||operationBusy()||!sameView(intent.view)||!classRecord(intent.classId)){e.target.value='';return;}
@@ -422,7 +416,7 @@ $('attach').onchange=async(e)=>{
     let binary='';const bytes=new Uint8Array(buf);for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
     const id=await ensureConversation(classId,view);if(!id||!sameView(view))return;
     await api('/api/conversations/'+id+'/attachments',{method:'POST',body:JSON.stringify({name:file.name,mime:file.type,contentBase64:btoa(binary)})});
-    if(sameView(view)){$('chatTargetSelect').value='';updateTargetHint();await syncAfterSend(view);}
+    if(sameView(view))await syncAfterSend(view);
   }catch(err){if(sameView(view))$('sendStatus').textContent='附件上传失败：'+err.message;}
   finally{if(sameView(view)){e.target.value='';attaching=false;setComposerBusy(false);}}
 };

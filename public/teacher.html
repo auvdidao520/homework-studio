@@ -8,12 +8,6 @@
 <style>
 #chatView .chat-session-bar #conversationStatus{flex:1;min-width:0;line-height:1.45}
 #chatView .chat-session-bar button[hidden]{display:none}
-#chatTargetBar{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex:none;margin:2px 0 4px;}
-#chatTargetBar[hidden]{display:none!important}
-#chatTargetBar label{display:flex;align-items:center;gap:6px;color:#69829b;font-size:12px;white-space:nowrap;}
-#chatTargetBar .hs-select{width:176px;max-width:55vw;margin:0;}
-#chatTargetBar .hs-select-trigger{min-height:34px;font-size:12px;padding:6px 9px;border-radius:10px;background:#ffffffb8;}
-#chatTargetBar .hs-select-native{min-height:34px!important;padding:6px!important;}
 #chatModeNote{font-size:11px;color:#698098;}
 #chatClarification{border:1px solid #d6e6f6;border-radius:14px;background:#ffffffeb;padding:13px 15px;flex:none;box-shadow:0 4px 14px #325b8510;}
 #chatClarification[hidden]{display:none!important}
@@ -26,7 +20,7 @@
 .chat-target-badge::before{content:"";width:5px;height:5px;border-radius:50%;background:#81acd7;flex:none;}
 .chat-target-badge.orphan{align-self:flex-start;}
 #chatView .message-delivery[data-state="expired"]{color:#7b6a55;}
-@media(max-width:760px){#chatTargetBar{justify-content:flex-start;flex-wrap:wrap}#chatTargetBar .hs-select{max-width:55vw}#chatTargetBar .hs-select-trigger{min-height:38px}#chatClarification{padding:10px 12px}.clarify-controls .hs-select{flex-basis:100%;}}
+@media(max-width:760px){#chatClarification{padding:10px 12px}.clarify-controls .hs-select{flex-basis:100%;}}
 </style>
 </head>
 <body>
@@ -57,7 +51,6 @@
           <button data-fill="/check ">查看讲评与学情</button>
         </div>
         <div id="chatClarification" hidden role="region" aria-label="确认本轮对象"></div>
-        <div id="chatTargetBar" hidden><span id="chatModeNote" class="faint" hidden></span><label for="chatTargetSelect">本轮对象（可选）</label><select id="chatTargetSelect" aria-label="本轮任务对象"><option value="">自动识别</option></select></div>
         <div class="composer">
           <button class="attach-btn" id="attachBtn" title="添加本地附件（Vika 暂不读取附件内容）">＋</button>
           <input id="attach" type="file" hidden>

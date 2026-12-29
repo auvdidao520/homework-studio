@@ -1,6 +1,6 @@
 // Private HTTP transport for the protocol 0.2 connector. A deployment binds
-// one restricted educational Core to ONE teacher and class; never trust IDs
-// supplied by a runtime or the browser to select a principal.
+// one restricted educational Core to ONE teacher and an explicit classroom allowlist.
+// Never trust IDs supplied by a runtime or the browser to select a principal.
 import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { isClassTeacher } from './accounts.mjs';
 import { workflowCall, executeWorkflow, MAX_STEPS } from './vika-workflow.mjs';
@@ -12,13 +12,26 @@ import {proposalRequest,revisionStillCurrent,parseRevisionResponse} from './ai-p
 export function bridgeConfig(env) {
   const fields = [env.HS_VIKA_TOKEN, env.HS_VIKA_TEACHER, env.HS_VIKA_CLASS];
   const auto=env.HS_VIKA_AUTO_DRAFT;
+  const classScopeMode=env.HS_VIKA_CLASS_SCOPE_MODE;
+  const rawClasses=env.HS_VIKA_CLASSES;
+  let classrooms;
+  if(rawClasses||classScopeMode){
+    if(classScopeMode!=='synthetic-demo'||!rawClasses)throw Error('Explicit multi-class scope requires synthetic-demo and HS_VIKA_CLASSES');
+    try{classrooms=JSON.parse(rawClasses);}catch{throw Error('Invalid HS_VIKA_CLASSES JSON');}
+    if(!validClassrooms(classrooms,fields[2]))throw Error('HS_VIKA_CLASSES must list distinct explicit class IDs including HS_VIKA_CLASS');
+  }
   const revision=env.HS_VIKA_REVISION_PROPOSALS,proposalScope=env.HS_VIKA_PROPOSAL_DATA_MODE;
   if(revision!==undefined&&!['','0','1'].includes(revision))throw Error('HS_VIKA_REVISION_PROPOSALS must be 0 or 1');
   if(revision==='1'&&proposalScope!=='synthetic-demo')throw Error('Revision proposals need explicit synthetic-demo data mode');
   if (auto!==undefined && !['','0','1'].includes(auto)) throw Error('HS_VIKA_AUTO_DRAFT must be 0 or 1');
-  if (!fields.some(Boolean) && auto!=='1'&&revision!=='1') return null;
+  if (!fields.some(Boolean) && auto!=='1'&&revision!=='1'&&!classrooms) return null;
   if (!/^[!-~]{32,512}$/.test(fields[0] || '') || !fields[1] || !fields[2]) throw Error('Incomplete HS_VIKA_* configuration');
-  return { token: fields[0], teacher: fields[1], classroom: fields[2], autoDraft:auto==='1',revisionProposals:revision==='1',proposalScope };
+  return { token:fields[0],teacher:fields[1],classroom:fields[2],autoDraft:auto==='1',revisionProposals:revision==='1',proposalScope,
+    ...(classrooms?{classrooms,classScopeMode}:{}) };
+}
+function validClassrooms(classes,primary){
+  return Array.isArray(classes)&&classes.length>=1&&classes.length<=10&&classes.includes(primary)&&
+    new Set(classes).size===classes.length&&classes.every(c=>typeof c==='string'&&/^[-_a-zA-Z0-9]{1,128}$/.test(c));
 }
 
 const permitted = new Set(['homework_check.review_summary', 'homework_build.save_draft', 'homework_assign.publish']);
@@ -39,18 +52,31 @@ export const DELIVERY_WINDOW_MS = 5 * 60 * 1000;
 
 export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
   let lastPoll = 0;
-  const scope = (teacher, classroom) => !!cfg && teacher === cfg.teacher && classroom === cfg.classroom
-    && isClassTeacher(db, classroom, teacher);
+  // A multi-class configuration is explicit and all listed classes must
+  // initially belong to the configured teacher. A later ownership change
+  // revokes that particular scope immediately; never implicitly include new classes.
+  const multi=cfg?.classrooms!==undefined;
+  const configured=multi&&cfg.classScopeMode==='synthetic-demo'&&validClassrooms(cfg.classrooms,cfg.classroom)
+    ? [...cfg.classrooms] : multi?[]:cfg?.classroom?[cfg.classroom]:[];
+  const teacherExists=!!cfg&&!!db.prepare("SELECT 1 FROM users WHERE id=? AND role='teacher'").get(cfg.teacher);
+  const validConfig=teacherExists&&configured.length>0&&(!multi||configured.every(c=>isClassTeacher(db,c,cfg.teacher)));
+  const allowed=validConfig?configured:[];
+  const scope=(teacher,classroom)=>validConfig&&teacher===cfg.teacher&&allowed.includes(classroom)&&
+    !!db.prepare("SELECT 1 FROM users u JOIN classes k ON k.teacher_id=u.id WHERE u.id=? AND u.role='teacher' AND k.id=?").get(teacher,classroom);
+  const anyScope=()=>validConfig&&allowed.some(c=>scope(cfg.teacher,c));
   const canRevision=(teacher,classroom)=>scope(teacher,classroom)&&cfg.revisionProposals===true&&cfg.proposalScope==='synthetic-demo';
   const authorized = value => {
     if (!cfg || typeof value !== 'string') return false;
     const got = Buffer.from(value), expected = Buffer.from('Bearer ' + cfg.token);
     return got.length === expected.length && timingSafeEqual(got,expected);
   };
-  const scopeSql = ' JOIN messages m ON m.id=j.id JOIN conversations c ON c.id=m.conversation_id WHERE c.teacher_id=? AND c.class_id=? ';
+  const scopeJoin=" JOIN messages m ON m.id=j.id JOIN conversations c ON c.id=m.conversation_id JOIN classes k ON k.id=c.class_id AND k.teacher_id=c.teacher_id JOIN users u ON u.id=c.teacher_id AND u.role='teacher' ";
+  const exactScopeSql=scopeJoin+' WHERE c.teacher_id=? AND c.class_id=? ';
+  const boundScopeSql=scopeJoin+' WHERE c.teacher_id=? AND c.class_id IN ('+(allowed.length?allowed.map(()=>'?').join(','):'NULL')+') ';
+  const boundArgs=()=>[cfg.teacher,...allowed];
   const replyMessage = db.prepare('INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES(?,?,?,?,?)');
   const stepsFor=id=>db.prepare('SELECT * FROM vika_tool_steps WHERE job_id=? ORDER BY ordinal').all(id);
-  const rootFor=id=>db.prepare('SELECT j.*,m.conversation_id,m.content,m.created_at,c.teacher_id,c.class_id FROM vika_jobs j'+scopeSql+' AND j.id=?').get(cfg.teacher,cfg.classroom,id);
+  const rootFor=id=>db.prepare('SELECT j.*,m.conversation_id,m.content,m.created_at,c.teacher_id,c.class_id FROM vika_jobs j'+boundScopeSql+' AND j.id=?').get(...boundArgs(),id);
   const cutoff=()=>new Date(now()-DELIVERY_WINDOW_MS).toISOString();
   function finish(row,eventId,key,text,input=text,extra=null) {
     const rid=randomUUID();
@@ -65,7 +91,11 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
   }
   return {
     scope, authorized,canRevision,
-    queue(id) { db.prepare('INSERT INTO vika_jobs(id) VALUES(?)').run(id); return lastPoll!==0 && now()-lastPoll < 15000; },
+    queue(id) {
+      const row=db.prepare("SELECT c.teacher_id,c.class_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.id=? AND m.role='user'").get(id);
+      if(!row||!scope(row.teacher_id,row.class_id))throw new ToolError('forbidden','消息不在已授权的教学班级');
+      db.prepare('INSERT INTO vika_jobs(id) VALUES(?)').run(id);return lastPoll!==0&&now()-lastPoll<15000;
+    },
     delivery(conv) {
       const cutoff=new Date(now()-DELIVERY_WINDOW_MS).toISOString();
       const active=scope(conv.teacher_id,conv.class_id);
@@ -73,7 +103,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       return {
         pending:active && rows.some(r=>r.created_at>cutoff),
         jobs:rows.map(r=>({id:r.id,state:!active||r.created_at<=cutoff?'expired':r.lease_until?'delivered':'queued'})),
-        connected:lastPoll!==0&&now()-lastPoll<15000,
+        connected:active&&lastPoll!==0&&now()-lastPoll<15000,
         expired:rows.filter(r=>!active||r.created_at<=cutoff).map(r=>({id:r.id,content:r.content,delivered:r.lease_until!==0})),
       };
     },
@@ -81,18 +111,19 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       return p?.action==='publish'&&scope(user.id,conv.class_id) ? publicationPreview(db,user.id,conv.class_id,p.params) : null;
     },
     handle(path, data) {
-      if (!cfg || !scope(cfg.teacher,cfg.classroom)) return [403,{error:'未绑定有效教学身份'}];
+      if(!anyScope())return [403,{error:'未绑定有效教学身份'}];
       if (path === 'health') return [200,{ok:true}];
       if (path === 'poll') {
         lastPoll = now();
-        // One in-flight root per bound teacher/class, including across browser
-        // conversations. Otherwise a newer message may invalidate the Core's
+        // One in-flight root across the entire bound Core's explicit class allowlist,
+        // including different classes. Otherwise a newer message may invalidate the Core's
         // freshness fence before its prior tool call has been answered.
-        const next=db.prepare('SELECT j.id FROM vika_jobs j'+scopeSql+
+        const next=db.prepare('SELECT j.id FROM vika_jobs j'+boundScopeSql+
           ' AND j.reply IS NULL AND m.created_at>? ORDER BY CASE WHEN j.lease_until<>0 THEN 0 ELSE 1 END,m.rowid LIMIT 1')
-          .get(cfg.teacher,cfg.classroom,cutoff());
+          .get(...boundArgs(),cutoff());
         if(!next) return [200,{event:null}];
         const row=rootFor(next.id);
+        if(!row||!scope(row.teacher_id,row.class_id))return [200,{event:null}];
         const special=proposalRequest(db,row.id);
         if(special){
           if(special.kind!=='revision'||!canRevision(row.teacher_id,row.class_id)||special.state!=='queued'||!revisionStillCurrent(db,special)){
@@ -176,8 +207,9 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       const tool=typeof call.tool==='string'&&call.tool.length<60?call.tool:'invalid';
       const action=typeof call.action==='string'&&call.action.length<60?call.action:'invalid';
       try {
-        const actor=db.prepare("SELECT id,role FROM users WHERE id=? AND role='teacher'").get(cfg.teacher);
-        const result=executeWorkflow(db,dispatcher,actor,cfg.classroom,steps,call);
+        const actor=db.prepare("SELECT id,role FROM users WHERE id=? AND role='teacher'").get(row.teacher_id);
+        if(!actor||!scope(row.teacher_id,row.class_id))throw new ToolError('forbidden','该任务班级已撤销授权');
+        const result=executeWorkflow(db,dispatcher,actor,row.class_id,steps,call);
         outcome={ok:true,result};
       } catch(e) {
         if(!(e instanceof ToolError)) throw e; // reserved pending, outcome unknown
@@ -200,7 +232,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
     },
     confirm(user,conv,id,dispatcher,confirmation) {
       if (!scope(user.id,conv.class_id)) return [403,{}];
-      const row=db.prepare('SELECT j.* FROM vika_jobs j'+scopeSql+' AND c.id=? AND j.reply_id=?').get(user.id,conv.class_id,conv.id,id);
+      const row=db.prepare('SELECT j.* FROM vika_jobs j'+exactScopeSql+' AND c.id=? AND j.reply_id=?').get(user.id,conv.class_id,conv.id,id);
       const p=row && proposal(row.reply);
       if (!p) return [404,{error:'没有可确认操作'}];
       if (row.applied === 'pending') return [409,{error:'上次操作结果待核对，请检查作业看板而不是重复执行'}];

@@ -1,0 +1,252 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {openDb} from '../src/db.mjs';
+import * as A from '../src/accounts.mjs';
+import {createAppServer} from '../src/server.mjs';
+import {createDispatcher} from '../src/tools/dispatch.mjs';
+import {buildHandlers} from '../src/build.mjs';
+import {assignHandlers} from '../src/assign.mjs';
+import {bridgeConfig} from '../src/vika.mjs';
+
+const token='unified-chat-bridge-local-only-test-123';
+const tool=(tool,action,params)=>JSON.stringify({type:'homework.tool_call',version:1,tool,action,params});
+async function fixture(t,{multi=true,allowAll=false}={}){
+ const db=openDb(':memory:');
+ const owner=A.createUser(db,{role:'teacher',username:'chat-owner',displayName:'Synthetic owner',password:'pw'});
+ const outside=A.createUser(db,{role:'teacher',username:'chat-outside',displayName:'Outside teacher',password:'pw'});
+ const a=A.createClass(db,owner.id,'七年级1班');
+ const b=A.createClass(db,owner.id,'七年级2班');
+ const c=A.createClass(db,owner.id,'七年级3班');
+ const x=A.createClass(db,outside.id,'八年级9班');
+ const d=createDispatcher({db,handlers:[buildHandlers(),assignHandlers()]});
+ const assignments={};
+ for(const cls of [a,b,c]){
+   A.importStudents(db,owner.id,cls.id,[{username:'student-'+cls.id,displayName:'Synthetic student',password:'pw'}]);
+   const draft=d.dispatch(owner,'homework_build','save_draft',{title:'Assignment '+cls.name,unit:'Synthetic Unit',items:Array.from({length:8},(_,i)=>({prompt:cls.name+' item '+i,itemType:'解答',difficulty:'基础'}))},{classId:cls.id});
+   assignments[cls.id]=d.dispatch(owner,'homework_assign','publish',{draftId:draft.draftId},{classId:cls.id}).assignmentId;
+ }
+ const cfg={teacher:owner.id,classroom:a.id,token,autoDraft:true,...(multi?{classrooms:allowAll?[a.id,b.id,c.id]:[a.id,b.id],classScopeMode:'synthetic-demo'}:{})};
+ const server=createAppServer({db,vika:cfg});
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ const origin='http://127.0.0.1:'+server.address().port;
+ t.after(async()=>{server.closeAllConnections();await new Promise(r=>server.close(r));db.close();});
+ const api=async(path,body,auth)=>{
+   const r=await fetch(origin+path,{method:body===undefined?'GET':'POST',headers:{'content-type':'application/json',...(auth?{authorization:'Bearer '+auth}:{})},body:body===undefined?undefined:JSON.stringify(body)});
+   return {status:r.status,data:await r.json()};
+ };
+ const ok=async(path,body,auth)=>{const r=await api(path,body,auth);assert.ok(r.status>=200&&r.status<300,path+' failed '+r.status);return r.data;};
+ const auth=(await ok('/api/login',{username:'chat-owner',password:'pw'})).token;
+ const stranger=(await ok('/api/login',{username:'chat-outside',password:'pw'})).token;
+ const resolve=content=>ok('/api/teacher/chat/resolve',{content},auth);
+ const chat=(classId,content)=>ok('/api/teacher/chat/messages',{classId,content},auth);
+ const history=(after=0,who=auth)=>ok('/api/teacher/chat/messages?after='+after,undefined,who);
+ const legacy=(cls,title,who=auth)=>ok('/api/conversations',{classId:cls?.id??null,title},who).then(r=>r.conversation.id);
+ const addMessage=(conv,content,role='user')=>{
+   const id='legacy-'+String(db.prepare('SELECT count(*) n FROM messages').get().n+1);
+   db.prepare('INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES(?,?,?,?,?)').run(id,conv,role,content,new Date().toISOString());
+   return id;
+ };
+ const poll=async()=> (await ok('/api/vika/poll',{},token)).event;
+ const reply=(event,text,key='key-'+event.id)=>ok('/api/vika/reply',{id:event.id,key,text},token);
+ const counts=()=>['conversations','messages','vika_jobs','drafts','assignments'].map(table=>db.prepare('SELECT count(*) n FROM '+table).get().n);
+ return {db,owner,outside,a,b,c,x,assignments,api,ok,auth,stranger,resolve,chat,history,legacy,addMessage,poll,reply,counts};
+}
+
+test('unified teacher chat resolves scope, aggregates current ownership and preserves global cursor/job origins',async(t)=>{
+ const f=await fixture(t),{db,a,b,c,x,owner,outside,auth,stranger}=f;
+ const a1=await f.legacy(a,'legacy A1'),a2=await f.legacy(a,'legacy A2'),a3=await f.legacy(a,'legacy A3');
+ const b1=await f.legacy(b,'legacy B'),c1=await f.legacy(c,'legacy C'),x1=await f.legacy(x,'foreign X',stranger);
+ const noClass=await f.legacy(null,'legacy no class');
+ const messages=[
+   [a1,'A ONE',a],[b1,'B ONE',b],[a2,'A TWO',a],[x1,'FOREIGN SECRET',x],[a3,'A THREE',a],[c1,'C ONE',c],
+ ];
+ for(const [conv,text] of messages)f.addMessage(conv,text);
+ f.addMessage(noClass,'UNSCOPED SECRET');
+ const before=f.counts();
+ const all=await f.history();
+ assert.deepEqual(all.messages.map(m=>m.content),messages.filter(r=>r[2]!==x).map(r=>r[1]));
+ assert.deepEqual(all.messages.filter(m=>m.classId===a.id).map(m=>m.conversationId),[a1,a2,a3]);
+ assert.ok(all.messages.every(m=>m.className===([a,b,c].find(cls=>cls.id===m.classId)?.name)));
+ assert.ok(all.messages.every((m,i)=>Number.isSafeInteger(m.seq)&&(i===0||m.seq>all.messages[i-1].seq)));
+ for(const m of all.messages)assert.equal(m.seq,db.prepare('SELECT rowid seq FROM messages WHERE id=?').get(m.id).seq);
+ const cursor=all.messages.at(-1).seq;
+ assert.deepEqual((await f.history(0,stranger)).messages.map(m=>m.content),['FOREIGN SECRET']);
+ assert.deepEqual(f.counts(),before,'read history does not create records');
+
+ const resolved=await f.resolve(a.name+' 最近一次作业讲评');
+ assert.equal(resolved.status,'resolved');assert.equal(resolved.classId,a.id);
+ const zero=await f.resolve('请讲评最近一次作业');
+ assert.equal(zero.status,'needs_class');
+ const ambiguous=await f.resolve(a.name+' 和 '+b.name+' 同时讲评');
+ assert.equal(ambiguous.status,'ambiguous');
+ const unknown=await f.resolve('八年级99班 最近一次作业');
+ assert.equal(unknown.status,'unknown');
+ assert.equal((await f.resolve(x.name+' 最近一次作业')).status,'unknown');
+ assert.equal((await f.resolve('请给二班讲评')).classId,b.id);
+ assert.equal((await f.resolve('不要二班')).status,'ambiguous');
+ assert.deepEqual(resolved.classes.map(cls=>[cls.id,cls.aiAvailable]).sort(),[[a.id,true],[b.id,true],[c.id,false]].sort());
+ assert.deepEqual(ambiguous.candidates.map(cls=>cls.id).sort(),[a.id,b.id].sort());
+ assert.deepEqual(f.counts(),before,'scope resolution must be read-only');
+ for(const input of [
+   {content:'missing scope'}, {classId:'',content:'empty scope'}, {classId:x.id,content:'foreign'},
+   {classId:b.id,content:a.name+' 最近一次作业'}, {classId:a.id,content:a.name+' 和 '+b.name+' 同时讲评'},
+   {classId:a.id,content:'八年级99班 最近一次作业'}, {classId:a.id,content:''}, {classId:a.id,content:'x',conversationId:a2},
+ ]){
+   const r=await f.api('/api/teacher/chat/messages',input,auth);
+   assert.ok(r.status>=400,'rejected invalid scope or body '+r.status);
+ }
+ assert.equal((await f.api('/api/teacher/chat/messages',{classId:a.id,content:'foreign actor'},stranger)).status,403);
+ assert.deepEqual(f.counts(),before,'invalid sends cannot create even empty conversations/messages');
+
+ const rootA=await f.chat(a.id,'请讲评最近一次作业');
+ const rootB=await f.chat(b.id,b.name+' 最近一次作业讲评');
+ const localC=await f.chat(c.id,'请讲评最近一次作业');
+ assert.equal(rootA.routed,'queued');assert.equal(rootB.routed,'queued');assert.equal(localC.routed,'stored');
+ assert.equal(rootA.classId,a.id);assert.equal(rootB.classId,b.id);assert.equal(localC.classId,c.id);
+ assert.equal(rootA.conversationId,a1);assert.equal(rootB.conversationId,b1);assert.equal(localC.conversationId,c1);
+ const getConv=id=>db.prepare('SELECT conversation_id FROM messages WHERE id=?').get(id).conversation_id;
+ assert.equal(getConv(rootA.messageId),a1);assert.equal(getConv(rootB.messageId),b1);assert.equal(getConv(localC.messageId),c1);
+ const delta=await f.history(cursor);
+ assert.deepEqual(delta.messages.map(m=>m.id),[rootA.messageId,rootB.messageId,localC.messageId]);
+ assert.ok(delta.messages.every((m,i)=>m.seq>cursor&&(i===0||m.seq>delta.messages[i-1].seq)));
+
+ // Global serial lease: B cannot be delivered until A and its continuation
+ // complete. A tool may not read B's assignment even though both are owned.
+ let event=await f.poll();assert.equal(event.id,rootA.messageId);assert.equal(event.conversationId,a1);
+ assert.equal(db.prepare('SELECT class_id FROM conversations WHERE id=?').get(event.conversationId).class_id,a.id);
+ assert.equal(await f.poll(),null);
+ await f.reply(event,tool('homework_check','review_summary',{assignmentId:f.assignments[b.id]}));
+ event=await f.poll();assert.equal(event.conversationId,a1);assert.equal(db.prepare('SELECT class_id FROM conversations WHERE id=?').get(event.conversationId).class_id,a.id);assert.ok(event.toolResult);
+ assert.equal(JSON.parse(event.text).ok,false);
+ assert.equal(await f.poll(),null);
+ await f.reply(event,tool('homework_check','review_summary',{assignmentId:f.assignments[a.id]}));
+ event=await f.poll();assert.equal(event.conversationId,a1);assert.equal(db.prepare('SELECT class_id FROM conversations WHERE id=?').get(event.conversationId).class_id,a.id);
+ const resultA=JSON.parse(event.text);assert.equal(resultA.ok,true);assert.equal(resultA.result.assignmentId,f.assignments[a.id]);
+ assert.equal(resultA.requestId,rootA.messageId);
+ await f.reply(event,'A final result');
+ event=await f.poll();assert.equal(event.id,rootB.messageId);assert.equal(event.conversationId,b1);assert.equal(db.prepare('SELECT class_id FROM conversations WHERE id=?').get(event.conversationId).class_id,b.id);
+ await f.reply(event,tool('homework_check','review_summary',{assignmentId:f.assignments[a.id]}));
+ event=await f.poll();assert.equal(db.prepare('SELECT class_id FROM conversations WHERE id=?').get(event.conversationId).class_id,b.id);assert.equal(event.conversationId,b1);assert.equal(JSON.parse(event.text).ok,false);
+ await f.reply(event,tool('homework_check','review_summary',{assignmentId:f.assignments[b.id]}));
+ event=await f.poll();const resultB=JSON.parse(event.text);assert.equal(resultB.ok,true);assert.equal(resultB.result.assignmentId,f.assignments[b.id]);assert.equal(resultB.requestId,rootB.messageId);
+ await f.reply(event,'B final result');
+ assert.equal(await f.poll(),null);
+ assert.equal(db.prepare('SELECT count(*) n FROM assignments').get().n,3);
+ const finalHistory=await f.history();
+ for(const root of [rootA,rootB]){
+   const scoped=finalHistory.messages.filter(m=>m.workflow?.jobId===root.messageId);
+   assert.ok(scoped.length>=3);
+   assert.ok(scoped.every(m=>m.classId===root.classId&&m.conversationId===getConv(root.messageId)));
+ }
+
+ // Forged durable jobs from a same-owner but unlisted class and from another
+ // teacher are never accepted, even if DB rows simulate already leased jobs.
+ const inject=conv=>{
+   const id=f.addMessage(conv,'FORGED ROOT');
+   db.prepare('INSERT INTO vika_jobs(id,lease_until) VALUES(?,?)').run(id,Date.now()+60000);
+   return id;
+ };
+ for(const id of [inject(c1),inject(x1)]){
+   const r=await f.api('/api/vika/reply',{id,key:'forged-'+id,text:'Must not persist'},token);
+   assert.ok([403,404].includes(r.status));
+ }
+ assert.equal(await f.poll(),null);
+ const revoke=await f.chat(b.id,'B request before revocation');
+ event=await f.poll();assert.equal(event.id,revoke.messageId);
+ db.prepare('UPDATE classes SET teacher_id=? WHERE id=?').run(outside.id,b.id);
+ const denied=await f.api('/api/vika/reply',{id:event.id,key:'revoked',text:'must not leak'},token);
+ assert.ok([403,404].includes(denied.status));
+ assert.ok(!(await f.history()).messages.some(m=>m.classId===b.id));
+ assert.equal((await f.api('/api/teacher/chat/messages',{classId:b.id,content:'after ownership change'},auth)).status,403);
+ assert.equal(db.prepare('SELECT reply_id FROM vika_jobs WHERE id=?').get(revoke.messageId).reply_id,null);
+ assert.equal(db.prepare('SELECT count(*) n FROM assignments').get().n,3);
+});
+
+test('legacy bridge binding keeps second owned class local-only',async(t)=>{
+ const f=await fixture(t,{multi:false});
+ const first=await f.chat(f.a.id,'Explicit class A request');
+ const second=await f.chat(f.b.id,'Explicit class B request');
+ assert.equal(first.routed,'queued');assert.equal(second.routed,'stored');
+ const event=await f.poll();assert.equal(event.id,first.messageId);
+ await f.reply(event,'finished');
+ assert.equal(await f.poll(),null);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM vika_jobs').get().n,1);
+});
+
+test('multi-class bridge config requires explicit synthetic mode, unique bounded IDs and primary classroom',()=>{
+ const env={HS_VIKA_TOKEN:token,HS_VIKA_TEACHER:'owner',HS_VIKA_CLASS:'a'};
+ assert.equal(bridgeConfig(env).classrooms,undefined);
+ assert.throws(()=>bridgeConfig({...env,HS_VIKA_CLASSES:'["a","b"]'}));
+ assert.throws(()=>bridgeConfig({...env,HS_VIKA_CLASS_SCOPE_MODE:'synthetic-demo'}));
+ for(const raw of ['[]','["b"]','["a","a"]','not json']){
+   assert.throws(()=>bridgeConfig({...env,HS_VIKA_CLASSES:raw,HS_VIKA_CLASS_SCOPE_MODE:'synthetic-demo'}));
+ }
+ assert.deepEqual(bridgeConfig({...env,HS_VIKA_CLASSES:'["a","b"]',HS_VIKA_CLASS_SCOPE_MODE:'synthetic-demo'}).classrooms,['a','b']);
+});
+test('second and third class old draft proposals preserve original receipt route, and bare publish cannot write',async(t)=>{
+ const f=await fixture(t,{multi:true,allowAll:true});
+ const {db,b,c,auth}=f;
+ const before=f.counts();
+ for(const bare of ['发布','确认发布','发下去','发布作业','发布吧','分发']){
+   const route=await f.resolve(bare);
+   assert.equal(route.status,'ambiguous',bare);
+   for(const input of [{content:bare},{classId:b.id,content:bare}]){
+     assert.equal((await f.api('/api/teacher/chat/messages',input,auth)).status,400,bare);
+   }
+ }
+ assert.deepEqual(f.counts(),before,'bare publish must not create a conversation, message, job, draft or assignment');
+ const proposalFor=title=>JSON.stringify({tool:'homework_build',action:'save_draft',params:{title,items:Array.from({length:8},(_,i)=>({prompt:title+' Q'+i,itemType:'解答',difficulty:'基础'}))}});
+ const second=await f.chat(b.id,'给二班准备一份新练习草稿');
+ const eventB=await f.poll();
+ assert.equal(eventB.id,second.messageId);
+ assert.equal(eventB.conversationId,second.conversationId);
+ const textB=proposalFor('Synthetic B draft'),keyB='legacy-B-proposal';
+ const receiptB=await f.reply(eventB,textB,keyB);
+ const third=await f.chat(c.id,'给三班准备一份新练习草稿');
+ const eventC=await f.poll();
+ assert.equal(eventC.id,third.messageId);
+ assert.equal(eventC.conversationId,third.conversationId);
+ const textC=proposalFor('Synthetic C draft'),keyC='legacy-C-proposal';
+ const receiptC=await f.reply(eventC,textC,keyC);
+ assert.notEqual(receiptB.message_id,receiptC.message_id);
+ // Delayed retry of B's already completed response remains idempotent after
+ // C has become newest. It must not append another assistant message or job.
+ const pendingDrafts=f.counts();
+ assert.deepEqual(await f.reply(eventB,textB,keyB),receiptB);
+ assert.deepEqual(f.counts(),pendingDrafts);
+ const history=await f.history();
+ const recordB=history.messages.find(m=>m.id===receiptB.message_id),recordC=history.messages.find(m=>m.id===receiptC.message_id);
+ assert.ok(recordB.proposal&&recordC.proposal);
+ assert.equal(recordB.classId,b.id);assert.equal(recordB.conversationId,second.conversationId);
+ assert.equal(recordC.classId,c.id);assert.equal(recordC.conversationId,third.conversationId);
+ assert.equal(recordB.workflow.jobId,second.messageId);assert.equal(recordC.workflow.jobId,third.messageId);
+ const confirm=(conv,receipt)=>f.api('/api/conversations/'+conv+'/confirm/'+receipt,{},auth);
+ assert.ok([403,404].includes((await confirm(third.conversationId,receiptB.message_id)).status));
+ assert.equal(db.prepare("SELECT count(*) n FROM drafts WHERE title='Synthetic B draft' OR title='Synthetic C draft'").get().n,0);
+ const confirmedB=await confirm(second.conversationId,receiptB.message_id);
+ assert.equal(confirmedB.status,200);
+ const draftB=confirmedB.data.toolResult.draftId;
+ const confirmedC=await confirm(third.conversationId,receiptC.message_id);
+ assert.equal(confirmedC.status,200);
+ const draftC=confirmedC.data.toolResult.draftId;
+ assert.notEqual(draftB,draftC);
+ for(const [id,classId,title] of [[draftB,b.id,'Synthetic B draft'],[draftC,c.id,'Synthetic C draft']]){
+   const row=db.prepare('SELECT * FROM drafts WHERE id=?').get(id);
+   assert.equal(row.class_id,classId);assert.equal(row.title,title);assert.equal(row.status,'draft');
+ }
+ const beforeForged=f.counts();
+ // A legitimate B root receives a malicious model-shaped proposal to
+ // publish C's draft. Confirmation must refuse even same-teacher resources.
+ const forgedRoot=await f.chat(b.id,'给二班查看已保存草稿');
+ const forgedEvent=await f.poll();
+ assert.equal(forgedEvent.id,forgedRoot.messageId);
+ const forgedReceipt=await f.reply(forgedEvent,JSON.stringify({tool:'homework_assign',action:'publish',params:{draftId:draftC}}));
+ const forgedRecord=(await f.history()).messages.find(m=>m.id===forgedReceipt.message_id);
+ assert.equal(forgedRecord.classId,b.id);
+ assert.equal(forgedRecord.publication,null);
+ const forbidden=await confirm(forgedRoot.conversationId,forgedReceipt.message_id);
+ assert.ok([403,409].includes(forbidden.status));
+ assert.equal(db.prepare('SELECT status FROM drafts WHERE id=?').get(draftC).status,'draft');
+ assert.equal(db.prepare('SELECT count(*) n FROM assignments').get().n,before[4]);
+ assert.equal(db.prepare('SELECT count(*) n FROM drafts').get().n,beforeForged[3]);
+});

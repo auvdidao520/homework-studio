@@ -1,6 +1,7 @@
 // 平台唯一服务端（I-12 起）：node:http，无框架。
 // 本 Issue 落地学生端 API 与页面；教师会话页在 I-13 扩展同一服务。
 import { bridgeConfig, createBridge, proposal } from './vika.mjs';
+import {resolveChatRoute} from './chat-routing.mjs';
 import {createRevisionRequest,revisionProposalView,confirmRevisionProposal,discardRevisionProposal} from './ai-proposals.mjs';
 import {publicationPreview,publicationRecipients,guiPublicationParams,createPublicationTickets} from './publication.mjs';
 import {recommendRecipients} from './recipient-recommendation.mjs';
@@ -144,10 +145,20 @@ function storedArtifact(db,user,conv,m){
   try{return draftArtifact(db,user,conv,m.role==='tool'?JSON.parse(m.content).result:m.applied&&m.applied!=='pending'?JSON.parse(m.applied):null);}
   catch{return undefined;}
 }
-function readChatHistory(db,bridge,user,conversations,cursor,{repliesOnly=false,single=false,classId=null}={}){
+function ownedChatConversations(db,teacherId){
+  return db.prepare(`SELECT c.* FROM conversations c WHERE c.teacher_id=? AND EXISTS(
+    SELECT 1 FROM classes k WHERE k.id=c.class_id AND k.teacher_id=c.teacher_id) ORDER BY c.created_at,c.rowid`).all(teacherId);
+}
+function chatClasses(db,bridge,teacherId){
+  return A.listTeacherClasses(db,teacherId).map(c=>({id:c.id,name:c.name,aiAvailable:bridge.scope(teacherId,c.id)}));
+}
+function readChatHistory(db,bridge,user,conversations,cursor,{repliesOnly=false,single=false,classId=null,allOwned=false}={}){
   const convById=new Map(conversations.map(c=>[c.id,c]));
-  const where=single?'m.conversation_id=?':'m.conversation_id IN (SELECT id FROM conversations WHERE teacher_id=? AND class_id IS ?)';
-  const args=single?[conversations[0].id,cursor]:[user.id,classId,cursor];
+  const classNames=new Map(A.listTeacherClasses(db,user.id).map(c=>[c.id,c.name]));
+  const where=single?'m.conversation_id=?':allOwned?
+    'm.conversation_id IN (SELECT c.id FROM conversations c WHERE c.teacher_id=? AND EXISTS(SELECT 1 FROM classes k WHERE k.id=c.class_id AND k.teacher_id=c.teacher_id))':
+    'm.conversation_id IN (SELECT id FROM conversations WHERE teacher_id=? AND class_id IS ?)';
+  const args=single?[conversations[0].id,cursor]:allOwned?[user.id,cursor]:[user.id,classId,cursor];
   const rows=db.prepare(`SELECT m.*,m.rowid AS seq,j.applied,j.id AS reply_job_id,
       s.job_id AS tool_job_id,s.ordinal AS tool_ordinal,w.reply_id AS tool_job_reply_id,root.id AS root_job_id,
       CASE WHEN m.role='tool' AND s.job_id IS NULL THEN
@@ -160,12 +171,15 @@ function readChatHistory(db,bridge,user,conversations,cursor,{repliesOnly=false,
     LEFT JOIN vika_jobs root ON root.id=m.id
     WHERE ${where} AND m.rowid>? ${repliesOnly ? "AND (m.role='assistant' OR s.result_message_id IS NOT NULL)" : ''}
     ORDER BY m.rowid`).all(...args);
-  const delivery=conversations.map(c=>bridge.delivery(c));
-  const messages=rows.map(m=>{
+  const delivery=conversations.map(c=>{
+    const d=bridge.delivery(c),scope={classId:c.class_id??null,className:classNames.get(c.class_id)??null,conversationId:c.id};
+    return {...d,jobs:d.jobs.map(j=>({...j,...scope})),expired:d.expired.map(j=>({...j,...scope}))};
+  });
+  const messages=rows.filter(m=>convById.has(m.conversation_id)).map(m=>{
     const conv=convById.get(m.conversation_id);
     const special=(m.root_job_id||m.reply_job_id)?revisionProposalView(db,user,m.root_job_id||m.reply_job_id):null;
     return {
-      id:m.id,conversationId:m.conversation_id,seq:m.seq,role:m.role,content:m.content,
+      id:m.id,conversationId:m.conversation_id,classId:conv.class_id??null,className:classNames.get(conv.class_id)??null,seq:m.seq,role:m.role,content:m.content,
       artifact:storedArtifact(db,user,conv,m),attachments:JSON.parse(m.attachments||'[]'),createdAt:m.created_at,
       ...(m.local_parent_id?{parentMessageId:m.local_parent_id}:{}),
       ...(m.role==='user'&&!m.root_job_id&&m.content.trim()&&!m.content.trim().startsWith('/')?{delivery:'local'}:{}),
@@ -175,7 +189,60 @@ function readChatHistory(db,bridge,user,conversations,cursor,{repliesOnly=false,
       ...(special?{revisionProposal:{id:special.id,draftId:special.draftId,state:special.state}}:{})
     };
   });
-  return {pending:delivery.some(d=>d.pending),connected:delivery.some(d=>d.connected),jobs:delivery.flatMap(d=>d.jobs),expired:delivery.flatMap(d=>d.expired),messages};
+  return {pending:delivery.some(d=>d.pending),connected:delivery.some(d=>d.connected),jobs:delivery.flatMap(d=>d.jobs),expired:delivery.flatMap(d=>d.expired),messages,
+    ...(allOwned?{classes:chatClasses(db,bridge,user.id)}:{})};
+}
+// Preserve the oldest canonical internal thread for each authorized class; no
+// migration, history merging or new thread for an unresolved unified request.
+function canonicalChatConversation(db,user,classId){
+  db.exec('BEGIN IMMEDIATE');
+  try{
+    if(classId!==null&&!A.isClassTeacher(db,classId,user.id))throw new ToolError('forbidden','无权访问该班级会话');
+    let conv=db.prepare('SELECT * FROM conversations WHERE teacher_id=? AND class_id IS ? ORDER BY created_at,rowid LIMIT 1').get(user.id,classId);
+    if(!conv){
+      conv={id:randomUUID(),created_at:new Date().toISOString(),class_id:classId,teacher_id:user.id,title:'教师会话'};
+      db.prepare('INSERT INTO conversations(id,teacher_id,class_id,title,created_at) VALUES(?,?,?,?,?)').run(conv.id,user.id,classId,conv.title,conv.created_at);
+    }
+    db.exec('COMMIT');return conv;
+  }catch(e){db.exec('ROLLBACK');throw e;}
+}
+function safeChatContent(body,keys){
+  return body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).every(k=>keys.includes(k))&&
+    typeof body.content==='string'&&body.content.trim()&&body.content.length<=6000;
+}
+// The same write path serves both legacy and unified endpoints. All execution
+// context comes from the actual authorized conversation, never a model argument.
+function submitChatMessage(db,bridge,dispatcher,user,conv,content,attachments=[]){
+  if(conv.teacher_id!==user.id||(conv.class_id&&!A.isClassTeacher(db,conv.class_id,user.id)))throw new ToolError('forbidden','无权访问该班级会话');
+  const id=randomUUID(),canQueue=!content.trim().startsWith('/')&&bridge.scope(user.id,conv.class_id);
+  if(canQueue&&(!content.trim()||content.length>6000))return [400,{error:'消息需为 1–6000 字符'}];
+  if(canQueue){
+    db.exec('BEGIN');
+    try{
+      db.prepare('INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES(?,?,?,?,?)').run(id,conv.id,'user',content,new Date().toISOString());
+      const connected=bridge.queue(id);db.exec('COMMIT');return [202,{ok:true,routed:'queued',connected,messageId:id}];
+    }catch(e){db.exec('ROLLBACK');throw e;}
+  }
+  let call=null;
+  if(content.trim().startsWith('/')){
+    call=parseSlashCommand(content);
+    // Even same-owner resource IDs must agree with an explicitly scoped task.
+    if(conv.class_id){
+      const resourceChecks=[['draftId','drafts'],['assignmentId','assignments']];
+      for(const [key,table] of resourceChecks)if(call.params[key]&&!db.prepare('SELECT 1 FROM '+table+' WHERE id=? AND class_id=? AND teacher_id=?').get(call.params[key],conv.class_id,user.id))
+        throw new ToolError('forbidden','任务资源不属于确认的班级');
+      if(call.params.studentId&&!A.isClassMember(db,conv.class_id,call.params.studentId))throw new ToolError('forbidden','学生不属于确认的班级');
+    }
+  }
+  db.prepare('INSERT INTO messages(id,conversation_id,role,content,attachments,created_at) VALUES(?,?,?,?,?,?)')
+    .run(id,conv.id,'user',content,JSON.stringify(attachments),new Date().toISOString());
+  let toolResult=null;
+  if(call){
+    toolResult=dispatcher.dispatch(user,call.tool,call.action,call.params,{classId:conv.class_id});
+    db.prepare('INSERT INTO messages(id,conversation_id,role,content,attachments,created_at) VALUES(?,?,?,?,?,?)')
+      .run(randomUUID(),conv.id,'tool',JSON.stringify({tool:call.tool,action:call.action,result:toolResult}),'[]',new Date().toISOString());
+  }
+  return [200,{ok:true,toolResult,artifact:draftArtifact(db,user,conv,toolResult),routed:toolResult?'tool':'stored',messageId:id}];
 }
 export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeConfig(process.env), loginThrottle = createLoginThrottle(LOGIN_THROTTLE) }) {
   const dispatcher = createDispatcher({
@@ -649,21 +716,43 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
             { answerId, verdict, cause }, { classId: row.class_id });
           return sendJson(res, 200, out);
         }
-        // Current workbench has one stable thread per teacher/class. Preserve
-        // older conversation IDs, replies and authorizations; do not merge rows.
+        // Unified teacher timeline is presentation-only. The DB and bridge
+        // retain per-class internal threads, jobs and publication authorizations.
+        if(req.method==='GET'&&path==='/api/teacher/chat/messages'){
+          const cursor=Number(url.searchParams.get('after')||0);
+          if(!Number.isSafeInteger(cursor)||cursor<0)return sendJson(res,400,{error:'无效游标'});
+          // Keep the owner/class list, history rows and delivery metadata on the
+          // same read snapshot, including when another writer changes ownership.
+          db.exec('BEGIN');
+          let history;
+          try{history=readChatHistory(db,bridge,user,ownedChatConversations(db,user.id),cursor,{allOwned:true});db.exec('COMMIT');}
+          catch(e){db.exec('ROLLBACK');throw e;}
+          return sendJson(res,200,history);
+        }
+        if(req.method==='POST'&&path==='/api/teacher/chat/resolve'){
+          const body=await readJson(req,32768);
+          if(!safeChatContent(body,['content']))return sendJson(res,400,{error:'消息需为 1–6000 字符',code:'invalid_content'});
+          return sendJson(res,200,resolveChatRoute(chatClasses(db,bridge,user.id),body.content));
+        }
+        if(req.method==='POST'&&path==='/api/teacher/chat/messages'){
+          const body=await readJson(req,32768);
+          if(!safeChatContent(body,['classId','content']))return sendJson(res,400,{error:'消息需为 1–6000 字符',code:'invalid_content'});
+          if(typeof body.classId!=='string'||!body.classId)return sendJson(res,400,{error:'请先确认任务班级',code:'needs_class',route:resolveChatRoute(chatClasses(db,bridge,user.id),body.content)});
+          if(!A.isClassTeacher(db,body.classId,user.id))return sendJson(res,403,{error:'无权操作该班级',code:'forbidden'});
+          const route=resolveChatRoute(chatClasses(db,bridge,user.id),body.content);
+          if(route.status==='ambiguous'||route.status==='unknown'||(route.status==='resolved'&&route.classId!==body.classId))
+            return sendJson(res,400,{error:route.status==='resolved'?'任务文字中的班级与确认目标不同':route.message,code:'route_conflict',route});
+          const conv=canonicalChatConversation(db,user,body.classId);
+          const [status,out]=submitChatMessage(db,bridge,dispatcher,user,conv,body.content);
+          return sendJson(res,status,{...out,classId:conv.class_id,conversationId:conv.id});
+        }
+        // Legacy per-class endpoint remains fully compatible; explicit
+        // attachments and older clients can still resolve a canonical thread.
         if(req.method==='POST'&&path==='/api/teacher/conversation'){
           const body=await readJson(req,4096),classId=body.classId??null;
           if(classId!==null&&(typeof classId!=='string'||!A.isClassTeacher(db,classId,user.id)))return sendJson(res,403,{error:'无权访问该班级会话'});
-          db.exec('BEGIN IMMEDIATE');
-          try{
-            let conv=db.prepare('SELECT * FROM conversations WHERE teacher_id=? AND class_id IS ? ORDER BY created_at,rowid LIMIT 1').get(user.id,classId);
-            if(!conv){
-              conv={id:randomUUID(),created_at:new Date().toISOString(),class_id:classId,title:'教师会话'};
-              db.prepare('INSERT INTO conversations(id,teacher_id,class_id,title,created_at) VALUES(?,?,?,?,?)').run(conv.id,user.id,classId,conv.title,conv.created_at);
-            }
-            db.exec('COMMIT');
-            return sendJson(res,200,{conversation:{id:conv.id,classId,title:conv.title}});
-          }catch(e){db.exec('ROLLBACK');throw e;}
+          const conv=canonicalChatConversation(db,user,classId);
+          return sendJson(res,200,{conversation:{id:conv.id,classId,title:conv.title}});
         }
         if(req.method==='GET'&&path==='/api/teacher/conversation/messages'){
           const classId=url.searchParams.get('classId')||null,cursor=Number(url.searchParams.get('after')||0);
@@ -712,34 +801,8 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           if (!conv) return sendJson(res, 404, { error: '会话不存在' });
           if(conv.class_id&&!A.isClassTeacher(db,conv.class_id,user.id))return sendJson(res,403,{error:'无权访问该班级会话'});
           const body = await readJson(req);
-          const content = String(body.content ?? '');
-          const attachments = body.attachments ?? [];
-          const id = randomUUID();
-          const canQueue = !content.trim().startsWith('/') && bridge.scope(user.id,conv.class_id);
-          if (canQueue && (!content.trim() || content.length>6000))
-            return sendJson(res,400,{error:'消息需为 1–6000 字符'});
-          if (canQueue) {
-            db.exec('BEGIN');
-            try {
-              db.prepare('INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES(?,?,?,?,?)')
-                .run(id,conv.id,'user',content,new Date().toISOString());
-              const connected=bridge.queue(id);
-              db.exec('COMMIT');
-              return sendJson(res,202,{ok:true,routed:'queued',connected,messageId:id});
-            } catch(e) { db.exec('ROLLBACK'); throw e; }
-          }
-          db.prepare('INSERT INTO messages (id, conversation_id, role, content, attachments, created_at) VALUES (?,?,?,?,?,?)')
-            .run(id, conv.id, 'user', content, JSON.stringify(attachments), new Date().toISOString());
-          let toolResult = null;
-          if (content.trim().startsWith('/')) {
-            const call = parseSlashCommand(content);
-            toolResult = dispatcher.dispatch(user, call.tool, call.action, call.params, { classId: conv.class_id });
-            db.prepare('INSERT INTO messages (id, conversation_id, role, content, attachments, created_at) VALUES (?,?,?,?,?,?)')
-              .run(randomUUID(), conv.id, 'tool', JSON.stringify({ tool: call.tool, action: call.action, result: toolResult }),
-                '[]', new Date().toISOString());
-          }
-          // 自然语言消息只落库：意图判断与执行归 Vika 运行时（未联调时不假装执行）
-          return sendJson(res, 200, { ok: true, toolResult, artifact:draftArtifact(db,user,conv,toolResult), routed: toolResult ? 'tool' : 'stored',messageId:id });
+          const [status,data]=submitChatMessage(db,bridge,dispatcher,user,conv,String(body.content??''),body.attachments??[]);
+          return sendJson(res,status,data);
         }
         const attMatch = /^\/api\/conversations\/([\w-]+)\/attachments$/.exec(path);
         if (req.method === 'POST' && attMatch) {

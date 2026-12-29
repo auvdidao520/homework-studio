@@ -28,7 +28,7 @@ import { assignHandlers } from './assign.mjs';
 import { gradingHandlers } from './grading.mjs';
 import { checkHandlers } from './check.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 
 const PUBLIC_DIR = join(fileURLToPath(new URL('.', import.meta.url)), '..', 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
@@ -94,6 +94,7 @@ function teacherJsonLimit(path, method) {
   if (/\/students\/import$/.test(path) || /\/(preview-publish|publish-confirmed)$/.test(path)) return 2 * MiB;
   if (/\/revision-request$/.test(path)) return 16 * 1024;
   if (/^\/api\/teacher\/revision-proposals\/[\w-]+\/confirm$/.test(path) || path === '/api/teacher/conversation') return 4096;
+  if (path === '/api/teacher/chat/a2ui-action') return 4096;
   if (path === '/api/teacher/chat/resolve' || path === '/api/teacher/chat/messages') return 32768;
   return MiB;
 }
@@ -197,6 +198,32 @@ function ownedChatConversations(db,teacherId){
 function chatClasses(db,bridge,teacherId){
   return A.listTeacherClasses(db,teacherId).map(c=>({id:c.id,name:c.name,aiAvailable:bridge.scope(teacherId,c.id)}));
 }
+function a2uiActionId(teacherId,messageId,surfaceId,componentId){
+  return 'a2ui-'+createHash('sha256').update(JSON.stringify([teacherId,messageId,surfaceId,componentId])).digest('hex').slice(0,32);
+}
+function a2uiButtons(messages){
+  return (messages??[]).flatMap(m=>m.createSurface.components.filter(c=>c.component==='Button')
+    .map(c=>({surfaceId:m.createSurface.surfaceId,componentId:c.id,content:c.action.content})));
+}
+function a2uiActionEligible(db,bridge,user,conv,jobId,messageId){
+  if(!jobId||conv.class_id!==null||conv.id!==bridge.generalId(user.id)||!bridge.agentChat(user.id)||db.prepare('SELECT value FROM settings WHERE key=?').get('a2ui-actions:'+messageId)?.value!==jobId)return false;
+  // Old results must remain inside the currently authorized class directory.
+  return db.prepare("SELECT result_json FROM vika_tool_steps WHERE job_id=? AND status='done'").all(jobId).every(row=>{
+    const r=JSON.parse(row.result_json);
+    return !r.classId||bridge.scope(user.id,r.classId);
+  });
+}
+function a2uiActionState(db,bridge,user,conv,m,recordedUI){
+  const buttons=a2uiButtons(recordedUI);
+  if(!buttons.length)return undefined;
+  const enabled=a2uiActionEligible(db,bridge,user,conv,m.reply_job_id,m.id);
+  const used=buttons.flatMap(b=>{
+    const messageId=a2uiActionId(user.id,m.id,b.surfaceId,b.componentId);
+    return db.prepare("SELECT 1 FROM messages m JOIN vika_jobs j ON j.id=m.id WHERE m.id=? AND m.conversation_id=? AND m.role='user'").get(messageId,conv.id)
+      ?[{surfaceId:b.surfaceId,componentId:b.componentId,messageId}]:[];
+  });
+  return {enabled,used};
+}
 function readChatHistory(db,bridge,user,conversations,cursor,{repliesOnly=false,single=false,classId=null,allOwned=false}={}){
   const convById=new Map(conversations.map(c=>[c.id,c]));
   const classNames=new Map(A.listTeacherClasses(db,user.id).map(c=>[c.id,c.name]));
@@ -227,13 +254,15 @@ function readChatHistory(db,bridge,user,conversations,cursor,{repliesOnly=false,
     let effectiveConv=unified?{...conv,class_id:unified.classId}:conv;
     if(!conv.class_id&&m.role==='tool'&&m.tool_job_id){try{const classId=JSON.parse(m.content).classId;if(classId&&bridge.scope(user.id,classId))effectiveConv={...conv,class_id:classId};else if(classId)return null;}catch{}}
     const special=(m.root_job_id||m.reply_job_id)?revisionProposalView(db,user,m.root_job_id||m.reply_job_id):null;
-    const agentUI=m.role==='assistant'&&m.reply_job_id&&!special&&m.reply_input?parseA2UIReply(m.reply_input):null;
+    const agentUI=m.role==='assistant'&&m.reply_job_id&&!special&&m.reply_input?parseA2UIReply(m.reply_input,{allowActions:conv.class_id===null&&conv.id===bridge.generalId(user.id)&&db.prepare('SELECT value FROM settings WHERE key=?').get('a2ui-actions:'+m.id)?.value===m.reply_job_id}):null;
     const toolUI=m.role==='tool'&&m.tool_job_id?toolA2UI(m.content):null;
     const recordedUI=agentUI?.messages&&m.content==='AI 建议：'+agentUI.text?agentUI.messages:null;
     const a2ui=recordedUI??toolUI;
+    const a2uiActions=recordedUI?a2uiActionState(db,bridge,user,conv,m,recordedUI):undefined;
     return {
       id:m.id,conversationId:m.conversation_id,classId:effectiveConv.class_id??null,className:classNames.get(effectiveConv.class_id)??null,scope:effectiveConv.class_id===null?'general':'class',seq:m.seq,role:m.role,content:m.content,
       ...(a2ui?{a2ui,a2uiSource:recordedUI?'agent':'tool'}:{}),
+      ...(a2uiActions?{a2uiActions}:{}),
       artifact:storedArtifact(db,user,effectiveConv,m),attachments:JSON.parse(m.attachments||'[]'),createdAt:m.created_at,
       ...(m.local_parent_id?{parentMessageId:m.local_parent_id}:{}),
       ...(m.role==='user'&&!m.root_job_id&&m.content.trim()&&!m.content.trim().startsWith('/')?{delivery:'local'}:{}),
@@ -301,10 +330,10 @@ function safeChatContent(body,keys){
 }
 // The same write path serves both legacy and unified endpoints. All execution
 // context comes from the actual authorized conversation, never a model argument.
-function submitChatMessage(db,bridge,dispatcher,user,conv,content,attachments=[],{ownTransaction=true}={}){
+function submitChatMessage(db,bridge,dispatcher,user,conv,content,attachments=[],{ownTransaction=true,messageId=null}={}){
   if(conv.teacher_id!==user.id||(conv.class_id&&!A.isClassTeacher(db,conv.class_id,user.id)))throw new ToolError('forbidden','无权访问该班级会话');
   if(conv.class_id===null&&bridge.generalId(user.id)===conv.id&&(!Array.isArray(attachments)||attachments.length))throw new ToolError('invalid_params','普通会话不接收附件，请明确班级');
-  const id=randomUUID(),canQueue=!content.trim().startsWith('/')&&bridge.chatScope(user.id,conv.class_id,conv.id);
+  const id=messageId??randomUUID(),canQueue=!content.trim().startsWith('/')&&bridge.chatScope(user.id,conv.class_id,conv.id);
   if(canQueue&&(!content.trim()||content.length>6000))return [400,{error:'消息需为 1–6000 字符'}];
   if(canQueue){
     if(ownTransaction)db.exec('BEGIN IMMEDIATE');
@@ -839,6 +868,35 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           const body=actorBody;
           if(!safeChatContent(body,['content']))return sendJson(res,400,{error:'消息需为 1–6000 字符',code:'invalid_content'});
           return sendJson(res,200,contextualChatRoute(db,bridge,user.id,body.content));
+        }
+        if(req.method==='POST'&&path==='/api/teacher/chat/a2ui-action'){
+          const body=actorBody,fields=['messageId','surfaceId','componentId'];
+          if(!body||Object.keys(body).length!==fields.length||!fields.every(k=>typeof body[k]==='string'&&/^[\w-]{1,128}$/.test(body[k])))
+            return sendJson(res,400,{error:'无效交互标识',code:'invalid_action'});
+          if(!bridge.agentChat(user.id))return sendJson(res,403,{error:'当前未授权交互式 A2UI',code:'forbidden'});
+          db.exec('BEGIN IMMEDIATE');
+          try{
+            const row=db.prepare("SELECT m.*,j.id AS reply_job_id,j.reply_input,j.reply FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN vika_jobs j ON j.reply_id=m.id JOIN messages original ON original.id=j.id AND original.conversation_id=m.conversation_id AND original.role='user' WHERE m.id=? AND m.role='assistant' AND c.teacher_id=? AND c.class_id IS NULL AND c.id=?").get(body.messageId,user.id,bridge.generalId(user.id));
+            const conv=row&&db.prepare('SELECT * FROM conversations WHERE id=?').get(row.conversation_id);
+            const ui=row&&row.reply===row.content&&parseA2UIReply(row.reply_input,{allowActions:true});
+            const recorded=ui?.messages&&row.content==='AI 建议：'+ui.text?ui.messages:null;
+            const action=a2uiButtons(recorded).find(b=>b.surfaceId===body.surfaceId&&b.componentId===body.componentId);
+            if(!action||!conv||!a2uiActionEligible(db,bridge,user,conv,row.reply_job_id,row.id)||revisionProposalView(db,user,row.reply_job_id)){
+              db.exec('ROLLBACK');return sendJson(res,404,{error:'交互操作不存在或已失效',code:'invalid_action'});
+            }
+            const id=a2uiActionId(user.id,row.id,body.surfaceId,body.componentId);
+            const existing=db.prepare("SELECT m.content FROM messages m JOIN vika_jobs j ON j.id=m.id WHERE m.id=? AND m.conversation_id=? AND m.role='user'").get(id,conv.id);
+            const meta={classId:null,scope:'general',conversationId:conv.id};
+            if(existing){
+              db.exec('COMMIT');
+              return sendJson(res,200,{ok:true,routed:'queued',messageId:id,replayed:true,...meta});
+            }
+            // Recover no content, parameters, class, or executable code from the
+            // client. Use the existing teacher write+queue transaction only.
+            const [status,out]=submitChatMessage(db,bridge,dispatcher,user,conv,action.content,[],{ownTransaction:false,messageId:id});
+            if(status!==202){db.exec('ROLLBACK');return sendJson(res,status>=400?status:409,status>=400?out:{error:'交互操作无法进入教学队列'});}
+            db.exec('COMMIT');return sendJson(res,status,{...out,...meta});
+          }catch(e){db.exec('ROLLBACK');throw e;}
         }
         if(req.method==='POST'&&path==='/api/teacher/chat/messages'){
           const body=actorBody;

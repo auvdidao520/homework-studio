@@ -9,12 +9,20 @@ let goals = [];
 let quotas = null, quotaEditor = null;
 let editingDraft = null;
 let draftRows=[],draftGoals=[],draftDirty=false,savingContent=false,aiRevisionEnabled=false;
+let draftScopeIssue='',criteriaLocked=false,goalContextEpoch=0;
 let draftListEpoch=0,savingNewDraft=false,draftListPage=1,draftListClass=null;
 let detailEpoch=0, selectionEpoch=0, previewState=null, publishing=false, previewing=false;
 
 const sel = (options, value) => options.map((o) =>
   `<option value="${hsEsc(o)}" ${o === value ? 'selected' : ''}>${hsEsc(o)}</option>`).join('');
 
+function goalOptionsHtml(options,current){
+  const missing=current&&!options.some(g=>g.id===current);
+  return '<option value="">不挂目标</option>'+(missing?'<option disabled selected value="'+hsEsc(current)+'">原目标（当前不可再使用）</option>':'')+
+    options.map(g=>'<option value="'+hsEsc(g.id)+'" '+(g.id===current?'selected':'')+'>'+hsEsc(g.name)+(g.visibility==='private'?' · 我的':' · 公共')+'</option>').join('');
+}
+const invalidGoal=(rows,options)=>rows.some(r=>r.goalId&&!options.some(g=>g.id===r.goalId));
+const lockedDraft=()=>!!editingDraft&&criteriaLocked;
 function itemRow(it, i) {
   return `<div class="qrow" data-i="${i}">
     <textarea data-f="prompt" placeholder="题面">${hsEsc(it.prompt)}</textarea>
@@ -24,8 +32,7 @@ function itemRow(it, i) {
       <select data-f="itemType">${sel(TYPES, it.itemType)}</select>
       <select data-f="difficulty">${sel(DIFFS, it.difficulty)}</select>
       <input data-f="variantKey" value="${hsEsc(it.variantKey || 'base')}" style="width:90px" title="变体">
-      <select data-f="goalId"><option value="">不挂目标</option>${goals.map((g) =>
-        `<option value="${g.id}" ${g.id === it.goalId ? 'selected' : ''}>${hsEsc(g.name)}</option>`).join('')}</select>
+      <select data-f="goalId">${goalOptionsHtml(goals,it.goalId)}</select>
       <input data-f="examMethod" value="${hsEsc(it.examMethod || '')}" placeholder="考法（难题必填）" style="width:150px">
       <button class="secondary" data-act="del">删除</button>
     </div>
@@ -43,7 +50,7 @@ function syncBankSelection(){
   const list=$('bankList');if(!list)return;
   for(const b of list.querySelectorAll('[data-add]')){
     const q=visibleBankQuestions.find(q=>q.id===b.dataset.add);if(!q)continue;
-    const selected=bankAlreadySelected(q);b.disabled=selected||savingNewDraft;b.textContent=selected?'✓ 已选':'添加';b.setAttribute('aria-label',selected?'已选入当前卷面':'加入当前卷面');
+    const selected=bankAlreadySelected(q);b.disabled=selected||savingNewDraft||lockedDraft();b.textContent=selected?'✓ 已选':'添加';b.setAttribute('aria-label',selected?'已选入当前卷面':'加入当前卷面');
     b.classList.toggle('bank-added',selected);
   }
 }
@@ -58,8 +65,8 @@ function renderSelectionSummary(){
   const rows=currentRows(),root=$('bankSelectedList');
   $('bankSelectedTitle').textContent='已选题目 · '+rows.length;
   root.innerHTML=rows.map((row,i)=>'<article class="selection-row"><div class="selection-copy"><span class="selection-index">'+(i+1).toString().padStart(2,'0')+'</span><div><p>'+hsEsc(row.prompt||'（未填写题面）')+'</p><small>'+hsEsc(row.difficulty||'未分类')+' · '+hsEsc(row.itemType||'题目')+'</small></div></div><button type="button" class="ghost small" data-remove-selected="'+i+'" aria-label="移除第 '+(i+1)+' 题">移除</button></article>').join('')||'<p class="muted selection-empty">还未选择题目。在题库中点击添加即可。</p>';
-  for(const button of root.querySelectorAll('[data-remove-selected]')){button.disabled=savingNewDraft;button.onclick=()=>{
-    if(savingContent||savingNewDraft||publishing||previewing)return;
+  for(const button of root.querySelectorAll('[data-remove-selected]')){button.disabled=savingNewDraft||lockedDraft();button.onclick=()=>{
+    if(lockedDraft()||savingContent||savingNewDraft||publishing||previewing)return;
     const i=Number(button.dataset.removeSelected);currentRows().splice(i,1);
     if(editingDraft){markDraftDirty();renderDraftRows();}else renderItems();
     const remain=root.querySelectorAll('[data-remove-selected]');(remain[Math.min(i,remain.length-1)]||$('bankSelectedClose')).focus();
@@ -154,7 +161,7 @@ function renderBank(questions) {
   $('bankList').querySelectorAll('[data-add]').forEach((b) => {
     b.onclick = () => {
       const q = questions.find((x) => x.id === b.dataset.add);
-      if(!q||bankAlreadySelected(q)||savingNewDraft)return;
+      if(!q||bankAlreadySelected(q)||savingNewDraft||lockedDraft())return;
       const row={
         prompt: q.prompt, itemType: q.itemType, difficulty: q.difficulty,
         examMethod: q.examMethod || '', hint: q.hint || '', referenceAnswer:q.referenceAnswer||'', variantKey: 'base', goalId: '',
@@ -219,15 +226,14 @@ function clearBankForm() {
 }
 
 async function loadContext() {
-  if (!classId) return;
-  const unit = $('unitIn').value.trim();
-  if (!unit) return; // 未填单元时不调接口：服务端要求 unit 必填，空着调只会报参错
-
-  const requestedClass=classId;
-  const data = await hsApi(`/api/teacher/build-context?classId=${encodeURIComponent(requestedClass)}&unit=${encodeURIComponent(unit)}`);
-  if(requestedClass!==classId||unit!==$('unitIn').value.trim())return;
-  goals = data.goals ?? [];
-  renderItems();
+  const epoch=++goalContextEpoch,requestedClass=classId,unit=$('unitIn').value.trim();
+  goals=[];renderItems();
+  if(!requestedClass||!unit)return;
+  try{
+    const data=await hsApi(`/api/teacher/build-context?classId=${encodeURIComponent(requestedClass)}&unit=${encodeURIComponent(unit)}`);
+    if(epoch!==goalContextEpoch||requestedClass!==classId||unit!==$('unitIn').value.trim())return;
+    goals=data.goals||[];renderItems();
+  }catch(e){if(epoch===goalContextEpoch)hsToast('读取本单元目标失败：'+e.message);}
 }
 
 async function loadDrafts() {
@@ -285,7 +291,7 @@ function closeDetail() {
   if(savingContent||draftDirty){hsToast('请先保存草稿或放弃未保存的修改');return;}
   detailEpoch++;
   invalidatePublication();
-  editingDraft=null;updateComposeBadge();
+  editingDraft=null;criteriaLocked=false;draftScopeIssue='';updateComposeBadge();
   $('detailCard').style.display='none';
   $('editorCard').style.display='';
 }
@@ -305,7 +311,7 @@ function resetRecommendation(){
   for(const hint of $('recipientList').querySelectorAll('[data-recommendation]'))hint.textContent='';
 }
 async function loadRecommendations(){
-  if(!editingDraft||draftDirty||savingContent||publishing||previewing)return;
+  if(!editingDraft||draftScopeIssue||criteriaLocked||draftDirty||savingContent||publishing||previewing)return;
   const draftId=editingDraft.id,revision=editingDraft.revision,epoch=++recommendationEpoch;
   $('recommendLoad').disabled=true;$('recommendStatus').textContent='正在读取本地判定记录…';
   try{
@@ -368,6 +374,7 @@ function renderRecipients(students,variants) {
 }
 
 function markDraftDirty() {
+  if(lockedDraft())return;
   draftDirty=true;resetRecommendation();$('recommendLoad').disabled=true;invalidatePublication();$('publishBtn').disabled=true;
   $('saveContentBtn').disabled=false;$('contentStatus').textContent='有未保存的修改；保存后才能发布。';
   $('tierPreview').textContent='保存修改后重新查看各层实际卷面。';
@@ -389,7 +396,7 @@ function renderTierPreview(variants) {
   if(!variants.length)wrap.textContent='没有符合冻结配额的完整卷面，暂不能发布。';
 }
 async function requestAIRevision() {
-  if(!editingDraft||!aiRevisionEnabled||draftDirty||savingContent||publishing)return;
+  if(!editingDraft||draftScopeIssue||criteriaLocked||!aiRevisionEnabled||draftDirty||savingContent||publishing)return;
   const itemIds=[...$('detailItems').querySelectorAll('[data-ai-revision-item]')].filter(x=>x.checked).map(x=>x.value);
   const intent=$('aiRevisionIntent').value.trim();
   if(!itemIds.length||!intent||!$('aiRevisionConsent').checked){hsToast('请选题、填写修订意图并确认发送所选题目内容');return;}
@@ -427,7 +434,7 @@ async function loadRevisionProposal(id) {
     }
     panel.appendChild(block);
   }
-  if(proposal.state==='queued'||proposal.state==='pending'){
+  if(!draftScopeIssue&&!criteriaLocked&&(proposal.state==='queued'||proposal.state==='pending')){
     const refresh=document.createElement('button');refresh.className='secondary';refresh.textContent='刷新提案状态';refresh.onclick=()=>loadRevisionProposal(id).catch(e=>hsToast(e.message));panel.appendChild(refresh);
     const discard=document.createElement('button');discard.className='secondary';discard.textContent='放弃提案';
     discard.onclick=async()=>{discard.disabled=true;try{await hsApi('/api/teacher/revision-proposals/'+id+'/discard',{method:'POST',body:'{}'});await loadRevisionProposal(id);}catch(e){hsToast(e.message);discard.disabled=false;}};
@@ -458,7 +465,7 @@ function renderDraftRows() {
       <label>题型 <select data-draft-field="itemType">${sel([...new Set([...TYPES,it.itemType])],it.itemType)}</select></label>
       <label>难度 <select data-draft-field="difficulty">${sel([...new Set([...DIFFS,it.difficulty])],it.difficulty)}</select></label>
       <label>层级 <input data-draft-field="variantKey" value="${hsEsc(it.variantKey)}" style="width:85px"></label>
-      <label>目标 <select data-draft-field="goalId"><option value="">不挂目标</option>${draftGoals.map(g=>`<option value="${hsEsc(g.id)}" ${g.id===it.goalId?'selected':''}>${hsEsc(g.name)}</option>`).join('')}</select></label>
+      <label>目标 <select data-draft-field="goalId">${goalOptionsHtml(draftGoals,it.goalId)}</select></label>
       <label>考法 <input data-draft-field="examMethod" value="${hsEsc(it.examMethod||'')}"></label>
       <button class="secondary" data-draft-delete>删除此题</button>
     </div></div>`).join('')||'<p class="muted">暂无题目</p>';
@@ -467,13 +474,15 @@ function renderDraftRows() {
     for(const control of row.querySelectorAll('[data-draft-field]')){
       const key=control.dataset.draftField;
       if(control.tagName.toLowerCase()==='select')control.value=draftRows[i][key]||'';
-      control.oninput=control.onchange=()=>{draftRows[i][key]=control.value;markDraftDirty();updateMixStats(draftRows,'draftCountLine','draftDifficultyStats');};
+      control.oninput=control.onchange=()=>{if(lockedDraft())return;draftRows[i][key]=control.value;markDraftDirty();updateMixStats(draftRows,'draftCountLine','draftDifficultyStats');};
     }
-    row.querySelector('[data-draft-delete]').onclick=()=>{draftRows.splice(i,1);markDraftDirty();renderDraftRows();};
+    row.querySelector('[data-draft-delete]').onclick=()=>{if(lockedDraft())return;draftRows.splice(i,1);markDraftDirty();renderDraftRows();};
   }
+  if(lockedDraft())for(const control of $('detailItems').querySelectorAll('textarea,input,select,button'))control.disabled=true;
 }
 async function saveDraftContent() {
-  if(!editingDraft||!draftDirty||savingContent||publishing)return;
+  if(!editingDraft||criteriaLocked||!draftDirty||savingContent||publishing)return;
+  if(invalidGoal(draftRows,draftGoals)){hsToast('请先将所有旧目标替换为本单元可用目标，或取消绑定。');return;}
   const draft=editingDraft,epoch=detailEpoch;
   savingContent=true;$('saveContentBtn').disabled=true;
   const controls=[$('editDraftTitle'),$('addDraftItem'),$('discardContentBtn'),...$('detailItems').querySelectorAll('textarea,input,select,button')];
@@ -496,7 +505,7 @@ async function openDraft(id) {
   const epoch=++detailEpoch;
   invalidatePublication();
   editingDraft=null;
-  const {draft,items:rows,publishableVariants,aiRevisionEnabled:enabled}=await hsApi(`/api/teacher/drafts/${id}`);
+  const {draft,items:rows,publishableVariants,aiRevisionEnabled:enabled,scopeIssue,criteriaLocked:locked}=await hsApi(`/api/teacher/drafts/${id}`);
   if(epoch!==detailEpoch||savingNewDraft) return;
   if(draft.class_id!==classId) throw new Error('此草稿不属于所选班级，请选择草稿所在班级。');
   if(draft.status!=='draft') throw new Error('此草稿已发布，请在作业页查看。');
@@ -505,15 +514,18 @@ async function openDraft(id) {
   let goalOptions=[];
   if(draft.unit)goalOptions=(await hsApi('/api/teacher/build-context?classId='+encodeURIComponent(classId)+'&unit='+encodeURIComponent(draft.unit))).goals||[];
   if(epoch!==detailEpoch||draft.class_id!==classId)return;
-  editingDraft=draft;draftDirty=false;draftGoals=goalOptions;aiRevisionEnabled=!!enabled;
+  editingDraft=draft;draftDirty=false;draftGoals=goalOptions;draftScopeIssue=typeof scopeIssue==='string'?scopeIssue:'';criteriaLocked=locked===true;aiRevisionEnabled=!!enabled&&!draftScopeIssue&&!criteriaLocked;
   $('aiRevisionSection').hidden=!aiRevisionEnabled;$('aiRevisionSend').disabled=false;$('aiRevisionStatus').textContent='';$('aiRevisionIntent').value='';$('aiRevisionConsent').checked=false;$('revisionProposalPanel').hidden=true;
   draftRows=rows.map(it=>({id:it.id,prompt:it.prompt,referenceAnswer:it.reference_answer||'',hint:it.hint||'',itemType:it.item_type,difficulty:it.difficulty,variantKey:it.variant_key,goalId:it.goal_id||'',examMethod:it.exam_method||''}));
-  for(const it of draftRows)if(it.goalId&&!draftGoals.some(g=>g.id===it.goalId))draftGoals.push({id:it.goalId,name:'原目标（旧记录）'});
   $('editDraftTitle').value=draft.title;
   $('contentStatus').textContent='已保存版本 '+(draft.revision+1)+' · 单元与判据版本保持冻结';
-  $('saveContentBtn').disabled=true;$('publishBtn').disabled=false;
+  $('draftScopeIssue').hidden=!draftScopeIssue;$('draftScopeIssue').textContent=draftScopeIssue;
+  $('editDraftTitle').disabled=criteriaLocked;$('addDraftItem').disabled=criteriaLocked;$('discardContentBtn').disabled=criteriaLocked;
+  $('saveContentBtn').disabled=true;$('publishBtn').disabled=!!draftScopeIssue||criteriaLocked;
   $('dueIn').value='';
   renderRecipients(students,publishableVariants);
+  $('dueIn').disabled=!!draftScopeIssue||criteriaLocked;$('recommendLoad').disabled=!!draftScopeIssue||criteriaLocked;
+  for(const control of $('recipientList').querySelectorAll('input,select,button'))control.disabled=!!draftScopeIssue||criteriaLocked;
   $('editorCard').style.display = 'none';
   $('detailCard').style.display = '';
   $('detailTitle').textContent = draft.title;
@@ -564,7 +576,7 @@ function renderCompose() {
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0">
             <button class="secondary" id="addDraftItem">＋ 添加题目</button><button class="secondary" id="discardContentBtn">放弃未保存修改</button>
             <button id="saveContentBtn" disabled>保存草稿修改</button>
-          </div><p class="muted" id="contentStatus"></p>
+          </div><p class="muted" id="contentStatus"></p><p id="draftScopeIssue" class="error" role="status" hidden></p>
           <section id="aiRevisionSection" class="card" hidden><h3>AI 修订建议（合成教学演示）</h3><p class="muted">勾选已保存的原题，只允许提出内容、分类、提示与参考答案修改，不增删或改变层级/学习目标。</p><textarea id="aiRevisionIntent" placeholder="想怎样改这些题？"></textarea><label><input type="checkbox" id="aiRevisionConsent" style="width:auto"> 确认所选内容仅为合成演示题目；允许将其题面、提示、教师参考答案、目标与冻结配额发送给当前连接的模型。</label><button id="aiRevisionSend">生成待确认建议</button><p class="muted" id="aiRevisionStatus"></p></section>
           <section id="revisionProposalPanel" class="card" hidden></section>
           <div style="display:flex;gap:8px;margin-top:6px;align-items:center;flex-wrap:wrap">
@@ -632,6 +644,7 @@ function renderCompose() {
     $('saveDraft').onclick = async () => {
       if(savingNewDraft)return;
       if (!classId) { hsToast('先在本页选择班级'); return; }
+      if(invalidGoal(items,goals)){hsToast('请将旧目标替换为本单元可用目标，或取消绑定。');return;}
       ++detailEpoch;setNewDraftBusy(true);
       try {
         const out = await hsApi('/api/teacher/drafts', {
@@ -654,8 +667,8 @@ function renderCompose() {
       finally{setNewDraftBusy(false);}
     };
     $('editDraftTitle').oninput=$('editDraftTitle').onchange=markDraftDirty;
-    $('addDraftItem').onclick=()=>{draftRows.push({prompt:'',referenceAnswer:'',hint:'',itemType:'解答',difficulty:'基础',variantKey:'base',goalId:'',examMethod:''});markDraftDirty();renderDraftRows();};
-    $('discardContentBtn').onclick=async()=>{if(!editingDraft||savingContent)return;const id=editingDraft.id;draftDirty=false;await openDraft(id).catch(e=>hsToast(e.message));};
+    $('addDraftItem').onclick=()=>{if(lockedDraft())return;draftRows.push({prompt:'',referenceAnswer:'',hint:'',itemType:'解答',difficulty:'基础',variantKey:'base',goalId:'',examMethod:''});markDraftDirty();renderDraftRows();};
+    $('discardContentBtn').onclick=async()=>{if(!editingDraft||criteriaLocked||savingContent)return;const id=editingDraft.id;draftDirty=false;await openDraft(id).catch(e=>hsToast(e.message));};
     $('saveContentBtn').onclick=saveDraftContent;
     $('aiRevisionSend').onclick=requestAIRevision;
     $('backBtn').onclick=()=>{if(!publishing) closeDetail();};
@@ -664,7 +677,7 @@ function renderCompose() {
     $('recommendLoad').onclick=loadRecommendations;
     $('cancelPublish').onclick=()=>{if(!publishing) return invalidatePublication();};
     $('publishBtn').onclick=async()=>{
-      if(!editingDraft||draftDirty||savingContent||publishing||previewing) return;
+      if(!editingDraft||criteriaLocked||draftScopeIssue||draftDirty||savingContent||publishing||previewing) return;
       invalidatePublication();
       const draftId=editingDraft.id, epoch=selectionEpoch;
       const recipients=selectedRecipients();
@@ -694,7 +707,7 @@ function renderCompose() {
     };
     $('confirmPublish').onclick=async()=>{
       const snapshot=previewState;
-      if(!snapshot||draftDirty||savingContent||publishing||editingDraft?.id!==snapshot.draftId) return;
+      if(!snapshot||criteriaLocked||draftScopeIssue||draftDirty||savingContent||publishing||editingDraft?.id!==snapshot.draftId) return;
       publishing=true;
       $('confirmPublish').disabled=true;
       try{

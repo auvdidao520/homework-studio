@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openDb} from '../src/db.mjs';
 import * as A from '../src/accounts.mjs';
-import {createGoal} from '../src/criteria.mjs';
+import {createGoal,saveCriteria} from '../src/criteria.mjs';
 import {setQuotas} from '../src/config.mjs';
 import {createDispatcher} from '../src/tools/dispatch.mjs';
 import {buildHandlers} from '../src/build.mjs';
@@ -25,6 +25,7 @@ function fixture(unitOverride=unit){ const unit=unitOverride;
   const teacher=A.createUser(db,{role:'teacher',username:'teacher',displayName:'Teacher',password:'pw'});
   const otherTeacher=A.createUser(db,{role:'teacher',username:'other',displayName:'Other',password:'pw'});
   const cls=A.createClass(db,teacher.id,'Class'),other=A.createClass(db,teacher.id,'Other Class');
+  A.importStudents(db,teacher.id,other.id,[{username:'foreign-student',displayName:'Foreign synthetic student',password:'pw'}]);
   const [student,mid,high,unknown]=A.importStudents(db,teacher.id,cls.id,[
     {username:'private-user',displayName:'PRIVATE-STUDENT',password:'pw'},
     {username:'private-mid',displayName:'PRIVATE-MID',password:'pw'},
@@ -239,4 +240,67 @@ test('LeetCode curated extension: immutable seeds, scoped search, real local dra
     assert.ok(studentJson.items.every(q=>!Object.hasOwn(q,'referenceAnswer')&&!Object.hasOwn(q,'reference_answer')));
   }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
  }finally{db.close();}
+});
+
+test('legacy inaccessible and cross-unit goal evidence remains usable for curated draft without binding or exposing either goal',()=>{
+  const f=fixture();const {db,teacher,otherTeacher,assignmentId,run}=f;
+  try {
+    const foreignGoal=createGoal(db,{unit,name:'private legacy',kind:'observation',ownerTeacherId:otherTeacher.id});
+    const crossUnit=createGoal(db,{unit:'unrelated unit',name:'cross-unit legacy',kind:'observation',ownerTeacherId:teacher.id});
+    const oldCriterion=saveCriteria(db,{scopeKey:unit,content:{historic:'frozen'},createdBy:otherTeacher.id});
+    const ownCriterion=saveCriteria(db,{scopeKey:unit,content:{new:'own'},createdBy:teacher.id});
+    // Simulate valid historical submissions whose frozen bindings predate write isolation.
+    const [first,second]=db.prepare('SELECT id FROM assignment_items WHERE assignment_id=? ORDER BY ordinal LIMIT 2').all(assignmentId).map(x=>x.id);
+    const setGoal=db.prepare('UPDATE assignment_items SET goal_id=? WHERE id=?');
+    setGoal.run(foreignGoal.id,first);setGoal.run(crossUnit.id,second);
+    db.prepare('UPDATE assignments SET criteria_version_id=? WHERE id=?').run(oldCriterion.id,assignmentId);
+    const frozen=()=>db.prepare('SELECT id,goal_id FROM assignment_items WHERE assignment_id=? ORDER BY ordinal').all(assignmentId);
+    const oldItems=frozen();
+    const review=run([],'homework_check','review_summary',{assignmentId});
+    assert.ok(review.items.find(i=>i.itemId===first).wrongCount>0);
+    assert.ok(review.items.find(i=>i.itemId===second).wrongCount>0);
+    for(const id of [first,second])assert.equal(review.items.find(i=>i.itemId===id).goalId,null);
+    for(const g of [foreignGoal,crossUnit])assert.ok(!JSON.stringify(review).includes(g.id));
+    const steps=[step('legacy-review','homework_check','review_summary',review)];
+    const bank=run(steps,'homework_build','search_bank',{reviewId:'legacy-review'});
+    for(const g of [foreignGoal,crossUnit])assert.ok(!JSON.stringify(bank).includes(g.id));
+    steps.push(step('legacy-bank','homework_build','search_bank',bank));
+    const items=bank.questions.filter(q=>['基础','中等'].includes(q.difficulty)).map((q,i)=>({bankId:q.bankId,sourceItemId:i%2?first:second,variantKey:q.difficulty==='基础'?'foundation':'challenge'}));
+    const save=items=>run(steps,'homework_build','save_draft',{reviewId:'legacy-review',title:'legacy evidence practice',items});
+    const before=db.prepare('SELECT COUNT(*) n FROM drafts').get().n;
+    assert.throws(()=>save(items.map((it,i)=>i===0?{...it,goalId:foreignGoal.id}:it)),/三个字段/);
+    assert.throws(()=>save(items.map((it,i)=>i===0?{...it,sourceItemId:'invented'}:it)),/错题证据/);
+    db.prepare('UPDATE assignments SET unit=? WHERE id=?').run('other unit',assignmentId);
+    assert.throws(()=>save(items),/原作业单元已变更/);
+    db.prepare('UPDATE assignments SET unit=? WHERE id=?').run(unit,assignmentId);
+    // A formerly unusable binding becoming usable makes the review stale,
+    // rather than allowing the model to inject or silently rebind a target.
+    setGoal.run(f.goal.id,first);
+    assert.throws(()=>save(items),/错题证据/);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM drafts').get().n,before);
+    setGoal.run(foreignGoal.id,first);
+    const result=save(items);
+    const saved=db.prepare('SELECT goal_id,reference_answer FROM draft_items WHERE draft_id=?').all(result.draftId);
+    assert.equal(saved.length,16);assert.ok(saved.every(x=>x.goal_id===null&&x.reference_answer));
+    assert.equal(db.prepare('SELECT criteria_version_id FROM drafts WHERE id=?').get(result.draftId).criteria_version_id,ownCriterion.id);
+    assert.equal(db.prepare('SELECT criteria_version_id FROM assignments WHERE id=?').get(assignmentId).criteria_version_id,oldCriterion.id);
+    assert.deepEqual(frozen(),oldItems);
+  }finally{db.close()}
+});
+test('legacy generated-question workflow projects unusable frozen goal to null and rejects explicit forged goal',()=>{
+  const f=fixture();const {db,otherTeacher,assignmentId,source,run}=f;
+  try{
+    const foreign=createGoal(db,{unit,name:'private legacy non-bank',kind:'observation',ownerTeacherId:otherTeacher.id});
+    db.prepare('UPDATE assignment_items SET goal_id=? WHERE id=?').run(foreign.id,source);
+    const review=run([],'homework_check','review_summary',{assignmentId});
+    assert.equal(review.items.find(i=>i.itemId===source).goalId,null);
+    assert.ok(!JSON.stringify(review).includes(foreign.id));
+    const steps=[step('generated-review','homework_check','review_summary',review)];
+    const items=Array.from({length:16},(_,i)=>({prompt:'New synthetic exercise '+i,itemType:'解答',difficulty:'基础',variantKey:i<8?'foundation':'challenge',sourceItemId:source,goalId:null}));
+    const save=items=>run(steps,'homework_build','save_draft',{reviewId:'generated-review',title:'legacy generated practice',items});
+    assert.throws(()=>save(items.map((it,i)=>i===0?{...it,goalId:foreign.id}:it)),/观察目标/);
+    const result=save(items);
+    assert.equal(db.prepare('SELECT count(*) n FROM draft_items WHERE draft_id=? AND goal_id IS NULL').get(result.draftId).n,16);
+    assert.equal(db.prepare('SELECT goal_id FROM assignment_items WHERE id=?').get(source).goal_id,foreign.id);
+  }finally{db.close()}
 });

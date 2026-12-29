@@ -326,6 +326,15 @@ export const MIGRATIONS = [
       WHERE reply IS NULL AND first_delivered_at IS NULL AND queue_expires_at<=CAST(unixepoch('subsec')*1000 AS INTEGER);`,
   },
 
+  {
+    version:15,name:'teacher-criteria-goal-ownership',
+    sql:`ALTER TABLE criteria_versions ADD COLUMN owner_teacher_id TEXT REFERENCES users(id);
+      ALTER TABLE goals ADD COLUMN owner_teacher_id TEXT REFERENCES users(id);
+      UPDATE criteria_versions SET owner_teacher_id=created_by
+        WHERE EXISTS(SELECT 1 FROM users u WHERE u.id=criteria_versions.created_by AND u.role='teacher');
+      CREATE INDEX idx_criteria_owner_scope ON criteria_versions(scope_key,owner_teacher_id,version);
+      CREATE INDEX idx_goals_owner_unit ON goals(unit,owner_teacher_id);`,
+  },
 ];
 
 export function openDb(path) {

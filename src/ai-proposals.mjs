@@ -3,6 +3,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {isClassTeacher} from './accounts.mjs';
 import {validateItems} from './build.mjs';
+import {draftScopeIssue} from './criteria.mjs';
 import {ToolError} from './tools/dispatch.mjs';
 import {jobLifecycle,terminalState,stopLocally} from './vika-lifecycle.mjs';
 
@@ -20,6 +21,8 @@ function currentDraft(db,teacher,classId,draftId) {
   const draft=db.prepare("SELECT * FROM drafts WHERE id=? AND teacher_id=? AND class_id=?").get(draftId,teacher,classId);
   if(!draft||draft.status!=='draft')fail('stale_draft','草稿已不存在、已发布或不属于本班');
   const rows=db.prepare('SELECT * FROM draft_items WHERE draft_id=? ORDER BY ordinal,id').all(draft.id);
+  const scopeIssue=draftScopeIssue(db,draft,rows,teacher);
+  if(scopeIssue)fail('invalid_params',scopeIssue);
   return {draft,rows,hash:digest({draft,rows})};
 }
 export function createRevisionRequest(db,bridge,user,classId,draftId,body) {

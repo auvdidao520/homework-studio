@@ -5,6 +5,7 @@ import { ToolError } from './tools/dispatch.mjs';
 import { MAX_DRAFT_ITEMS } from './build.mjs';
 import {trustedBankRows} from './curated-bank.mjs';
 import {getQuotas} from './config.mjs';
+import {canUseGoal} from './criteria.mjs';
 export const MAX_STEPS = 4;
 export const CALL_TYPE = 'homework.tool_call';
 const bad = message => { throw new ToolError('invalid_workflow',message); };
@@ -12,6 +13,10 @@ const object = v => v!==null && typeof v==='object' && !Array.isArray(v);
 const exact = (v, keys) => object(v) && Object.keys(v).every(k=>keys.includes(k));
 const short = (v,n) => typeof v==='string' && v.length>0 && v.length<=n;
 const clip = (v,n) => typeof v==='string'?v.slice(0,n):'';
+// An old assignment may legitimately retain a goal that cannot be bound to
+// a new draft. Project the frozen evidence to a permitted goal or null for
+// both review and save revalidation; never export the inaccessible legacy ID.
+const projectedGoal=(db,actor,unit,id)=>canUseGoal(db,id,unit,actor.id)?id??null:null;
 // Only the server validation rules are constraints. The class difficulty mix
 // is the default planning target, not a uniform requirement for every tier.
 // Keep the legacy numeric fields for protocol-1 consumers, while putting
@@ -61,7 +66,7 @@ export function executeWorkflow(db, dispatcher, actor, classId, steps, call) {
     // actual latest-submission judgments; never infer mastery from blanks.
     const ordered=[...r.items].sort((a,b)=>Number(b.wrongCount+b.partialCount>0)-Number(a.wrongCount+a.partialCount>0));
     const items=ordered.slice(0,60).map(i=>({itemId:i.itemId,ordinal:i.ordinal,prompt:clip(i.prompt,120),
-      promptTruncated:i.prompt.length>120,goalId:i.goalId??null,answeredCount:i.answeredCount,
+      promptTruncated:i.prompt.length>120,goalId:projectedGoal(db,actor,r.unit,i.goalId),answeredCount:i.answeredCount,
       wrongCount:i.wrongCount,partialCount:i.partialCount,blank:i.blank,pending:i.pending,unjudgeable:i.unjudgeable}));
     return {assignmentId:r.assignmentId,title:clip(r.title,120),unit:r.unit,recipientCount:r.recipientCount,
       submittedCount:r.submittedCount,items,itemsTruncated:r.items.length>items.length,
@@ -79,7 +84,7 @@ export function executeWorkflow(db, dispatcher, actor, classId, steps, call) {
         tool:'homework_build',action:'save_draft',reviewId:checked.id,
         paramsRequiredKeys:['reviewId','title','items'],paramsAdditionalProperties:false,
         itemRequiredKeys:['bankId','sourceItemId','variantKey'],itemAdditionalProperties:false,
-        explanation:'存草稿时 items[] 每项只提交 bankId、sourceItemId、variantKey 三个键。不要回传检索结果里的 prompt、itemType、difficulty、examMethod、hint、referenceAnswer 或 goalId（平台从受信题库复制题面、分类与参考答案，从真实错题绑定目标）。',
+        explanation:'存草稿时 items[] 每项只提交 bankId、sourceItemId、variantKey 三个键。不要回传检索结果里的 prompt、itemType、difficulty、examMethod、hint、referenceAnswer 或 goalId（平台从受信题库复制题面、分类与参考答案，只有仍可使用的真实错题目标才绑定；旧不可用目标不绑定）。',
       }};
   }
   if(name==='homework_build.save_draft') {
@@ -93,6 +98,7 @@ export function executeWorkflow(db, dispatcher, actor, classId, steps, call) {
     const freshBank=fromBank?new Map(trustedBankRows(db,checked.result.unit).map(q=>[q.id,q])):new Map();
     const variants=new Set();
     const current=dispatcher.dispatch(actor,'homework_check','review_summary',{assignmentId:checked.result.assignmentId},{classId});
+    if(current.unit!==checked.result.unit)bad('原作业单元已变更，请重新讲评');
     const currentItems=new Map(current.items.map(i=>[i.itemId,i]));
     const items=p.items.map(i=>{
       if(fromBank) {
@@ -103,7 +109,7 @@ export function executeWorkflow(db, dispatcher, actor, classId, steps, call) {
           listedRow.difficulty!==q.difficulty||listedRow.itemType!==q.item_type||
           listedRow.concept!==q.concept||listedRow.examMethod!==q.exam_method) bad('题库题目已变更或不在本次检索范围');
         const evidence=source.get(i.sourceItemId),fresh=currentItems.get(i.sourceItemId);
-        if(!evidence||!fresh||fresh.wrongCount+fresh.partialCount<=0||fresh.goalId!==evidence.goalId)
+        if(!evidence||!fresh||fresh.wrongCount+fresh.partialCount<=0||projectedGoal(db,actor,current.unit,fresh.goalId)!==evidence.goalId)
           bad('题库题目须关联本次仍有效的错题证据');
         if(i.variantKey!=='base')variants.add(i.variantKey);
         // The model cannot modify prompt, classification or reference solution.
@@ -117,7 +123,7 @@ export function executeWorkflow(db, dispatcher, actor, classId, steps, call) {
         (i.examMethod!==undefined&&!short(i.examMethod,120))) bad('题目字段或分层变体无效');
       const evidence=source.get(i.sourceItemId);
       const fresh=currentItems.get(i.sourceItemId);
-      if(!evidence||!fresh||fresh.wrongCount+fresh.partialCount<=0||fresh.goalId!==evidence.goalId||
+      if(!evidence||!fresh||fresh.wrongCount+fresh.partialCount<=0||projectedGoal(db,actor,current.unit,fresh.goalId)!==evidence.goalId||
         (i.goalId!==undefined&&i.goalId!==evidence.goalId)) bad('题目未引用本次已判错题或观察目标不一致');
       if(i.variantKey!=='base') variants.add(i.variantKey);
       const {sourceItemId,...item}=i;

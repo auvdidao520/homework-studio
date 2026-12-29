@@ -95,21 +95,30 @@ export function submitAnswers(db, studentId, assignmentId, answersByItemId, { ki
 }
 
 export function setRevisionOpen(db, teacherId, assignmentId, open) {
-  const a = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentId);
-  if (!a) throw new ToolError('not_found', '作业不存在');
-  if (a.teacher_id !== teacherId) throw new ToolError('forbidden', '无权操作他人作业');
-  db.prepare('UPDATE assignments SET revision_open = ? WHERE id = ?').run(open ? 1 : 0, assignmentId);
-  // 站内通知（I-36）：只在「开放」这一事件上通知全体收件学生；关闭不发。
-  if (open) {
-    const recipients = db.prepare(
-      'SELECT student_id FROM assignment_recipients WHERE assignment_id = ?',
-    ).all(assignmentId);
-    notifyUsers(db, recipients.map((r) => r.student_id), {
-      type: 'revision_open',
-      title: `订正已开放：${a.title}`,
-      body: '老师开放了这份作业的订正，去看看要改的地方',
-      assignmentId,
-    });
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const a = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentId);
+    if (!a) throw new ToolError('not_found', '作业不存在');
+    if (a.teacher_id !== teacherId) throw new ToolError('forbidden', '无权操作他人作业');
+    const revisionOpen = !!open;
+    if (!!a.revision_open !== revisionOpen) {
+      db.prepare('UPDATE assignments SET revision_open = ? WHERE id = ?').run(revisionOpen ? 1 : 0, assignmentId);
+      // Notify only a closed-to-open transition. State and notices commit
+      // together, so repeated requests do not duplicate notifications.
+      if (revisionOpen) {
+        const recipients = db.prepare('SELECT student_id FROM assignment_recipients WHERE assignment_id = ?').all(assignmentId);
+        notifyUsers(db, recipients.map(r => r.student_id), {
+          type: 'revision_open',
+          title: '订正已开放：'+a.title,
+          body: '老师开放了这份作业的订正，去看看要改的地方',
+          assignmentId,
+        });
+      }
+    }
+    db.exec('COMMIT');
+    return { assignmentId, revisionOpen };
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
   }
-  return { assignmentId, revisionOpen: !!open };
 }

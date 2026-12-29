@@ -27,6 +27,8 @@ function fixture(){
   const teacher=A.createUser(db,{role:'teacher',username:'testteacher',displayName:'Teacher',password:'pw'});
   const cls=A.createClass(db,teacher.id,'Test'), other=A.createClass(db,teacher.id,'Other');
   const [student]=A.importStudents(db,teacher.id,cls.id,[{username:'private-user',displayName:'PRIVATE-STUDENT',password:'pw'}]);
+  // The cross-class assignment is real test data; publication requires a valid recipient.
+  A.importStudents(db,teacher.id,other.id,[{username:'other-student',displayName:'Other student',password:'pw'}]);
   const goal=C.createGoal(db,{unit:'unit',name:'Solve linear equation',kind:'observation'});
   const dispatcher=createDispatcher({db,handlers:[buildHandlers(),assignHandlers(),checkHandlers(),gradingHandlers()]});
   const items=Array.from({length:8},(_,i)=>({prompt:'Equation '+i,itemType:'解答',difficulty:'基础',goalId:goal.id}));

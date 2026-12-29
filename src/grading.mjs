@@ -30,11 +30,12 @@ function fetchPending(ctx, { limit = 20 } = {}) {
      JOIN answers an ON an.id = t.answer_id
      JOIN submissions s ON s.id = an.submission_id
      JOIN assignments a ON a.id = s.assignment_id
+     JOIN classes c ON c.id=a.class_id AND c.teacher_id=a.teacher_id
      JOIN assignment_items ai ON ai.id = an.assignment_item_id
      LEFT JOIN criteria_versions cv ON cv.id = a.criteria_version_id
-     WHERE t.status = 'pending' AND a.teacher_id = ?
+     WHERE t.status = 'pending' AND a.teacher_id = ? AND (? IS NULL OR a.class_id=?)
      ORDER BY t.created_at LIMIT ?`,
-  ).all(ctx.actor.id, Math.max(1, Math.min(100, limit)));
+  ).all(ctx.actor.id,ctx.classId??null,ctx.classId??null,Math.max(1, Math.min(100, limit)));
   const claim = db.prepare(
     "UPDATE ai_tasks SET status = 'processing', attempts = attempts + 1, updated_at = ? WHERE id = ?",
   );

@@ -5,9 +5,11 @@
 // 变体的收件人——学生的卷面 = base 题 + 自己变体的题。
 import { randomUUID } from 'node:crypto';
 import { ToolError } from './tools/dispatch.mjs';
-import { isClassMember } from './accounts.mjs';
+import { isClassTeacher } from './accounts.mjs';
+import { validateFrozenDraftItems } from './build.mjs';
 import { notifyUsers } from './notifications.mjs';
 import {publishableVariants} from './variants.mjs';
+import {draftScopeIssue} from './criteria.mjs';
 
 const now = () => new Date().toISOString();
 
@@ -23,65 +25,77 @@ export function parseDueAt(value) {
   return new Date(ms).toISOString();
 }
 
-function loadOwnedAssignment(db, actor, assignmentId) {
+function loadOwnedAssignment({db,actor,classId}, assignmentId) {
   const a = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentId);
   if (!a) throw new ToolError('not_found', '作业不存在');
-  if (a.teacher_id !== actor.id) throw new ToolError('forbidden', '无权操作他人作业');
+  if (a.teacher_id !== actor.id || !isClassTeacher(db,a.class_id,actor.id) || (classId&&a.class_id!==classId)) throw new ToolError('forbidden', '无权操作该班作业');
   return a;
+}
+
+// One authoritative valid-student roster for preview and publish.
+export function publicationRoster(db, classId) {
+  return db.prepare("SELECT m.user_id,u.display_name,u.username FROM class_members m JOIN users u ON u.id=m.user_id WHERE m.class_id=? AND u.role='student' ORDER BY m.user_id").all(classId);
 }
 
 function publish(ctx, { draftId, recipients, dueAt }) {
   const db = ctx.db;
-  const draft = db.prepare('SELECT * FROM drafts WHERE id = ?').get(draftId);
-  if (!draft) throw new ToolError('not_found', '草稿不存在');
-  if (draft.teacher_id !== ctx.actor.id || (ctx.classId&&draft.class_id!==ctx.classId)) throw new ToolError('forbidden', '无权发布他人草稿');
-  if (draft.status !== 'draft') throw new ToolError('invalid_state', '该草稿已发布，不可重复发布');
   const due = parseDueAt(dueAt);
-
-  const items = db.prepare('SELECT * FROM draft_items WHERE draft_id = ? ORDER BY ordinal').all(draftId);
-  if (!items.length) throw new ToolError('invalid_state', '草稿没有题目');
-  const variantKeys = [...new Set(items.map((i) => i.variant_key))];
-  const validKeys=publishableVariants(items,JSON.parse(draft.quotas)).map(x=>x.variant);
-  if(!validKeys.length) throw new ToolError('invalid_state','没有满足冻结配额的完整卷面');
-  const named=variantKeys.some(k=>k!=='base');
-
-  let targets;
-  if(recipients!==undefined&&(!Array.isArray(recipients)||!recipients.length))
-    throw new ToolError('invalid_params','显式收件人列表不得为空');
-  if (recipients?.length) {
-    const ids=new Set();
-    for(const r of recipients) {
-      if(!r||typeof r.studentId!=='string'||!r.studentId||ids.has(r.studentId))
-        throw new ToolError('invalid_params','收件人无效或重复');
-      ids.add(r.studentId);
-    }
-    if(named&&recipients.some(r=>typeof r?.variantKey!=='string'))
-      throw new ToolError('invalid_params','有命名变体时必须显式指定每人的完整卷面');
-    targets = recipients.map((r) => ({
-      studentId: r.studentId,
-      variantKey: r.variantKey ?? 'base',
-      support: r.support ?? {},
-    }));
-  } else {
-    if (variantKeys.length > 1) {
-      throw new ToolError('invalid_params', '草稿有多个分层变体，发布时须显式给出每名收件人的变体');
-    }
-    const members = db.prepare('SELECT user_id FROM class_members WHERE class_id = ?').all(draft.class_id);
-    targets = members.map((m) => ({ studentId: m.user_id, variantKey: variantKeys[0] ?? 'base', support: {} }));
-  }
-  for (const t of targets) {
-    if (!isClassMember(db, draft.class_id, t.studentId)) {
-      throw new ToolError('invalid_params', `收件人 ${t.studentId} 不是该班成员`);
-    }
-    if (!validKeys.includes(t.variantKey)) {
-      throw new ToolError('invalid_params', `变体 ${t.variantKey} 不在草稿中或不是满足冻结配额的完整卷面`);
-    }
-  }
-
-  const assignment = { id: randomUUID() };
-  const t = now();
-  db.exec('BEGIN');
+  db.exec('BEGIN IMMEDIATE');
   try {
+    const draft = db.prepare('SELECT * FROM drafts WHERE id = ?').get(draftId);
+    if (!draft) throw new ToolError('not_found', '草稿不存在');
+    if (draft.teacher_id !== ctx.actor.id || !isClassTeacher(db,draft.class_id,ctx.actor.id) || (ctx.classId&&draft.class_id!==ctx.classId)) throw new ToolError('forbidden', '无权发布他人草稿');
+    if (draft.status !== 'draft') throw new ToolError('invalid_state', '该草稿已发布，不可重复发布');
+
+    const items = db.prepare('SELECT * FROM draft_items WHERE draft_id = ? ORDER BY ordinal').all(draftId);
+    if (!items.length) throw new ToolError('invalid_state', '草稿没有题目');
+    const scopeIssue=draftScopeIssue(db,draft,items,ctx.actor.id);
+    if(scopeIssue)throw new ToolError('invalid_params',scopeIssue);
+    const variantKeys = [...new Set(items.map((i) => i.variant_key))];
+    const quotas=JSON.parse(draft.quotas);
+    const errors=validateFrozenDraftItems(items,quotas);
+    if(errors.length) throw new ToolError('invalid_draft','草稿校验未通过：'+errors.join('；'));
+    const validKeys=publishableVariants(items,quotas).map(x=>x.variant);
+    if(!validKeys.length) throw new ToolError('invalid_state','没有满足冻结配额的完整卷面');
+    const named=variantKeys.some(k=>k!=='base');
+    const members=publicationRoster(db,draft.class_id);
+    const eligible=new Set(members.map(m=>m.user_id));
+    if(!eligible.size) throw new ToolError('invalid_params','班级没有有效学生，不能发布空收件人作业');
+
+    let targets;
+    if(recipients!==undefined&&(!Array.isArray(recipients)||!recipients.length))
+      throw new ToolError('invalid_params','显式收件人列表不得为空');
+    if (recipients?.length) {
+      const ids=new Set();
+      for(const r of recipients) {
+        if(!r||typeof r.studentId!=='string'||!r.studentId||ids.has(r.studentId))
+          throw new ToolError('invalid_params','收件人无效或重复');
+        ids.add(r.studentId);
+      }
+      if(named&&recipients.some(r=>typeof r?.variantKey!=='string'))
+        throw new ToolError('invalid_params','有命名变体时必须显式指定每人的完整卷面');
+      targets = recipients.map((r) => ({
+        studentId: r.studentId,
+        variantKey: r.variantKey ?? 'base',
+        support: r.support ?? {},
+      }));
+    } else {
+      if (variantKeys.length > 1) {
+        throw new ToolError('invalid_params', '草稿有多个分层变体，发布时须显式给出每名收件人的变体');
+      }
+      targets = members.map((m) => ({ studentId: m.user_id, variantKey: variantKeys[0] ?? 'base', support: {} }));
+    }
+    for (const t of targets) {
+      if (!eligible.has(t.studentId)) {
+        throw new ToolError('invalid_params', `收件人 ${t.studentId} 不是该班成员`);
+      }
+      if (!validKeys.includes(t.variantKey)) {
+        throw new ToolError('invalid_params', `变体 ${t.variantKey} 不在草稿中或不是满足冻结配额的完整卷面`);
+      }
+    }
+
+    const assignment = { id: randomUUID() };
+    const t = now();
     db.prepare(
       `INSERT INTO assignments (id, class_id, teacher_id, draft_id, title, unit, status, criteria_version_id, due_at, created_at, published_at)
        VALUES (?,?,?,?,?,?, 'published', ?, ?, ?, ?)`,
@@ -104,24 +118,25 @@ function publish(ctx, { draftId, recipients, dueAt }) {
         JSON.stringify(target.support));
     }
     db.prepare("UPDATE drafts SET status = 'published', updated_at = ? WHERE id = ?").run(t, draftId);
+    // Frozen assignment, recipient rows, draft status and local notices form
+    // one outcome: notification failure must not leave a published draft.
+    notifyUsers(db, targets.map((x) => x.studentId), {
+      type: 'assignment_published',
+      title: `新作业：${draft.title}`,
+      body: draft.unit ? `单元：${draft.unit}，去完成吧` : '老师发布了新作业，去完成吧',
+      assignmentId: assignment.id,
+    });
     db.exec('COMMIT');
+    return { assignmentId: assignment.id, recipientCount: targets.length, itemCount: items.length, dueAt: due, frozenCriteriaVersionId: draft.criteria_version_id };
   } catch (e) {
     db.exec('ROLLBACK');
     throw e;
   }
-  // 站内通知（I-36）：发布成功后通知每名收件学生，只发收件人。
-  notifyUsers(db, targets.map((x) => x.studentId), {
-    type: 'assignment_published',
-    title: `新作业：${draft.title}`,
-    body: draft.unit ? `单元：${draft.unit}，去完成吧` : '老师发布了新作业，去完成吧',
-    assignmentId: assignment.id,
-  });
-  return { assignmentId: assignment.id, recipientCount: targets.length, itemCount: items.length, dueAt: due, frozenCriteriaVersionId: draft.criteria_version_id };
 }
 
 function status(ctx, { assignmentId }) {
   const db = ctx.db;
-  const a = loadOwnedAssignment(db, ctx.actor, assignmentId);
+  const a = loadOwnedAssignment(ctx, assignmentId);
   const recipients = db.prepare(
     `SELECT r.student_id, r.variant_key, u.display_name FROM assignment_recipients r
      JOIN users u ON u.id = r.student_id WHERE r.assignment_id = ?`,
@@ -140,7 +155,7 @@ function status(ctx, { assignmentId }) {
 
 function close(ctx, { assignmentId }) {
   const db = ctx.db;
-  loadOwnedAssignment(db, ctx.actor, assignmentId);
+  loadOwnedAssignment(ctx, assignmentId);
   db.prepare("UPDATE assignments SET status = 'closed' WHERE id = ?").run(assignmentId);
   return { assignmentId, status: 'closed' };
 }

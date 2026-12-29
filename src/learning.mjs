@@ -2,7 +2,7 @@
 // 首次正式作答计分，订正不计分；教师范围仅当前班级，学生内部本人查询可跨班。
 import {evaluateMastery} from './classroom-mastery.mjs';
 
-const DIFFICULTY_MAP={基础:'easy',中等:'medium',困难:'hard',easy:'easy',medium:'medium',hard:'hard'};
+import {masteryDifficulty} from './difficulty.mjs';
 const RESULT_MAP={correct:'met',wrong:'gap'};
 
 function learningScope({teacherId=null,classId=null}={}){
@@ -45,7 +45,7 @@ function collectRows(db,{teacherId=null,classId=null,studentId=null,goalId=null}
 }
 function toMasteryRow(r){
   return {
-    difficulty:DIFFICULTY_MAP[r.difficulty]??'',family:r.exam_method??'',
+    difficulty:masteryDifficulty(r.difficulty),family:r.exam_method??'',
     round:1,original:r.text,result:RESULT_MAP[r.verdict]??'unjudged',
     item_key:r.item_id,prompt:r.prompt,assignment_id:r.assignment_id,
     submission_id:r.sequence,position:r.ordinal,submitted_at:r.received_at,
@@ -56,9 +56,17 @@ export function collectGoalRows(db,studentId,goalId,scope={}){
   if(!goalId)return [];
   return collectRows(db,{...scope,studentId,goalId}).map(toMasteryRow);
 }
-function loadGoals(db,goalId){
-  return goalId?db.prepare('SELECT * FROM goals WHERE id=?').all(goalId):
-    db.prepare('SELECT * FROM goals ORDER BY created_at').all();
+// Resolve only goals actually linked to submissions already filtered to the
+// authorized scope. This preserves historical references and scores without
+// listing another teacher's private goal catalogue or reading unrelated goals.
+function loadEvidenceGoals(db,evidence){
+  const ids=[...new Set([...evidence.values()].flatMap(goals=>[...goals.keys()]))];
+  const rows=[];
+  for(let i=0;i<ids.length;i+=500){
+    const chunk=ids.slice(i,i+500);
+    rows.push(...db.prepare('SELECT id,name,unit,created_at,rowid AS sequence FROM goals WHERE id IN ('+chunk.map(()=>'?').join(',')+')').all(...chunk));
+  }
+  return rows.sort((a,b)=>a.created_at.localeCompare(b.created_at)||a.sequence-b.sequence);
 }
 function groupRows(rows){
   const students=new Map();
@@ -85,14 +93,13 @@ function evaluateGoals(goals,evidence){
   return result;
 }
 export function learningForStudent(db,studentId,{goalId=null,teacherId=null,classId=null}={}){
-  const goals=loadGoals(db,goalId);
   const evidence=groupRows(collectRows(db,{teacherId,classId,studentId,goalId}));
-  return evaluateGoals(goals,evidence.get(studentId));
+  return evaluateGoals(loadEvidenceGoals(db,evidence),evidence.get(studentId));
 }
 export function learningForClass(db,{teacherId,classId,goalId=null}){
   if(!teacherId||!classId)throw new Error('Incomplete learning scope');
   const members=db.prepare('SELECT user_id FROM class_members WHERE class_id=?').all(classId);
-  const goals=loadGoals(db,goalId);
   const evidence=groupRows(collectRows(db,{teacherId,classId,goalId}));
+  const goals=loadEvidenceGoals(db,evidence);
   return members.map(s=>({studentId:s.user_id,goals:evaluateGoals(goals,evidence.get(s.user_id))}));
 }

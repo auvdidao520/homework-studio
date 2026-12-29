@@ -16,6 +16,7 @@ async function fixture() {
   const t = A.createUser(db, { role: 'teacher', username: 't1', displayName: '师一', password: 'pw1' });
   const t2 = A.createUser(db, { role: 'teacher', username: 't2', displayName: '师二', password: 'pw2' });
   const cls = A.createClass(db, t.id, '一班');
+  A.importStudents(db,t.id,cls.id,[{username:'history-student',displayName:'Synthetic student',password:'pw'}]);
   // 让 /check 有可解析的已发布作业（空班时 review_summary 会抛错，工具消息不落库）
   const standard = C.createStandard(db, { title: '一元一次方程' });
   const goal = C.createGoal(db, { unit: '一元一次方程', name: '列式求解', kind: 'unit_target', standardId: standard.id });

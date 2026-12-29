@@ -5,10 +5,11 @@
 import { randomUUID } from 'node:crypto';
 import { ToolError } from './tools/dispatch.mjs';
 import { getQuotas } from './config.mjs';
-import { getCurrentCriteria, listGoals } from './criteria.mjs';
+import { getCurrentCriteria, listGoals, canUseGoal, draftScopeIssue } from './criteria.mjs';
 import { isClassTeacher } from './accounts.mjs';
 import {paperItemCounts,variantKeyValid} from './variants.mjs';
 import {searchCuratedBank} from './curated-bank.mjs';
+import {masteryDifficulty} from './difficulty.mjs';
 
 const now = () => new Date().toISOString();
 const normPrompt = (s) => String(s).normalize('NFKC').replace(/\s+/g, '').trim();
@@ -21,14 +22,14 @@ function requireClass(ctx) {
 
 function buildContext(ctx, { unit, mode = 'by_goal' }) {
   const classId = requireClass(ctx);
-  const criteria = getCurrentCriteria(ctx.db, unit);
-  const goals = listGoals(ctx.db, unit);
+  const criteria = getCurrentCriteria(ctx.db, unit,ctx.actor.id);
+  const goals = listGoals(ctx.db, unit,ctx.actor.id);
   // 可复用原题：本班已发布作业的题目快照（只有题面与分类，无学生作答数据）
   const reusableItems = ctx.db.prepare(
     `SELECT ai.prompt, ai.item_type, ai.difficulty, ai.exam_method, ai.hint, ai.goal_id
      FROM assignment_items ai JOIN assignments a ON a.id = ai.assignment_id
-     WHERE a.class_id = ? AND (? = '' OR a.unit = ?) ORDER BY a.published_at DESC LIMIT 200`,
-  ).all(classId, unit, unit);
+     WHERE a.class_id = ? AND a.teacher_id=? AND (? = '' OR a.unit = ?) ORDER BY a.published_at DESC LIMIT 200`,
+  ).all(classId,ctx.actor.id,unit,unit);
   const result = {
     unit, mode,
     criteriaVersion: criteria ? { id: criteria.id, version: criteria.version, content: criteria.content } : null,
@@ -36,7 +37,8 @@ function buildContext(ctx, { unit, mode = 'by_goal' }) {
     quotas: getQuotas(ctx.db, classId),
   };
   // 综合试卷不使用个人学情：不返回任何学生维度数据；原题仅在强化学习模式返回
-  if (mode === 'reinforcement') result.reusableItems = reusableItems;
+  if (mode === 'reinforcement') result.reusableItems = reusableItems.map(row=>({...row,
+    goal_id:canUseGoal(ctx.db,row.goal_id,unit,ctx.actor.id)?row.goal_id:null}));
   return result;
 }
 
@@ -67,6 +69,19 @@ export {MAX_REFERENCE_ANSWER_LENGTH} from './limits.mjs';
 // independent 60-question tiers fit even with no shared base questions.
 export const MAX_DRAFT_ITEMS = 180;
 
+// One classification contract for creation, editing, and publication.
+function classificationErrors(it, label) {
+  const text = value => typeof value === 'string' && value.trim().length > 0;
+  const errors = [];
+  if (!text(it.itemType)) errors.push(label+'缺题型分类');
+  const difficulty=masteryDifficulty(it.difficulty);
+  if (!difficulty) errors.push(label+'难度须为基础、中等、困难或对应英文 easy、medium、hard（不含首尾空格）');
+  if (it.examMethod != null && typeof it.examMethod !== 'string') errors.push(label+'考法须为文字');
+  if (difficulty === 'hard' && !text(it.examMethod))
+    errors.push(label+'为难题，须带考法类别');
+  return errors;
+}
+
 export function validateItems(items, quotas) {
   const errors = [];
   if (!Array.isArray(items) || items.length === 0) return ['题目列表为空'];
@@ -84,9 +99,7 @@ export function validateItems(items, quotas) {
   items.forEach((it, i) => {
     const label = `第 ${i + 1} 题`;
     if (!it.prompt || !String(it.prompt).trim()) errors.push(`${label}题面为空`);
-    if (!it.itemType) errors.push(`${label}缺题型分类`);
-    if (!it.difficulty) errors.push(`${label}缺难度分类`);
-    if (it.difficulty === '困难' && !it.examMethod) errors.push(`${label}为难题，须带考法类别`);
+    errors.push(...classificationErrors(it, label));
     if (it.hint !== undefined && it.hint !== null && (typeof it.hint !== 'string' || it.hint.length > MAX_HINT_LENGTH)) {
       errors.push(`${label}提示须为 ${MAX_HINT_LENGTH} 字以内的文字`);
     }
@@ -96,6 +109,18 @@ export function validateItems(items, quotas) {
     if (key) seen.set(key, i);
   });
   return errors;
+}
+
+// Validate actual frozen storage columns, not caller-supplied classification
+// metadata or mutable class quotas; existing historical rows are never rewritten.
+export function validateFrozenDraftItems(rows, quotas) {
+  if(!Number.isSafeInteger(quotas?.minItems)||!Number.isSafeInteger(quotas?.maxItems)||quotas.minItems<1||quotas.maxItems<quotas.minItems)
+    return ['冻结题量配额无效'];
+  return validateItems(rows.map(it => ({
+    prompt: it.prompt, itemType: it.item_type, difficulty: it.difficulty,
+    examMethod: it.exam_method, variantKey: it.variant_key,
+    hint: it.hint, referenceAnswer: it.reference_answer,
+  })), quotas);
 }
 
 function saveDraft(ctx, { title, unit = '', items, mode = 'by_goal', quotas: quotasOverride }) {
@@ -108,10 +133,10 @@ function saveDraft(ctx, { title, unit = '', items, mode = 'by_goal', quotas: quo
   // goalId 校验（I-41）：不存在的目标在落库前拦下，返回 400 参数错误而非外键 500
   items.forEach((it, i) => {
     if (it.goalId === undefined || it.goalId === null) return;
-    const exists = ctx.db.prepare('SELECT 1 FROM goals WHERE id = ?').get(it.goalId);
-    if (!exists) throw new ToolError('invalid_params', `第 ${i + 1} 题的目标不存在`);
+    if (!canUseGoal(ctx.db,it.goalId,unit,ctx.actor.id))
+      throw new ToolError('invalid_params', `第 ${i + 1} 题的目标不存在、非当前单元或无权使用`);
   });
-  const criteria = unit ? getCurrentCriteria(ctx.db, unit) : null;
+  const criteria = unit ? getCurrentCriteria(ctx.db, unit,ctx.actor.id) : null;
   const draft = { id: randomUUID(), status: 'draft' };
   const t = now();
   ctx.db.exec('BEGIN');
@@ -147,8 +172,10 @@ export function reviseDraftContent(ctx,{draftId,expectedRevision,title,items}) {
   const db=ctx.db;
   const draft=db.prepare('SELECT * FROM drafts WHERE id=?').get(draftId);
   if(!draft) throw new ToolError('not_found','草稿不存在');
-  if(draft.teacher_id!==ctx.actor.id||!isClassTeacher(db,draft.class_id,ctx.actor.id)) throw new ToolError('forbidden','无权编辑此草稿');
+  if(draft.teacher_id!==ctx.actor.id||!isClassTeacher(db,draft.class_id,ctx.actor.id)||(ctx.classId&&draft.class_id!==ctx.classId)) throw new ToolError('forbidden','无权编辑此草稿');
   if(draft.status!=='draft') throw new ToolError('invalid_state','已发布草稿不可修改');
+  const criteriaIssue=draftScopeIssue(db,draft,[],ctx.actor.id);
+  if(criteriaIssue)throw new ToolError('invalid_params',criteriaIssue);
   if(!Number.isSafeInteger(expectedRevision)||expectedRevision!==draft.revision) throw new ToolError('stale_draft','草稿已被其他页面修改，请重新打开后再保存');
   if(typeof title!=='string'||!title.trim()||title.length>120||(!Array.isArray(items)||items.length>MAX_DRAFT_ITEMS)) throw new ToolError('invalid_params','请输入正确的作业标题和题目');
   const oldRows=db.prepare('SELECT * FROM draft_items WHERE draft_id=? ORDER BY ordinal,id').all(draft.id);
@@ -161,11 +188,12 @@ export function reviseDraftContent(ctx,{draftId,expectedRevision,title,items}) {
     for(const [key,limit] of Object.entries({prompt:8000,itemType:80,difficulty:80,variantKey:32,examMethod:500,hint:MAX_HINT_LENGTH,referenceAnswer:MAX_REFERENCE_ANSWER_LENGTH}))
       if(it[key]!==undefined&&(typeof it[key]!=='string'||it[key].length>limit))bad();
     if(!it.variantKey||!variantKeyValid(it.variantKey))bad();
-    if(it.goalId!==undefined&&it.goalId!==null&&it.goalId!=='') {
-      if(typeof it.goalId!=='string'||(ids.get(it.id)?.goal_id!==it.goalId&&!db.prepare('SELECT 1 FROM goals WHERE id=? AND unit=?').get(it.goalId,draft.unit)))bad();
-    }
+    if(it.goalId!==undefined&&it.goalId!==null&&it.goalId!==''&&!canUseGoal(db,it.goalId,draft.unit,ctx.actor.id))
+      throw new ToolError('invalid_params','第 '+(i+1)+' 题的目标不存在、非当前单元或无权使用');
     return {...it,prompt:it.prompt?.trim(),goalId:it.goalId||null};
   });
+  const scopeIssue=draftScopeIssue(db,draft,normalized,ctx.actor.id);
+  if(scopeIssue)throw new ToolError('invalid_params',scopeIssue);
   const errors=validateItems(normalized,JSON.parse(draft.quotas));
   if(errors.length) throw new ToolError('invalid_draft','草稿校验未通过：'+errors.join('；'));
   const time=now();
@@ -189,34 +217,35 @@ export function reviseDraftContent(ctx,{draftId,expectedRevision,title,items}) {
 }
 
 function reviseClassification(ctx, { draftId, itemId, classification }) {
-  const draft = ctx.db.prepare('SELECT * FROM drafts WHERE id = ?').get(draftId);
-  if (!draft) throw new ToolError('not_found', '草稿不存在');
-  if (draft.teacher_id !== ctx.actor.id) throw new ToolError('forbidden', '无权修改他人草稿');
-  if (draft.status !== 'draft') throw new ToolError('invalid_state', '已发布草稿不可改分类');
-  const item = ctx.db.prepare('SELECT * FROM draft_items WHERE id = ? AND draft_id = ?').get(itemId, draftId);
-  if (!item) throw new ToolError('not_found', '题目不存在');
-  const final = {
-    itemType: classification.itemType ?? item.item_type,
-    difficulty: classification.difficulty ?? item.difficulty,
-    examMethod: classification.examMethod ?? item.exam_method,
-  };
   const db=ctx.db,time=now();
-  if(!isClassTeacher(db,draft.class_id,ctx.actor.id))throw new ToolError('forbidden','无权修改此班级草稿');
-  const snapshotRows=db.prepare('SELECT * FROM draft_items WHERE draft_id=? ORDER BY ordinal,id').all(draft.id);
-  db.exec('BEGIN');
-  try{
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const draft = ctx.db.prepare('SELECT * FROM drafts WHERE id = ?').get(draftId);
+    if (!draft) throw new ToolError('not_found', '草稿不存在');
+    if (draft.teacher_id !== ctx.actor.id || !isClassTeacher(db,draft.class_id,ctx.actor.id) || (ctx.classId&&draft.class_id!==ctx.classId))
+      throw new ToolError('forbidden','无权修改此班级草稿');
+    if (draft.status !== 'draft') throw new ToolError('invalid_state', '已发布草稿不可改分类');
+    const item = ctx.db.prepare('SELECT * FROM draft_items WHERE id = ? AND draft_id = ?').get(itemId, draftId);
+    if (!item) throw new ToolError('not_found', '题目不存在');
+    const final = {
+      itemType: classification.itemType ?? item.item_type,
+      difficulty: classification.difficulty ?? item.difficulty,
+      examMethod: classification.examMethod ?? item.exam_method,
+    };
+    const errors=classificationErrors(final,'题目');
+    if(errors.length) throw new ToolError('invalid_draft','草稿校验未通过：'+errors.join('；'));
+    const originalClassification=JSON.parse(item.original_classification);
+    const snapshotRows=db.prepare('SELECT * FROM draft_items WHERE draft_id=? ORDER BY ordinal,id').all(draft.id);
+    const scopeIssue=draftScopeIssue(db,draft,snapshotRows,ctx.actor.id);
+    if(scopeIssue)throw new ToolError('invalid_params',scopeIssue);
     db.prepare('INSERT INTO draft_revisions(draft_id,revision,snapshot,created_at) VALUES(?,?,?,?)')
       .run(draft.id,draft.revision,JSON.stringify({draft,items:snapshotRows}),time);
     db.prepare('UPDATE draft_items SET final_classification = ?, item_type = ?, difficulty = ?, exam_method = ? WHERE id = ?')
       .run(JSON.stringify(final), final.itemType, final.difficulty, final.examMethod, itemId);
     db.prepare('UPDATE drafts SET revision=revision+1,updated_at=? WHERE id=?').run(time,draftId);
     db.exec('COMMIT');
+    return { itemId, originalClassification, finalClassification: final };
   }catch(e){db.exec('ROLLBACK');throw e;}
-  return {
-    itemId,
-    originalClassification: JSON.parse(item.original_classification),
-    finalClassification: final,
-  };
 }
 
 function deleteDraft(ctx, { draftId }) {

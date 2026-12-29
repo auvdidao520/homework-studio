@@ -1,23 +1,28 @@
 // Shared, read-only publication snapshot for both teacher UI and connector proposals.
 import {createHash,randomUUID} from 'node:crypto';
 import {isClassTeacher} from './accounts.mjs';
-import {parseDueAt} from './assign.mjs';
+import {parseDueAt,publicationRoster} from './assign.mjs';
+import {validateFrozenDraftItems} from './build.mjs';
 import {publishableVariants} from './variants.mjs';
+import {draftScopeIssue} from './criteria.mjs';
 
 // Resolve the same publish scope as assign.publish; pass a nonempty explicit list
 // back to that handler so a changed roster cannot silently broaden the operation.
 export function publicationPreview(db,teacher,classId,params) {
   if (typeof params?.draftId!=='string'||!isClassTeacher(db,classId,teacher)) return null;
-  const draft=db.prepare("SELECT id,title,status,updated_at,revision,quotas FROM drafts WHERE id=? AND teacher_id=? AND class_id=?")
+  const draft=db.prepare("SELECT id,title,status,updated_at,revision,quotas,unit,criteria_version_id FROM drafts WHERE id=? AND teacher_id=? AND class_id=?")
     .get(params.draftId ?? '',teacher,classId);
   if (!draft || draft.status!=='draft') return null;
   const items=db.prepare('SELECT * FROM draft_items WHERE draft_id=? ORDER BY ordinal,id').all(draft.id);
+  if(draftScopeIssue(db,draft,items,teacher))return null;
   const variants=[...new Set(items.map(i=>i.variant_key))];
-  const complete=new Map(publishableVariants(items,JSON.parse(draft.quotas)).map(p=>[p.variant,p.count]));
+  const quotas=JSON.parse(draft.quotas);
+  if(validateFrozenDraftItems(items,quotas).length) return null;
+  const complete=new Map(publishableVariants(items,quotas).map(p=>[p.variant,p.count]));
   const valid=[...complete.keys()];
   const named=variants.some(k=>k!=='base');
   const classroom=db.prepare('SELECT name FROM classes WHERE id=?').get(classId);
-  const members=db.prepare('SELECT m.user_id,u.display_name,u.username FROM class_members m JOIN users u ON u.id=m.user_id WHERE m.class_id=? ORDER BY m.user_id').all(classId);
+  const members=publicationRoster(db,classId);
   if (!valid.length || !members.length) return null;
   const given=params.recipients;
   let targets;

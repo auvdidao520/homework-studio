@@ -371,9 +371,9 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
         if (req.method === 'GET' && path === '/api/teacher/criteria') {
           const unit = url.searchParams.get('unit') ?? '';
           return sendJson(res, 200, {
-            current: C.getCurrentCriteria(db, unit),
-            versions: C.listCriteriaVersions(db, unit),
-            goals: C.listGoals(db, unit),
+            current: C.getCurrentCriteria(db, unit,user.id),
+            versions: C.listCriteriaVersions(db, unit,user.id),
+            goals: C.listGoals(db, unit,user.id),
           });
         }
         // ---- 出题页接口（I-25）：题库、配额上下文、草稿全链，复用既有 dispatcher 动作 ----
@@ -480,7 +480,9 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
                 original_classification: JSON.parse(it.original_classification),
                 final_classification: JSON.parse(it.final_classification),
               }));
-            return sendJson(res, 200, {draft,items,publishableVariants:publishableVariants(items,JSON.parse(draft.quotas)),aiRevisionEnabled:bridge.canRevision(user.id,draft.class_id)});
+            const scopeIssue=C.draftScopeIssue(db,draft,items,user.id);
+            const criteriaLocked=!C.canUseCriteria(db,draft.criteria_version_id,draft.unit,user.id);
+            return sendJson(res, 200, {draft,items,scopeIssue,criteriaLocked,publishableVariants:scopeIssue?[]:publishableVariants(items,JSON.parse(draft.quotas)),aiRevisionEnabled:!scopeIssue&&bridge.canRevision(user.id,draft.class_id)});
           }
           if(req.method==='GET'&&action==='recommend-recipients'){
             const recommendation=recommendRecipients(db,user.id,draftId);
@@ -517,6 +519,8 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
             const body=await readJson(req);
             const params=guiPublicationParams(draftId,body);
             if(!params) return sendJson(res,400,{error:'请明确选择学生、变体及提示支持，收件人不能为空'});
+            const scopeIssue=C.draftScopeIssue(db,draft,db.prepare('SELECT goal_id FROM draft_items WHERE draft_id=?').all(draftId),user.id);
+            if(scopeIssue)return sendJson(res,400,{error:scopeIssue});
             const preview=publicationPreview(db,user.id,draft.class_id,params);
             if(action==='preview-publish') return preview
               ? sendJson(res,200,{preview:publicationTickets.issue(user.id,draftId,preview)}) : sendJson(res,400,{error:'草稿、班级名单、变体或截止时间无效'});
@@ -639,19 +643,24 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
         }
         if (req.method === 'POST' && path === '/api/teacher/criteria') {
           const body = await readJson(req);
-          if (!String(body.unit ?? '').trim()) return sendJson(res, 400, { error: '须给出单元名' });
+          if (!body || typeof body !== 'object' || Array.isArray(body) ||
+              Object.keys(body).some(k=>!['unit','content'].includes(k)) ||
+              typeof body.unit!=='string'||!body.unit.trim())
+            return sendJson(res,400,{error:'判据仅允许单元名与内容，归属由当前教师身份决定'});
           const saved = C.saveCriteria(db, {
-            scopeKey: String(body.unit ?? ''), content: body.content ?? {}, createdBy: user.id,
+            scopeKey: body.unit, content: body.content ?? {}, createdBy: user.id,
           });
           return sendJson(res, 200, { criteria: saved });
         }
         if (req.method === 'POST' && path === '/api/teacher/goals') {
           const body = await readJson(req);
-          if (!String(body.unit ?? '').trim()) return sendJson(res, 400, { error: '须给出单元名' });
-          if (!String(body.name ?? '').trim()) return sendJson(res, 400, { error: '须给出目标名称' });
+          if (!body || typeof body !== 'object' || Array.isArray(body) ||
+              Object.keys(body).some(k=>!['unit','name','kind'].includes(k)) ||
+              typeof body.unit!=='string'||!body.unit.trim()||typeof body.name!=='string'||!body.name.trim()||
+              (body.kind!==undefined&&!['unit_target','observation'].includes(body.kind)))
+            return sendJson(res,400,{error:'目标仅允许单元、名称与类型，归属由当前教师身份决定'});
           const goal = C.createGoal(db, {
-            unit: String(body.unit ?? ''), name: String(body.name ?? ''),
-            kind: body.kind === 'observation' ? 'observation' : 'unit_target',
+            unit:body.unit,name:body.name,kind:body.kind??'unit_target',ownerTeacherId:user.id,
           });
           return sendJson(res, 200, { goal });
         }

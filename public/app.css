@@ -556,7 +556,10 @@ body.hs-authenticated #chatView .draft-artifact { background: #fff; border-color
 body.hs-authenticated #chatView .msg.user { background: linear-gradient(145deg,#248bf0,#0871da 75%); box-shadow: 0 4px 8px #1b73ca22; }
 body.hs-authenticated #chatView .chat-wrap { padding-top: 18px; padding-bottom: 24px; }
 body.hs-authenticated #chatView .composer { border: 1px solid #fff; background: linear-gradient(150deg,#ffffffec,#edf5ffed); box-shadow: 0 1px 0 #b9d0e7,0 9px 24px #3c649c1c,inset 0 1px 0 #fff; border-radius: 25px; padding: 12px 14px; transition: box-shadow 180ms ease; }
-body.hs-authenticated #chatView .composer:focus-within { box-shadow: 0 0 0 2px #93c3ff,0 12px 32px #3c649c26; }
+body.hs-authenticated #chatView .composer:focus-within { border-color: #80b5ee; box-shadow: 0 0 0 1px #b2d5fb,0 12px 32px #3c649c26; }
+/* The enclosing composer is the input focus indicator; the nested textarea must not draw a second ring. */
+body.hs-authenticated #chatView .composer textarea:focus { outline: none; }
+@media (forced-colors: active) { body.hs-authenticated #chatView .composer:focus-within { outline:2px solid Highlight; outline-offset:2px; } }
 body.hs-authenticated #chatView .composer #sendBtn { background: linear-gradient(145deg,#3394f3,#0069ce); box-shadow: inset 0 1px 0 #ffffff63,0 3px 8px #2376ca28; }
 body.hs-authenticated #chatView .composer .attach-btn { background: #dceafa; color: #3672a4; }
 body.hs-authenticated #chatView .quick-chips button { background: #ffffffdd; border-color: #d8e6f4; color: #436887; }

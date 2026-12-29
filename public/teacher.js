@@ -12,7 +12,7 @@ const statusById=new Map(),seenMessages=new Set();
 const workflowErrors=new Map();
 const turns=new Map();let currentTurn=null,followMessages=true;
 let scopeReady=false,scopeLoading=false,confirming=false,attachIntent=null,uncertainSend=false;
-let authorizedClasses=[],clarification=null;
+let authorizedClasses=[],clarification=null,agentChat=false;
 const sameView=v=>v===viewEpoch;
 const operationBusy=()=>sending||attaching||confirming;
 const classRecord=id=>authorizedClasses.find(c=>c.id===id);
@@ -60,7 +60,7 @@ async function boot(){
   const shell=await hsInitShell('chat');
   if(!shell.loggedIn){hsRenderLogin($('gate'),boot);return;}
   $('gate').innerHTML='';$('chatView').hidden=false;
-  viewEpoch++;replyCursor=0;waiting=false;loadingReplies=false;sendEpoch=0;scopeReady=false;scopeLoading=true;uncertainSend=false;
+  viewEpoch++;replyCursor=0;waiting=false;loadingReplies=false;sendEpoch=0;scopeReady=false;scopeLoading=true;uncertainSend=false;agentChat=false;
   if(window.hsVikaPoll){clearTimeout(window.hsVikaPoll);window.hsVikaPoll=null;}
   seenMessages.clear();shownExpired.clear();statusById.clear();turns.clear();workflowErrors.clear();lastTurnByConversation.clear();currentTurn=null;
   $('messages').innerHTML='<div class="welcome" id="welcome"><div class="logo">分</div><h2>今天想聊点什么？</h2></div>';
@@ -133,9 +133,10 @@ async function loadHistory(onlyReplies=false,forceFollow=false) {
   const epoch=sendEpoch,view=viewEpoch,cursor=onlyReplies?replyCursor:0;
   loadingReplies=true;
   try {
-    const {messages,pending,expired=[],jobs=[],connected,classes}=await api('/api/teacher/chat/messages?after='+cursor);
+    const {messages,pending,expired=[],jobs=[],connected,classes,agentChat:directMode}=await api('/api/teacher/chat/messages?after='+cursor);
     if(!sameView(view))return false;
     if(epoch===sendEpoch) waiting=pending;
+    agentChat=directMode===true;
     updateTargetOptions(classes);if(!uncertainSend||scopeLoading){$('conversationStatus').textContent='';$('retryChatScope').hidden=true;}
     followMessages=forceFollow||!onlyReplies||nearBottom();
     const animateNew=onlyReplies&&followMessages;
@@ -208,9 +209,9 @@ function scrollBottom(force=false){
 }
 function stampTurn(turn,meta={},orphan=false){
   const general=meta.scope==='general'&&meta.classId===null;
-  if((!general&&!meta.classId)||(turn.classId&&turn.classId!==meta.classId)||(turn.scope==='general'&&!general))return turn;
+  if((!general&&!meta.classId)||(turn.classId&&turn.classId!==meta.classId)||(turn.scope==='general'&&!general&&!agentChat))return turn;
   turn.classId=meta.classId;turn.scope=general?'general':'class';turn.conversationId=meta.conversationId||turn.conversationId;
-  const name=general?'普通对话':meta.className||classRecord(meta.classId)?.name;if(name&&!turn.badge){const badge=document.createElement('span');badge.className='chat-target-badge'+(general?' general':orphan?' orphan':'');badge.textContent=name;turn.root.insertBefore(badge,turn.response);turn.badge=badge;}return turn;
+  const name=general?(agentChat?null:'普通对话'):meta.className||classRecord(meta.classId)?.name;if(name&&!turn.badge){const badge=document.createElement('span');badge.className='chat-target-badge'+(general?' general':orphan?' orphan':'');badge.textContent=name;turn.root.insertBefore(badge,turn.response);turn.badge=badge;}return turn;
 }
 function newTurn(id=null,meta={}) {
   $('welcome')?.remove();
@@ -388,11 +389,17 @@ function isClassOnlyAnswer(content){
 async function send(){
   let submittedInput=$('input').value,content=submittedInput.trim();
   if(!scopeReady||!content||operationBusy()||uncertainSend)return;
-  if(barePublish(content)){showClarification({status:'needs_draft',message:'请在具体草稿卡片中查看并确认发布，不能仅凭这一句选择最近草稿。消息尚未发送。'},submittedInput);$('sendStatus').textContent='发布对象尚未确认';return;}
+  const direct=agentChat;
+  if(!direct&&barePublish(content)){showClarification({status:'needs_draft',message:'请在具体草稿卡片中查看并确认发布，不能仅凭这一句选择最近草稿。消息尚未发送。'},submittedInput);$('sendStatus').textContent='发布对象尚未确认';return;}
   const view=viewEpoch,previous=clarification;
-  const canComplete=previous?.kind==='message'&&previous.route.status==='needs_class'&&submittedInput!==previous.submittedInput&&isClassOnlyAnswer(content);
+  const canComplete=!direct&&previous?.kind==='message'&&previous.route.status==='needs_class'&&submittedInput!==previous.submittedInput&&isClassOnlyAnswer(content);
   let target=null,dispatched=false;clearClarification();sending=true;setComposerBusy(true);$('sendStatus').textContent='正在提交…';
   try{
+    if(direct){
+      // The runtime interprets the original utterance. A browser must not
+      // guess a classroom or distinguish business from ordinary conversation.
+      content=submittedInput;
+    }else{
     const route=await api('/api/teacher/chat/resolve',{method:'POST',body:JSON.stringify({content})});
     if(!sameView(view))return;
     updateTargetOptions(route.classes);
@@ -414,6 +421,7 @@ async function send(){
       return;
     }
     if(target&&!classRecord(target))throw new Error('班级不可用，请重新确认');
+    }
     dispatched=true;
     const data=await api('/api/teacher/chat/messages',{method:'POST',body:JSON.stringify({classId:target,content})});
     if(!sameView(view))return;
@@ -423,7 +431,8 @@ async function send(){
     await syncAfterSend(view);
   }catch(e){
     if(!sameView(view))return;
-    if(e.code==='publication_requires_confirmation'||e.code==='draft_required'||e.code==='publication_target_required'||e.code==='confirmation_required'){showClarification({status:'needs_draft',message:e.message},submittedInput);$('sendStatus').textContent='发布对象尚未确认';}
+    if(direct&&e.status&&e.status<500&&e.code!=='queue_full')$('sendStatus').textContent='消息未提交：'+e.message+'。内容已保留。';
+    else if(e.code==='publication_requires_confirmation'||e.code==='draft_required'||e.code==='publication_target_required'||e.code==='confirmation_required'){showClarification({status:'needs_draft',message:e.message},submittedInput);$('sendStatus').textContent='发布对象尚未确认';}
     else if(e.code==='queue_full')$('sendStatus').textContent='AI 任务队列已满，消息未提交。内容已保留，请稍后重试。';
     else if(e.route){updateTargetOptions(e.route.classes);showClarification({...e.route,message:e.message||e.route.message},submittedInput);$('sendStatus').textContent='消息尚未发送';}
     else{if(dispatched&&(!e.status||e.status>=500)){uncertainSend=true;$('conversationStatus').textContent='发送结果待核实';$('retryChatScope').hidden=false;}$('sendStatus').textContent='发送未确认：'+e.message+'。内容已保留；请先刷新记录核实，再决定是否重试。';}

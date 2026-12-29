@@ -9,7 +9,7 @@ let goals = [];
 let quotas = null, quotaEditor = null;
 let editingDraft = null;
 let draftRows=[],draftGoals=[],draftDirty=false,savingContent=false,aiRevisionEnabled=false;
-let draftListEpoch=0,savingNewDraft=false;
+let draftListEpoch=0,savingNewDraft=false,draftListPage=1,draftListClass=null;
 let detailEpoch=0, selectionEpoch=0, previewState=null, publishing=false, previewing=false;
 
 const sel = (options, value) => options.map((o) =>
@@ -32,7 +32,15 @@ function itemRow(it, i) {
   </div>`;
 }
 
+function updateComposeBadge(){const badge=$('composeSelectedCount');if(badge)badge.textContent=String(editingDraft?draftRows.length:items.length);}
+function switchComposeTab(tab,focus=false){
+  const bank=tab==='bank';
+  for(const [key,on] of [['bank',bank],['editor',!bank]]){const button=$('composeTab-'+key),panel=$('composePanel-'+key);button.setAttribute('aria-selected',String(on));button.tabIndex=on?0:-1;panel.hidden=!on;if(on&&focus)button.focus();}
+  updateComposeBadge();
+  if(bank){const root=$('bankPager');const saved=hsPagerState.get(root);if(saved)hsRenderPager(root,saved.view,saved.onChange);}
+}
 function updateMixStats(rows,countId,mixId,min=null){
+  updateComposeBadge();
   $(countId).textContent='已选 '+rows.length+' 题'+(min===null?'':'（至少 '+min+' 题）');
   $(mixId).innerHTML=DIFFS.map(d=>'<span class="difficulty-pill"><i></i>'+d+' <b>'+rows.filter(r=>r.difficulty===d).length+'</b></span>').join('');
 }
@@ -101,7 +109,7 @@ function renderBank(questions) {
       hsToast('已添加到当前卷面');
     };
   });
-  hsRenderPager($('bankPager'),view,page=>{bankPage=page;renderBank(questions);const pane=$('bankList').closest('.compose-bank');if(pane&&pane.scrollHeight>pane.clientHeight&&getComputedStyle(pane).overflowY==='auto'){pane.scrollTop=0;}else if($('bankList').getBoundingClientRect().top<0){$('bankList').scrollIntoView({block:'start'});}});
+  hsRenderPager($('bankPager'),view,page=>{bankPage=page;renderBank(questions);const pane=$('bankList').closest('.bank-scroll');if(pane&&pane.scrollHeight>pane.clientHeight&&getComputedStyle(pane).overflowY==='auto'){pane.scrollTop=0;}else if($('bankList').getBoundingClientRect().top<0){$('bankList').scrollIntoView({block:'start'});}});
   // 题库管理（I-31）：编辑回填下方表单；删除两步确认（与草稿删除同式）
   $('bankList').querySelectorAll('[data-edit]').forEach((b) => {
     b.onclick = () => fillBankForm(questions.find((x) => x.id === b.dataset.edit));
@@ -168,17 +176,23 @@ async function loadContext() {
 
 async function loadDrafts() {
   const scope=classId,epoch=++draftListEpoch;
+  if(scope!==draftListClass){draftListClass=scope;draftListPage=1;}
   $('draftList').innerHTML='';
-  if (!classId) { $('draftList').innerHTML = '<p class="muted">先在本页选择班级。</p>'; return; }
+  if (!classId) { $('draftList').innerHTML = '<p class="muted">先在本页选择班级。</p>'; hsRenderPager($('draftPager'),hsPageSlice([],1),()=>{});return; }
   const { drafts } = await hsApi(`/api/teacher/drafts?classId=${encodeURIComponent(scope)}`);
   if(epoch!==draftListEpoch||scope!==classId)return;
-  $('draftList').innerHTML = drafts.map((d) => `<div class="card" style="margin-bottom:8px">
+  renderDraftList(drafts);
+}
+function renderDraftList(drafts){
+  const view=hsPageSlice(drafts,draftListPage,8);draftListPage=view.page;
+  $('draftList').innerHTML = view.rows.map((d) => `<div class="card" style="margin-bottom:8px">
       <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
         <div><strong>${hsEsc(d.title)}</strong> <span class="muted">${hsEsc(d.unit || '')} · ${d.item_count} 题</span></div>
         <span class="chip ${d.status === 'draft' ? 'amber' : 'blue'} plain">${d.status === 'draft' ? '草稿' : '已发布'}</span>
       </div>
       ${d.status === 'draft' ? `<div style="margin-top:8px"><button class="secondary" data-open="${d.id}">打开</button> <button class="secondary" data-del="${d.id}">删除</button></div>` : ''}
     </div>`).join('') || '<p class="muted">暂无草稿。</p>';
+  hsRenderPager($('draftPager'),view,page=>{draftListPage=page;renderDraftList(drafts)});
   $('draftList').querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => { $('draftPanel').open=false;return openDraft(b.dataset.open).catch(e=>hsToast('打开草稿失败：'+e.message)); }; });
   // 草稿删除（I-32）：两步确认（首击改文案，再击执行），已发布草稿无删除入口
   $('draftList').querySelectorAll('[data-del]').forEach((b) => {
@@ -215,7 +229,7 @@ function closeDetail() {
   if(savingContent||draftDirty){hsToast('请先保存草稿或放弃未保存的修改');return;}
   detailEpoch++;
   invalidatePublication();
-  editingDraft=null;
+  editingDraft=null;updateComposeBadge();
   $('detailCard').style.display='none';
   $('editorCard').style.display='';
 }
@@ -274,6 +288,11 @@ async function loadRecommendations(){
   finally{if(epoch===recommendationEpoch)$('recommendLoad').disabled=false;}
 }
 
+function renderRecipientPage(page=1){
+  const rows=[...$('recipientList').querySelectorAll('[data-recipient]')],view=hsPageSlice(rows,page,10);
+  const visible=new Set(view.rows);for(const row of rows)row.style.display=visible.has(row)?'flex':'none';
+  hsRenderPager($('composeRecipientPager'),view,renderRecipientPage);
+}
 function renderRecipients(students,variants) {
   const options=variants.map(v=>({key:v.variant,count:v.count}));
   $('recipientList').innerHTML=students.map(st=>`<div class="qrow" data-recipient="${hsEsc(st.id)}" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -286,6 +305,7 @@ function renderRecipients(students,variants) {
     row.querySelector('[data-variant]').value=options.length===1?options[0].key:'';
     for(const control of row.querySelectorAll('input,select')) control.onchange=invalidatePublication;
   }
+  renderRecipientPage();
   resetRecommendation();
   $('selectAllRecipients').onclick=()=>{for(const row of $('recipientList').querySelectorAll('[data-recipient]')) row.querySelector('[data-selected]').checked=true;invalidatePublication();};
   $('clearRecipients').onclick=()=>{for(const row of $('recipientList').querySelectorAll('[data-recipient]')) row.querySelector('[data-selected]').checked=false;invalidatePublication();};
@@ -440,18 +460,14 @@ async function openDraft(id) {
   $('editorCard').style.display = 'none';
   $('detailCard').style.display = '';
   $('detailTitle').textContent = draft.title;
-  renderDraftRows();renderTierPreview(publishableVariants);
+  renderDraftRows();renderTierPreview(publishableVariants);switchComposeTab('editor');
 }
 
 function renderCompose() {
-  $('composeRoot').innerHTML = `<div class="compose-toolbar card"><div class="toolbar-heading"><strong>题库筛选</strong><span id="bankCount" class="muted"></span></div><div class="toolbar-filters"><select id="bankUnit"><option value="">全部单元</option></select>
+  $('composeRoot').innerHTML = `<div class="compose-segment" role="tablist" aria-label="出题功能"><button type="button" id="composeTab-bank" role="tab" aria-controls="composePanel-bank" aria-selected="true">题库</button><button type="button" id="composeTab-editor" role="tab" aria-controls="composePanel-editor" aria-selected="false" tabindex="-1">组卷 <span id="composeSelectedCount" class="segment-count">0</span></button></div><div class="compose-cols"><section id="composePanel-bank" class="compose-bank" role="tabpanel" aria-labelledby="composeTab-bank"><div class="bank-scroll"><div class="bank-heading"><h2>题库 <span id="bankCount" class="muted"></span></h2></div><div class="bank-filter-panel"><div class="toolbar-filters"><select id="bankUnit"><option value="">全部单元</option></select>
           <select id="bankDiff"><option value="">全部难度</option>${DIFFS.map((d) => `<option>${d}</option>`).join('')}</select>
           <input id="bankQ" placeholder="关键词" aria-label="题目搜索">
-        </div><div class="toolbar-tools"><details class="toolbar-disclosure" id="draftPanel"><summary>草稿记录</summary><div class="toolbar-pop"><h3>草稿与发布记录</h3><div id="draftList"></div></div></details><details class="toolbar-disclosure quota-settings" id="quotaSettings">
-          <summary>配额设置</summary>
-          <div class="toolbar-pop"><h3>班级默认出题配额</h3><div id="quotaRoot"></div></div>
-        </details>
-        </div></div><div class="compose-cols"><section class="compose-bank" aria-label="题库主区"><div class="bank-heading"><div><h2>题库</h2><p class="muted">选择题目并加入当前卷面</p></div></div><details class="bank-form card" id="bankForm"><summary>＋ 新增个人题目 / 编辑题目</summary><div class="bank-form-body">
+        </div></div><details class="bank-form card" id="bankForm"><summary>＋ 新增个人题目 / 编辑题目</summary><div class="bank-form-body">
           <h4 style="margin:0 0 8px;font-size:14px" id="bankFormTitle">新增题目</h4>
           <input id="bankFUnit" placeholder="单元（如 函数与极限）" style="width:100%;margin-bottom:6px">
           <textarea id="bankFPrompt" placeholder="题面" style="width:100%;min-height:52px"></textarea>
@@ -467,12 +483,12 @@ function renderCompose() {
             <button class="secondary" id="bankFCancel" style="display:none">取消编辑</button>
           </div>
           <div class="muted" id="bankFMsg" style="margin-top:6px"></div>
-        </div></details><div id="bankList"></div><div id="bankPager" class="roster-pager bank-pager" aria-label="题库分页"></div></section><aside class="compose-editor" aria-label="组卷编辑区"><div class="card compose-editor-card" id="editorCard">
-<div class="editor-title"><span>组卷编辑器</span><span class="editor-badge">新草稿</span></div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <input id="titleIn" placeholder="作业标题" style="flex:2;min-width:180px">
-            <input id="unitIn" placeholder="单元（如 函数与极限）" style="flex:1;min-width:140px">
-          </div>
+        </div></details><div id="bankList"></div></div><div id="bankPager" class="roster-pager bank-pager" aria-label="题库分页"></div></section><section id="composePanel-editor" class="compose-editor" role="tabpanel" aria-labelledby="composeTab-editor" hidden><div class="editor-toolbar"><h2>卷面编辑</h2><div class="toolbar-tools"><details class="toolbar-disclosure" id="draftPanel"><summary>草稿记录</summary><div class="toolbar-pop"><h3>草稿与发布记录</h3><div id="draftList"></div><div id="draftPager" class="roster-pager" aria-label="草稿分页"></div></div></details><details class="toolbar-disclosure quota-settings" id="quotaSettings">
+          <summary>配额设置</summary>
+          <div class="toolbar-pop"><h3>班级默认出题配额</h3><div id="quotaRoot"></div></div>
+        </details>
+        </div></div><div class="card compose-editor-card" id="editorCard">
+<div class="editor-title"><span>卷面信息</span><span class="editor-badge">新草稿</span></div><div class="editor-fields"><label>作业标题<input id="titleIn" placeholder="输入作业标题"></label><label>教学单元<input id="unitIn" placeholder="输入单元名称"></label></div>
           <div class="editor-unit-actions"><button class="ghost small" id="criteriaBtn" type="button" title="新标签打开，保留当前组卷内容">评价规则与目标 →</button></div>
 <div class="editor-stats"><strong id="countLine"></strong><div id="difficultyStats" class="difficulty-stats"></div></div>
 <div id="itemsBox" class="editor-items"></div>
@@ -511,7 +527,7 @@ function renderCompose() {
             <p id="recommendStatus" class="muted" role="status"></p>
             <button id="recommendLoad" class="secondary small">获取分层建议</button>
           </div>
-          <div id="recipientList"></div>
+          <div id="recipientList"></div><div id="composeRecipientPager" class="roster-pager" aria-label="收件人分页"></div>
           <div class="editor-actions">
             <button id="publishBtn">预览发布</button>
             <button class="secondary" id="backBtn">返回</button>
@@ -524,7 +540,8 @@ function renderCompose() {
             </div>
           </div>
         </div>
-        </aside></div>`;
+        </section></div>`;
+    for(const key of ['bank','editor']){const button=$('composeTab-'+key);button.onclick=()=>switchComposeTab(key);button.onkeydown=e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();switchComposeTab(e.key==='Home'?'bank':e.key==='End'?'editor':key==='bank'?'editor':'bank',true);}};}
     $('bankFSave').onclick = async () => {
       const body = {
         unit: $('bankFUnit').value.trim(), prompt: $('bankFPrompt').value,
@@ -668,7 +685,7 @@ async function boot() {
   }});
   $('wrap').hidden = false;
   renderCompose();
-  if(new URLSearchParams(location.search||'').get('settings')==='quota') $('quotaSettings').open=true;
+  if(new URLSearchParams(location.search||'').get('settings')==='quota'){switchComposeTab('editor');$('quotaSettings').open=true;}
   if(draftId) {
     if(!/^[\w-]+$/.test(draftId)) hsToast('草稿链接无效。');
     else {await openDraft(draftId).catch(e=>hsToast('打开草稿失败：'+e.message));const proposalId=new URLSearchParams(location.search||'').get('revisionProposalId');if(proposalId&&/^[\w-]+$/.test(proposalId)&&editingDraft?.id===draftId)await loadRevisionProposal(proposalId).catch(e=>hsToast('打开提案失败：'+e.message));}

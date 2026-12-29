@@ -47,7 +47,7 @@
 .bank-tags,.bank-actions { display:flex; flex-wrap:wrap;align-items:center;gap:6px; }
 .bank-tags .chip { max-width:100%;white-space:normal; }
  .bank-pager { clear:both; margin:12px 0 2px; }
-@media(min-width:1100px) and (min-height:560px){.bank-pager:not([hidden]){position:sticky;bottom:0;z-index:3;background:#f6fafff2;border:1px solid #dce7f4;border-radius:12px;box-shadow:0 -3px 12px #315b8610;}}
+@media(min-width:1100px) and (min-height:560px){.compose-bank{display:flex;flex-direction:column;overflow:hidden;} .bank-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding-right:4px;} .bank-pager:not([hidden]){flex:none;background:#f6faff;border:1px solid #dce7f4;border-radius:12px;margin-top:8px;}}
 .bank-actions button { padding:6px 10px; font-size:12px; }
 .bank-actions [data-add] { color:var(--accent-dark); background:var(--accent-soft);font-weight:600; }
 .compose-editor-card { border:1px solid #d8e5f2; border-radius:16px; padding:16px; background:#fff; box-shadow:0 6px 20px #305d8510; }
@@ -86,6 +86,33 @@
 @media(max-width:900px){ .compose-cols{grid-template-columns:minmax(0,1fr)}.compose-toolbar{flex-wrap:wrap;}.toolbar-filters{flex-basis:100%;flex-wrap:wrap}.toolbar-filters #bankQ{min-width:120px}.toolbar-tools{margin-left:0}.toolbar-pop{left:0;right:auto;width:min(410px,calc(100vw - 64px))}.compose-editor{order:-1}.editor-actions{position:static} }
 @media(max-width:500px){.page#wrap{padding:12px 10px 28px}.compose-toolbar{padding:10px}.toolbar-filters select{max-width:none;flex:1}.toolbar-filters #bankQ{flex-basis:100%}.compose-editor-card{padding:12px} }
 
+.bank-heading h2,.editor-toolbar h2 {font-size:20px;font-weight:650;color:#294761;margin:0;}
+.bank-heading h2 span{font-size:13px;font-weight:400;margin-left:10px;}
+.bank-heading,.editor-toolbar {min-height:38px;display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 10px;}
+.bank-filter-panel {padding:0 0 12px;}
+.bank-filter-panel .toolbar-filters {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.3fr);gap:8px;}
+.bank-filter-panel select,.bank-filter-panel #bankQ {width:100%;min-width:0;max-width:none;}
+.editor-toolbar .toolbar-tools{margin:0;gap:5px;}
+.editor-toolbar .toolbar-disclosure>summary{padding:6px 8px;font-size:12px;}
+.editor-toolbar .toolbar-pop {right:0;left:auto;max-width:min(410px,85vw);}
+.editor-fields{display:grid;gap:10px;}
+.editor-fields label{display:grid;gap:5px;color:#52708e;font-size:12px;}
+.editor-fields input{width:100%;min-width:0;}
+.bank-prompt{font-weight:450;}
+@media(max-width:500px){.bank-filter-panel .toolbar-filters{grid-template-columns:1fr 1fr}.bank-filter-panel #bankQ{grid-column:1/-1}.editor-toolbar h2{font-size:18px}.editor-toolbar .toolbar-pop{max-width:calc(100vw - 48px);}.editor-toolbar .toolbar-disclosure:first-child .toolbar-pop{right:-84px;}}
+
+/* Two workspaces, not competing columns. Keep both DOMs mounted so edits survive navigation. */
+.compose-cols{display:block;min-height:0;}
+.compose-cols>[hidden]{display:none!important;}
+.compose-segment{align-self:flex-start;display:inline-flex;gap:4px;padding:4px;border:1px solid #d6e5f5;border-radius:14px;background:#e7f0fb;}
+.compose-segment button{min-width:116px;min-height:42px;border:0;border-radius:10px;background:transparent;color:#496b8b;font-weight:600;padding:8px 15px;}
+.compose-segment button[aria-selected="true"]{background:#fff;color:#0b63bd;box-shadow:0 2px 8px #285f9820;}
+.segment-count{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 6px;background:#dbeaff;color:#1b62a7;border-radius:99px;font-size:11px;}
+.compose-editor{max-width:960px;margin:0 auto;}
+.compose-editor .editor-fields{grid-template-columns:1fr 1fr;}
+.bank-filter-panel .toolbar-filters{grid-template-columns:minmax(120px,1fr) minmax(120px,1fr) minmax(200px,1.5fr);}
+#bankList{columns:17rem 4;}
+@media(max-width:500px){.compose-editor .editor-fields{grid-template-columns:1fr}.bank-filter-panel .toolbar-filters{grid-template-columns:1fr 1fr}.compose-segment{align-self:stretch}.compose-segment button{flex:1;min-width:0}.compose-editor{width:100%;}}
 </style>
 </head>
 <body>

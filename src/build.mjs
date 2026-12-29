@@ -61,7 +61,8 @@ function buildPlan(ctx, { mode, quotas: quotasOverride, tierPlan }) {
 }
 
 export const MAX_HINT_LENGTH = 2000;
-export const MAX_REFERENCE_ANSWER_LENGTH = 8000;
+import {MAX_REFERENCE_ANSWER_LENGTH} from './limits.mjs';
+export {MAX_REFERENCE_ANSWER_LENGTH} from './limits.mjs';
 // Storage is not the size of any student's paper. Up to three entirely
 // independent 60-question tiers fit even with no shared base questions.
 export const MAX_DRAFT_ITEMS = 180;

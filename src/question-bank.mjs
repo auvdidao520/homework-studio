@@ -4,6 +4,7 @@
 // 题目，导入时会按内置提示补填（I-28），已有提示不被覆盖。
 import { randomUUID } from 'node:crypto';
 import { ToolError } from './tools/dispatch.mjs';
+import {MAX_REFERENCE_ANSWER_LENGTH} from './limits.mjs';
 import { PYTHON_NESTED_LOOP_SEED } from './python-question-seed.mjs';
 export { PYTHON_BANK_UNIT, PYTHON_BANK_SOURCE, PYTHON_NESTED_LOOP_SEED } from './python-question-seed.mjs';
 
@@ -55,13 +56,13 @@ export const QUESTION_BANK_SEED = [
 
 export function importQuestionBank(db, items = QUESTION_BANK_SEED) {
   const existing = new Map(
-    db.prepare('SELECT prompt, hint FROM question_bank').all()
+    db.prepare('SELECT prompt, hint FROM question_bank WHERE owner_teacher_id IS NULL').all()
       .map((r) => [normPrompt(r.prompt), r.hint ?? '']),
   );
   const insert = db.prepare(
     'INSERT INTO question_bank (id, unit, prompt, item_type, difficulty, exam_method, hint, created_at) VALUES (?,?,?,?,?,?,?,?)',
   );
-  const backfill = db.prepare('UPDATE question_bank SET hint = ? WHERE prompt = ?');
+  const backfill = db.prepare("UPDATE question_bank SET hint = ? WHERE prompt = ? AND owner_teacher_id IS NULL AND reference_answer = ''");
   let added = 0;
   let backfilled = 0;
   db.exec('BEGIN');
@@ -94,7 +95,7 @@ export function importQuestionBank(db, items = QUESTION_BANK_SEED) {
 export function importPythonQuestionBank(db) {
   db.exec('BEGIN IMMEDIATE');
   try {
-    const existing = new Set(db.prepare('SELECT prompt FROM question_bank').all().map(r=>normPrompt(r.prompt)));
+    const existing = new Set(db.prepare('SELECT prompt FROM question_bank WHERE owner_teacher_id IS NULL').all().map(r=>normPrompt(r.prompt)));
     const insert = db.prepare('INSERT INTO question_bank (id,unit,prompt,item_type,difficulty,exam_method,hint,created_at,reference_answer,source,concept) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
     let added = 0;
     for (const q of PYTHON_NESTED_LOOP_SEED) {
@@ -113,6 +114,8 @@ export function importPythonQuestionBank(db) {
 // 去重口径与导入一致：按归一化题面判重，重复题面不允许第二条。
 // 删除只删题库行；已发布作业的题目是快照（assignment_items），不受影响。
 function validateQuestion(q) {
+  if(q?.referenceAnswer!==undefined&&(typeof q.referenceAnswer!=='string'||q.referenceAnswer.length>MAX_REFERENCE_ANSWER_LENGTH))
+    throw new ToolError('invalid_params',`参考答案须为 ${MAX_REFERENCE_ANSWER_LENGTH} 字以内的文字`);
   const clean = {
     unit: String(q?.unit ?? '').trim(),
     prompt: String(q?.prompt ?? '').trim(),
@@ -131,55 +134,72 @@ function validateQuestion(q) {
   return clean;
 }
 
-function assertPromptUnique(db, prompt, excludeId = null) {
-  const key = normPrompt(prompt);
-  const rows = db.prepare('SELECT id, prompt FROM question_bank').all();
-  const dup = rows.find((r) => r.id !== excludeId && normPrompt(r.prompt) === key);
-  if (dup) throw new ToolError('invalid_params', '题库已有相同题面');
-}
 
+export function isCuratedSeed(row) {
+  return !row.owner_teacher_id && row.source===PYTHON_NESTED_LOOP_SEED[0].source &&
+    PYTHON_NESTED_LOOP_SEED.some(s=>s.unit===row.unit&&s.prompt===row.prompt&&s.itemType===row.item_type&&s.difficulty===row.difficulty&&
+      (s.examMethod??null)===row.exam_method&&(s.hint??'')===row.hint&&(s.referenceAnswer??'')===row.reference_answer&&s.concept===row.concept);
+}
+function publicLegacy(row) {return !row.owner_teacher_id&&!row.reference_answer&&!row.source;}
+function canRead(row,teacherId) {
+  return !!row&&(row.owner_teacher_id?row.owner_teacher_id===teacherId:publicLegacy(row)||isCuratedSeed(row));
+}
+function canEdit(row,teacherId) {
+  return !!row&&(row.owner_teacher_id?row.owner_teacher_id===teacherId:publicLegacy(row));
+}
+function visibleRows(db,teacherId) {
+  return db.prepare('SELECT * FROM question_bank WHERE owner_teacher_id IS NULL OR owner_teacher_id=? ORDER BY unit,difficulty,prompt')
+    .all(teacherId??null).filter(row=>canRead(row,teacherId));
+}
+function requireTeacher(db,teacherId) {
+  if(typeof teacherId!=='string'||!db.prepare("SELECT 1 FROM users WHERE id=? AND role='teacher'").get(teacherId))
+    throw new ToolError('forbidden','仅教师可以管理个人题库');
+}
+function assertPromptUnique(db,teacherId,prompt,excludeId=null) {
+  if(visibleRows(db,teacherId).some(r=>r.id!==excludeId&&normPrompt(r.prompt)===normPrompt(prompt)))
+    throw new ToolError('invalid_params','题库已有相同题面');
+}
 function rowToQuestion(r) {
   return {
-    id: r.id, unit: r.unit, prompt: r.prompt,
-    itemType: r.item_type, difficulty: r.difficulty, examMethod: r.exam_method,
-    hint: r.hint ?? '',
-    referenceAnswer:r.reference_answer??'',source:r.source??'',concept:r.concept??'',
+    id:r.id,unit:r.unit,prompt:r.prompt,itemType:r.item_type,difficulty:r.difficulty,examMethod:r.exam_method,
+    hint:r.hint??'',referenceAnswer:r.reference_answer??'',source:r.source??'',concept:r.concept??'',
+    personal:!!r.owner_teacher_id,editable:!isCuratedSeed(r),
   };
 }
-
-export function createQuestion(db, q) {
-  const clean = validateQuestion(q);
-  assertPromptUnique(db, clean.prompt);
-  const id = randomUUID();
-  db.prepare(
-    'INSERT INTO question_bank (id, unit, prompt, item_type, difficulty, exam_method, hint, created_at, reference_answer) VALUES (?,?,?,?,?,?,?,?,?)',
-  ).run(id, clean.unit, clean.prompt, clean.itemType, clean.difficulty, clean.examMethod, clean.hint, now(), clean.referenceAnswer);
-  return rowToQuestion(db.prepare('SELECT * FROM question_bank WHERE id = ?').get(id));
+export function createQuestion(db,q,teacherId) {
+  requireTeacher(db,teacherId);
+  const clean=validateQuestion(q);
+  assertPromptUnique(db,teacherId,clean.prompt);
+  const id=randomUUID();
+  db.prepare('INSERT INTO question_bank (id,unit,prompt,item_type,difficulty,exam_method,hint,created_at,reference_answer,owner_teacher_id) VALUES (?,?,?,?,?,?,?,?,?,?)')
+    .run(id,clean.unit,clean.prompt,clean.itemType,clean.difficulty,clean.examMethod,clean.hint,now(),clean.referenceAnswer,teacherId);
+  return rowToQuestion(db.prepare('SELECT * FROM question_bank WHERE id=?').get(id));
 }
 
-export function updateQuestion(db, id, q) {
-  const row = db.prepare('SELECT * FROM question_bank WHERE id = ?').get(id);
-  if (!row) throw new ToolError('not_found', '题目不存在');
-  const clean = validateQuestion(q);
-  assertPromptUnique(db, clean.prompt, id);
-  db.prepare(
-    "UPDATE question_bank SET unit = ?, prompt = ?, item_type = ?, difficulty = ?, exam_method = ?, hint = ?, reference_answer = ?, source = '', concept = '' WHERE id = ?",
-  ).run(clean.unit, clean.prompt, clean.itemType, clean.difficulty, clean.examMethod, clean.hint,
-    q?.referenceAnswer===undefined && row.prompt===clean.prompt ? row.reference_answer : clean.referenceAnswer, id);
-  return rowToQuestion(db.prepare('SELECT * FROM question_bank WHERE id = ?').get(id));
+export function updateQuestion(db,id,q,teacherId) {
+  requireTeacher(db,teacherId);
+  const row=db.prepare('SELECT * FROM question_bank WHERE id=?').get(id);
+  if(!canRead(row,teacherId)) throw new ToolError('not_found','题目不存在');
+  if(!canEdit(row,teacherId)) throw new ToolError('forbidden','合成公共素材不可编辑，请在草稿中改编');
+  const clean=validateQuestion(q);
+  // Historical public entries remain editable, but reference answers must
+  // not be introduced to public shared storage by a teacher.
+  if(!row.owner_teacher_id&&clean.referenceAnswer)
+    throw new ToolError('forbidden','公共题的私人参考答案请在个人题目或草稿中录入');
+  if(normPrompt(clean.prompt)!==normPrompt(row.prompt))assertPromptUnique(db,teacherId,clean.prompt,id);
+  db.prepare("UPDATE question_bank SET unit=?,prompt=?,item_type=?,difficulty=?,exam_method=?,hint=?,reference_answer=?,source='',concept='' WHERE id=?")
+    .run(clean.unit,clean.prompt,clean.itemType,clean.difficulty,clean.examMethod,clean.hint,
+      q.referenceAnswer===undefined&&row.prompt===clean.prompt?row.reference_answer:clean.referenceAnswer,id);
+  return rowToQuestion(db.prepare('SELECT * FROM question_bank WHERE id=?').get(id));
 }
-
-export function deleteQuestion(db, id) {
-  const row = db.prepare('SELECT id FROM question_bank WHERE id = ?').get(id);
-  if (!row) throw new ToolError('not_found', '题目不存在');
-  db.prepare('DELETE FROM question_bank WHERE id = ?').run(id);
-  return { deleted: id };
+export function deleteQuestion(db,id,teacherId) {
+  requireTeacher(db,teacherId);
+  const row=db.prepare('SELECT * FROM question_bank WHERE id=?').get(id);
+  if(!canRead(row,teacherId)) throw new ToolError('not_found','题目不存在');
+  if(!canEdit(row,teacherId)) throw new ToolError('forbidden','合成公共素材不可删除');
+  db.prepare('DELETE FROM question_bank WHERE id=?').run(id);
+  return {deleted:id};
 }
-
-export function listQuestionBank(db, { unit, difficulty, q } = {}) {
-  let rows = db.prepare('SELECT * FROM question_bank ORDER BY unit, difficulty, prompt').all();
-  if (unit) rows = rows.filter((r) => r.unit === unit);
-  if (difficulty) rows = rows.filter((r) => r.difficulty === difficulty);
-  if (q) rows = rows.filter((r) => r.prompt.includes(q));
-  return rows.map(rowToQuestion);
+export function listQuestionBank(db,{unit,difficulty,q}={},teacherId=null) {
+  return visibleRows(db,teacherId).filter(r=>(!unit||r.unit===unit)&&(!difficulty||r.difficulty===difficulty)&&(!q||r.prompt.includes(q))).map(rowToQuestion);
 }

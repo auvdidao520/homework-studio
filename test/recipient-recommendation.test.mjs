@@ -5,7 +5,7 @@ import * as A from '../src/accounts.mjs';
 import {createDispatcher} from '../src/tools/dispatch.mjs';
 import {buildHandlers} from '../src/build.mjs';
 import {assignHandlers} from '../src/assign.mjs';
-import {gradingHandlers} from '../src/grading.mjs';
+import {gradingHandlers,getEffectiveJudgment} from '../src/grading.mjs';
 import {submitAnswers} from '../src/submissions.mjs';
 import {setQuotas} from '../src/config.mjs';
 import {recommendRecipients} from '../src/recipient-recommendation.mjs';
@@ -134,4 +134,90 @@ test('local suggestions use judged same-unit paper, omit raw answers, never publ
  assert.ok(studentPaper.items.every(i=>i.prompt.startsWith('Tier C')));
  assert.equal(db.prepare('SELECT count(*) n FROM submissions WHERE assignment_id=?').get(pub.assignmentId).n,4);
  assert.equal(db.prepare('SELECT count(*) n FROM judgments').get().n,31);
+});
+
+test('batch evidence: 500 synthetic students, exact latest and judgment semantics, constant query count',()=>{
+  const db=openDb(':memory:');
+  try{
+    const teacher=A.createUser(db,{role:'teacher',username:'benchmark','displayName':'Synthetic',password:'pw'});
+    const cls=A.createClass(db,teacher.id,'Synthetic class');
+    const n=500,time='2026-01-01T00:00:00Z',unit='Synthetic loops';
+    const addUser=db.prepare("INSERT INTO users(id,role,username,display_name,password_hash,created_at) VALUES(?,'student',?,?,?,?)");
+    const addMember=db.prepare('INSERT INTO class_members(class_id,user_id) VALUES(?,?)');
+    const addRecipient=db.prepare("INSERT INTO assignment_recipients(id,assignment_id,student_id,variant_key) VALUES(?,'history',?,?)");
+    const addSub=db.prepare("INSERT INTO submissions(id,assignment_id,student_id,kind,received_at) VALUES(?,'history',?,?,?)");
+    const addAnswer=db.prepare('INSERT INTO answers(id,submission_id,assignment_item_id,text,created_at) VALUES(?,?,?,?,?)');
+    const addJudgment=db.prepare('INSERT INTO judgments(id,answer_id,source,verdict,superseded,created_at) VALUES(?,?,?,?,?,?)');
+    db.prepare("INSERT INTO assignments(id,class_id,teacher_id,title,unit,created_at,published_at) VALUES('history',?,?,?,?,?,?)").run(cls.id,teacher.id,'Prior exercise',unit,time,time);
+    const addItem=db.prepare("INSERT INTO assignment_items(id,assignment_id,ordinal,variant_key,prompt) VALUES(?,'history',?,?,?)");
+    for(let i=0;i<4;i++)addItem.run('base-'+i,i,'base','Base '+i);
+    for(let i=0;i<4;i++){addItem.run('low-'+i,4+i,'low','Low '+i);addItem.run('high-'+i,4+i,'high','High '+i);}
+    db.exec('BEGIN');
+    for(let s=0;s<n;s++){
+      const id='s-'+s,variant=s%2?'high':'low';
+      addUser.run(id,id,'Synthetic '+s,'unused synthetic',time);
+      addMember.run(cls.id,id);
+      if(s===0)continue;
+      addRecipient.run('r-'+s,id,variant);
+      if(s===1)continue;
+      // Same timestamp deliberately; newest rowid wins.
+      addSub.run('old-'+s,id,'initial',time);addSub.run('new-'+s,id,'revision',time);
+      for(let i=0;i<8;i++){
+        const item=(i<4?'base-':variant+'-')+(i%4),answer='new-'+s+'-'+i;
+        const text=s%11===0&&i===1?'\u00a0\u3000\ufeff':s%13===0&&i===2?'\u0000':s%19===0&&i===3?'prefix\u0000suffix':'synthetic raw';
+        addAnswer.run('old-'+s+'-'+i,'old-'+s,item,'old synthetic',time);
+        addJudgment.run('old-j-'+s+'-'+i,'old-'+s+'-'+i,'teacher','wrong',0,time);
+        if(s%17===0&&i===0)continue; // missing answer
+        addAnswer.run(answer,'new-'+s,item,text,time);
+        addJudgment.run('auto-early-'+answer,answer,'auto','wrong',0,time);
+        addJudgment.run('auto-late-'+answer,answer,'auto','correct',0,time);
+        addJudgment.run('auto-sup-'+answer,answer,'auto','partial',1,time);
+        if(s%3===0){
+          addJudgment.run('teacher-early-'+answer,answer,'teacher','wrong',0,time);
+          addJudgment.run('teacher-late-'+answer,answer,'teacher','partial',1,time);
+        }else if(s%5===0){
+          addJudgment.run('teacher-'+answer,answer,'teacher','unjudgeable',0,time);
+        }
+      }
+    }
+    db.exec('COMMIT');
+    setQuotas(db,cls.id,{total:8,minItems:8,maxItems:8});
+    const d=createDispatcher({db,handlers:[buildHandlers()]});
+    const draftId=d.dispatch(teacher,'homework_build','save_draft',{title:'Next',unit,items:[
+      ...['L','M','H'].flatMap((variantKey,k)=>Array.from({length:8},(_,i)=>({prompt:variantKey+i,itemType:'解答',difficulty:['基础','中等','困难'][k],examMethod:k===2?'综合应用':undefined,variantKey})))
+    ]},{classId:cls.id}).draftId;
+    // Baseline uses the previous per-person/per-answer reads and the actual
+    // existing grading resolution. Comparison checks returned evidence, not just scores.
+    const startSlow=performance.now();
+    const slow=new Map();
+    for(let s=0;s<n;s++){
+      const studentId='s-'+s;
+      const recipient=db.prepare("SELECT variant_key FROM assignment_recipients WHERE assignment_id='history' AND student_id=?").get(studentId);
+      const latest=db.prepare("SELECT id FROM submissions WHERE assignment_id='history' AND student_id=? ORDER BY received_at DESC,rowid DESC LIMIT 1").get(studentId);
+      if(!recipient||!latest){slow.set(studentId,null);continue;}
+      const assigned=db.prepare("SELECT id FROM assignment_items WHERE assignment_id='history' AND (variant_key='base' OR variant_key=?)").all(recipient.variant_key);
+      const e={correct:0,partial:0,wrong:0,unjudged:0,total:assigned.length};
+      for(const item of assigned){
+        const a=db.prepare('SELECT id,text,instr(text,char(0)) AS has_nul FROM answers WHERE submission_id=? AND assignment_item_id=?').get(latest.id,item.id);
+        const verdict=a?.has_nul===0&&a.text?.trim()?getEffectiveJudgment(db,a.id)?.verdict:null;
+        if(['correct','partial','wrong'].includes(verdict))e[verdict]++;else e.unjudged++;
+      }
+      slow.set(studentId,e);
+    }
+    const baselineMs=performance.now()-startSlow;
+    let calls=0;
+    const counted={prepare(sql){const statement=db.prepare(sql);return {all(...params){calls++;return statement.all(...params);},get(...params){calls++;return statement.get(...params);}};}};
+    const startFast=performance.now();
+    const result=recommendRecipients(counted,teacher.id,draftId);
+    const elapsed=performance.now()-startFast;
+    assert.equal(result.recommendations.length,n);
+    for(const r of result.recommendations){
+      assert.deepEqual(r.evidence,slow.get(r.studentId),r.studentId);
+      const e=r.evidence,rate=e?(e.correct+e.partial*.5)/e.total:null;
+      assert.equal(r.variantKey,e&&e.total>=3&&e.unjudged===0?(rate<.5?'L':rate>=.8?'H':'M'):null,r.studentId);
+    }
+    assert.ok(calls<=8,'database statement count is constant: '+calls);
+    assert.ok(!JSON.stringify(result).includes('synthetic raw'));
+    console.log('500-student synthetic benchmark: prior loop '+baselineMs.toFixed(1)+' ms, batch '+elapsed.toFixed(1)+' ms, '+calls+' SQL statements');
+  }finally{db.close();}
 });

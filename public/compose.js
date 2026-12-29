@@ -62,12 +62,11 @@ async function loadBank() {
         <span class="chip plain">${hsEsc(q.unit)}</span><span class="chip plain">${hsEsc(q.itemType)}</span>
         <span class="chip plain">${hsEsc(q.difficulty)}</span>
         ${q.examMethod ? `<span class="chip plain">${hsEsc(q.examMethod)}</span>` : ''}
-        ${q.source ? '<span class="chip blue">合成教学题</span>' : ''}
+        ${q.source ? '<span class="chip blue">合成教学题 · 公共</span>' : q.personal?'<span class="chip plain">个人题库</span>':'<span class="chip plain">公共素材</span>'}
       </div>
       <div class="bank-actions">
         <button class="secondary" data-add="${q.id}">添加</button>
-        <button class="secondary" data-edit="${q.id}">编辑</button>
-        <button class="secondary" data-delbank="${q.id}">删除</button>
+        ${q.editable===false ? '' : `<button class="secondary" data-edit="${q.id}">编辑</button><button class="secondary" data-delbank="${q.id}">删除</button>`}
       </div>
     </div>`).join('') || '<p class="muted">题库无匹配题目。</p>';
   $('bankList').querySelectorAll('[data-add]').forEach((b) => {
@@ -114,13 +113,17 @@ function fillBankForm(q) {
   $('bankFExam').value = q.examMethod || '';
   $('bankFHint').value = q.hint || '';
   $('bankFAnswer').value = q.referenceAnswer || '';
+  $('bankFAnswer').disabled=q.personal===false;
+  $('bankFAnswer').placeholder=q.personal===false?'公共素材的私人答案可在草稿中录入':'教师参考答案（本人可见）';
   $('bankFCancel').style.display = '';
   $('bankFPrompt').focus();
 }
 
 function clearBankForm() {
   bankEditing = null;
-  $('bankFormTitle').textContent = '新增题目';
+  $('bankFormTitle').textContent = '新增个人题目';
+  $('bankFAnswer').disabled=false;
+  $('bankFAnswer').placeholder='教师参考答案（本人可见）';
   for (const id of ['bankFUnit', 'bankFPrompt', 'bankFExam', 'bankFHint', 'bankFAnswer']) $(id).value = '';
   $('bankFType').value = '计算';
   $('bankFDiff').value = '基础';

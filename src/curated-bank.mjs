@@ -1,6 +1,6 @@
 import {ToolError} from './tools/dispatch.mjs';
 import {isClassTeacher} from './accounts.mjs';
-import {PYTHON_NESTED_LOOP_SEED,PYTHON_BANK_SOURCE as SOURCE,PYTHON_BANK_UNIT as SEED_UNIT} from './question-bank.mjs';
+import {PYTHON_NESTED_LOOP_SEED,PYTHON_BANK_SOURCE as SOURCE,PYTHON_BANK_UNIT as SEED_UNIT,isCuratedSeed} from './question-bank.mjs';
 
 const DIFFICULTIES=['基础','中等','困难'];
 const CONCEPTS=[...new Set(PYTHON_NESTED_LOOP_SEED.map(s=>s.concept))];
@@ -12,10 +12,8 @@ function validFilter(v,allowed) {
 // Teacher-authored or edited rows aren't trusted even if a DB marker is present.
 export function trustedBankRows(db,unit) {
   if(unit!==SEED_UNIT) return [];
-  const rows=db.prepare('SELECT id,unit,prompt,item_type,difficulty,exam_method,hint,reference_answer,concept FROM question_bank WHERE unit=? AND source=? ORDER BY difficulty,prompt,id LIMIT 25').all(unit,SOURCE);
-  return rows.filter(row=>PYTHON_NESTED_LOOP_SEED.some(s=>
-    s.unit===row.unit&&s.prompt===row.prompt&&s.itemType===row.item_type&&s.difficulty===row.difficulty&&
-    (s.examMethod??null)===row.exam_method&&(s.hint??'')===row.hint&&(s.referenceAnswer??'')===row.reference_answer&&s.concept===row.concept))
+  const rows=db.prepare('SELECT * FROM question_bank WHERE unit=? AND source=? AND owner_teacher_id IS NULL ORDER BY difficulty,prompt,id LIMIT 25').all(unit,SOURCE);
+  return rows.filter(isCuratedSeed)
     .slice(0,24);
 }
 

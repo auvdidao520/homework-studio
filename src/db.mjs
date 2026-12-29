@@ -291,6 +291,18 @@ export const MIGRATIONS = [
       ALTER TABLE question_bank ADD COLUMN source TEXT NOT NULL DEFAULT '';
       ALTER TABLE question_bank ADD COLUMN concept TEXT NOT NULL DEFAULT '';`,
   },
+  {
+    version:12,name:'private-teacher-bank-ownership',
+    sql:`ALTER TABLE question_bank ADD COLUMN owner_teacher_id TEXT REFERENCES users(id);
+    CREATE INDEX question_bank_owner ON question_bank(owner_teacher_id);`,
+  },
+  {
+    version:13,name:'recipient-recommendation-indices',
+    sql:`CREATE INDEX idx_rec_source ON assignments(teacher_id,class_id,unit,published_at);
+    CREATE INDEX idx_rec_submission ON submissions(assignment_id,student_id,received_at);
+    CREATE INDEX idx_rec_items ON assignment_items(assignment_id,variant_key);
+    CREATE INDEX idx_rec_judgment ON judgments(answer_id,source,created_at,superseded);`,
+  },
 ];
 
 export function openDb(path) {

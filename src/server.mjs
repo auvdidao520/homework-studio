@@ -308,23 +308,23 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
               unit: url.searchParams.get('unit') || undefined,
               difficulty: url.searchParams.get('difficulty') || undefined,
               q: url.searchParams.get('q') || undefined,
-            }),
-            units: [...new Set(listQuestionBank(db).map((x) => x.unit))],
+            },user.id),
+            units: [...new Set(listQuestionBank(db,{},user.id).map((x) => x.unit))],
           });
         }
         if (req.method === 'POST' && path === '/api/teacher/question-bank') {
           // 题库界面管理（I-31）：新增题目，校验与去重在数据层（与导入同口径）
           const body = await readJson(req);
-          return sendJson(res, 200, { question: createQuestion(db, body) });
+          return sendJson(res, 200, { question: createQuestion(db, body,user.id) });
         }
         const bankMatch = /^\/api\/teacher\/question-bank\/([\w-]+)$/.exec(path);
         if (bankMatch && req.method === 'PUT') {
           const body = await readJson(req);
-          return sendJson(res, 200, { question: updateQuestion(db, bankMatch[1], body) });
+          return sendJson(res, 200, { question: updateQuestion(db, bankMatch[1], body,user.id) });
         }
         if (bankMatch && req.method === 'DELETE') {
           // 只删题库行；已发布作业的题目快照不受影响
-          return sendJson(res, 200, deleteQuestion(db, bankMatch[1]));
+          return sendJson(res, 200, deleteQuestion(db, bankMatch[1],user.id));
         }
         if (req.method === 'GET' && path === '/api/teacher/build-context') {
           const classId = url.searchParams.get('classId');

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {createUser} from '../src/accounts.mjs';
 import {openDb,migrate,MIGRATIONS} from '../src/db.mjs';
 import {importQuestionBank,importPythonQuestionBank,listQuestionBank,createQuestion,updateQuestion,PYTHON_NESTED_LOOP_SEED,PYTHON_BANK_UNIT,PYTHON_BANK_SOURCE} from '../src/question-bank.mjs';
 
@@ -31,20 +32,24 @@ test('Python 教学素材：新增24道、三级各8道、全部带教师答案�
 test('重名与编辑：原有题目不被覆盖，用户输入不能伪造可信来源',()=>{
   const db=openDb(':memory:');
   const seed=PYTHON_NESTED_LOOP_SEED[0];
-  const original=createQuestion(db,{...seed,hint:'',referenceAnswer:'私有示例答案'});
+  const teacher=createUser(db,{role:'teacher',username:'owner',displayName:'Owner',password:'pw'});
+  const other=createUser(db,{role:'teacher',username:'other',displayName:'Other',password:'pw'});
+  const original=createQuestion(db,{...seed,hint:'',referenceAnswer:'私有示例答案'},teacher.id);
   assert.equal(original.source,'');
   assert.equal(original.concept,'');
-  assert.equal(importPythonQuestionBank(db).added,23);
-  assert.deepEqual(listQuestionBank(db).find(r=>r.id===original.id),original);
-  const trusted=listQuestionBank(db).find(r=>r.source===PYTHON_BANK_SOURCE);
-  const edited=updateQuestion(db,trusted.id,{...trusted,prompt:trusted.prompt+' (改编)'});
-  assert.equal(edited.source,'');
-  assert.equal(edited.concept,'');
-  assert.equal(edited.referenceAnswer,trusted.referenceAnswer);
+  assert.equal(importPythonQuestionBank(db).added,24,'private row must not suppress public seed');
+  assert.deepEqual(listQuestionBank(db,{},teacher.id).find(r=>r.id===original.id),original);
+  assert.equal(listQuestionBank(db,{},other.id).some(r=>r.id===original.id),false);
+  const trusted=listQuestionBank(db,{},other.id).find(r=>r.source===PYTHON_BANK_SOURCE);
+  assert.ok(trusted.referenceAnswer);
+  assert.equal(trusted.editable,false);
+  assert.throws(()=>updateQuestion(db,trusted.id,{...trusted,prompt:trusted.prompt+' (改编)'},teacher.id),/公共素材/);
+  const edited=updateQuestion(db,original.id,{...original,referenceAnswer:'新的私有示例答案'},teacher.id);
+  assert.equal(edited.referenceAnswer,'新的私有示例答案');
   db.close();
 });
 
-test('v10 升级为 v11：原始题面、提示与 ID 保持，默认安全字段为空',()=>{
+test('v10 升级至最新迁移：原始题面、提示与 ID 保持，默认安全字段为空',()=>{
   const db=new DatabaseSync(':memory:');
   db.exec('CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at TEXT NOT NULL)');
   for(const m of MIGRATIONS.filter(m=>m.version<=10)){
@@ -52,7 +57,7 @@ test('v10 升级为 v11：原始题面、提示与 ID 保持，默认安全字�
   }
   db.prepare('INSERT INTO question_bank(id,unit,prompt,item_type,difficulty,hint,created_at) VALUES (?,?,?,?,?,?,?)').run('old','unit','旧题','解答','基础','旧提示','old');
   migrate(db);migrate(db);
-  assert.deepEqual({...db.prepare('SELECT id,prompt,hint,reference_answer,source,concept FROM question_bank WHERE id=?').get('old')},{id:'old',prompt:'旧题',hint:'旧提示',reference_answer:'',source:'',concept:''});
+  assert.deepEqual({...db.prepare('SELECT id,prompt,hint,reference_answer,source,concept,owner_teacher_id FROM question_bank WHERE id=?').get('old')},{id:'old',prompt:'旧题',hint:'旧提示',reference_answer:'',source:'',concept:'',owner_teacher_id:null});
   assert.equal(db.prepare('PRAGMA quick_check').get().quick_check,'ok');
   db.close();
 });
@@ -91,4 +96,22 @@ test('强化题库参考答案：以独立枚举复核二维矩阵、组合计�
   assert.ok(row('困难','分行输出').referenceAnswer.includes(JSON.stringify(rotated).replaceAll('"',"'")));
   const original=[[1,2,3],[4,5,6],[7,8,9]],transposed=arr(3).map(j=>arr(3).map(i=>original[i][j]));
   assert.ok(row('困难','range边界').referenceAnswer.includes(JSON.stringify(transposed)));
+});
+
+test('v11 的无主私人答案保留但不可访问；公共无答案旧题仍共享',()=>{
+  const db=new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at TEXT NOT NULL)');
+  for(const m of MIGRATIONS.filter(m=>m.version<=11)){
+    db.exec(m.sql);db.prepare('INSERT INTO schema_migrations VALUES(?,?,?)').run(m.version,m.name,'old');
+  }
+  const insert=db.prepare('INSERT INTO question_bank(id,unit,prompt,item_type,difficulty,hint,created_at,reference_answer) VALUES (?,?,?,?,?,?,?,?)');
+  insert.run('unknown','unit','旧私人答案题','解答','基础','','old','SECRET-ORPHAN');
+  insert.run('legacy','unit','旧公共题','解答','基础','','old','');
+  migrate(db);
+  const teacher=createUser(db,{role:'teacher',username:'teacher',displayName:'Teacher',password:'pw'});
+  const visible=listQuestionBank(db,{},teacher.id);
+  assert.deepEqual(visible.map(r=>r.id),['legacy']);
+  assert.equal(db.prepare('SELECT reference_answer FROM question_bank WHERE id=?').get('unknown').reference_answer,'SECRET-ORPHAN');
+  assert.throws(()=>updateQuestion(db,'unknown',{unit:'unit',prompt:'overwrite',itemType:'解答',difficulty:'基础'},teacher.id),/不存在/);
+  db.close();
 });

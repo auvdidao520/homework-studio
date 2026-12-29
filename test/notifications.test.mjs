@@ -98,7 +98,7 @@ test('N3 批改完成事件：自动判断与教师手判各通知学生一次�
     submitAnswers(fx.db, fx.s1.id, pub.assignmentId, { [itemIds[0]]: '答案甲', [itemIds[1]]: '答案乙' });
     const answers = fx.db.prepare(
       `SELECT an.id FROM answers an JOIN submissions s ON s.id = an.submission_id
-       WHERE s.assignment_id = ? AND s.student_id = ? ORDER BY an.created_at`,
+       WHERE s.assignment_id = ? AND s.student_id = ? ORDER BY an.created_at,an.rowid`,
     ).all(pub.assignmentId, fx.s1.id);
     assert.equal(answers.length, 2);
     // 自动判断落库 → 一条

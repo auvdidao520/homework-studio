@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { openDb } from '../src/db.mjs';
 import * as A from '../src/accounts.mjs';
 import * as C from '../src/criteria.mjs';
-import { importQuestionBank, listQuestionBank } from '../src/question-bank.mjs';
+import { importQuestionBank, listQuestionBank, importPythonQuestionBank } from '../src/question-bank.mjs';
 import { createAppServer } from '../src/server.mjs';
 
 async function fixture() {
@@ -152,4 +152,46 @@ test('BA6 题库管理接口：未登录不可写', async () => {
     const res = await call(fx.base, 'POST', '/api/teacher/question-bank', null, NEW_Q);
     assert.equal(res.status, 401);
   } finally { fx.server.close(); }
+});
+
+test('private teacher bank answers and prompts are scoped, public seeds remain readable, length is enforced',async()=>{
+  const fx=await fixture();
+  try{
+    A.createUser(fx.db,{role:'teacher',username:'t2',displayName:'Second',password:'pw2'});
+    const auth=await call(fx.base,'POST','/api/login',null,{username:'t2',password:'pw2'});
+    const other=auth.data.token;
+    const created=await call(fx.base,'POST','/api/teacher/question-bank',fx.tokT,{...NEW_Q,referenceAnswer:'PRIVATE-TEACHER-ANSWER',ownerTeacherId:'forged'});
+    assert.equal(created.status,200);
+    const id=created.data.question.id;
+    const own=await call(fx.base,'GET','/api/teacher/question-bank',fx.tokT);
+    assert.equal(own.data.questions.find(q=>q.id===id).referenceAnswer,'PRIVATE-TEACHER-ANSWER');
+    assert.equal(own.data.questions.find(q=>q.id===id).personal,true);
+    const foreign=await call(fx.base,'GET','/api/teacher/question-bank',other);
+    assert.equal(foreign.data.questions.some(q=>q.id===id),false);
+    assert.doesNotMatch(JSON.stringify(foreign.data),/PRIVATE-TEACHER-ANSWER/);
+    assert.equal((await call(fx.base,'PUT','/api/teacher/question-bank/'+id,other,{...NEW_Q,referenceAnswer:'foreign'})).status,400);
+    assert.equal((await call(fx.base,'DELETE','/api/teacher/question-bank/'+id,other)).status,400);
+    assert.equal(fx.db.prepare('SELECT reference_answer FROM question_bank WHERE id=?').get(id).reference_answer,'PRIVATE-TEACHER-ANSWER');
+    // Both teachers may make an identical private prompt; no existence oracle.
+    const otherMade=await call(fx.base,'POST','/api/teacher/question-bank',other,{...NEW_Q,referenceAnswer:'OTHER'});
+    assert.equal(otherMade.status,200);
+    assert.notEqual(otherMade.data.question.id,id);
+    const tooLong='a'.repeat(8001);
+    assert.equal((await call(fx.base,'POST','/api/teacher/question-bank',other,{...NEW_Q,prompt:'long',referenceAnswer:tooLong})).status,400);
+    assert.equal((await call(fx.base,'PUT','/api/teacher/question-bank/'+id,fx.tokT,{...NEW_Q,referenceAnswer:tooLong})).status,400);
+    assert.equal((await call(fx.base,'POST','/api/teacher/question-bank',other,{...NEW_Q,prompt:'wrong type',referenceAnswer:{nested:'secret'}})).status,400);
+    const max=await call(fx.base,'PUT','/api/teacher/question-bank/'+id,fx.tokT,{...NEW_Q,referenceAnswer:'a'.repeat(8000)});
+    assert.equal(max.status,200);
+    assert.equal(max.data.question.referenceAnswer.length,8000);
+    const legacy=foreign.data.questions[0];
+    assert.equal(legacy.personal,false);
+    assert.equal((await call(fx.base,'PUT','/api/teacher/question-bank/'+legacy.id,other,{...legacy,referenceAnswer:'private into public'})).status,400);
+    assert.equal(fx.db.prepare('SELECT reference_answer FROM question_bank WHERE id=?').get(legacy.id).reference_answer,'');
+    importPythonQuestionBank(fx.db);
+    const pub=(await call(fx.base,'GET','/api/teacher/question-bank?unit='+encodeURIComponent('Python 嵌套循环'),other)).data.questions;
+    assert.equal(pub.length,24);
+    assert.ok(pub.every(q=>q.referenceAnswer&&q.editable===false&&!q.personal));
+    assert.equal((await call(fx.base,'PUT','/api/teacher/question-bank/'+pub[0].id,other,{...pub[0],referenceAnswer:'tampered'})).status,400);
+    assert.equal((await call(fx.base,'DELETE','/api/teacher/question-bank/'+pub[0].id,other)).status,400);
+  }finally{fx.server.close();}
 });

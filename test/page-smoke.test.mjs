@@ -480,15 +480,20 @@ test('S4 作业页启动：已发布作业列表就绪', async () => {
   } finally { fx.server.close(); }
 });
 
-test('S5 班级页启动：新建卡＋班级行＋学生详情就绪', async () => {
+test('S5 班级页启动：独立班级与学生视图、创建入口和名单就绪', async () => {
   const fx = await fixture();
   try {
     const { $ } = await runPage(fx, {
       page: 'classes', scripts: TEACHER_SCRIPTS('classes'),
-      ready: ({ $ }) => $('classList').textContent.includes('新建班级')
+      ready: ({ $ }) => $('createClassOpen').textContent.includes('新建班级')
         && $('detail').textContent.includes('学生甲'),
     });
-    assert.ok($('detail').textContent.includes('一班'));
+    assert.ok($('classList').textContent.includes('一班'));
+    assert.equal($('classPanelStudent').hidden,true);
+    $('classTabStudent').onclick();
+    assert.equal($('classPanelClass').hidden,true);
+    assert.equal($('classPanelStudent').hidden,false);
+    assert.ok($('studentClassSelect').textContent.includes('一班'));
   } finally { fx.server.close(); }
 });
 

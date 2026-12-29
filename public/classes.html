@@ -5,6 +5,26 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>homework-studio · 班级管理</title>
 <link rel="stylesheet" href="/app.css">
+<style>
+#wrap.page{max-width:none;padding:18px 18px 28px;}
+.class-segment{display:inline-flex;gap:4px;padding:4px;background:#e7f0fb;border:1px solid #d6e5f5;border-radius:14px;margin-bottom:16px;}
+.class-segment button{min-width:110px;min-height:42px;padding:8px 15px;border:0;border-radius:10px;background:transparent;color:#496b8b;font-weight:600;}
+.class-segment button[aria-selected="true"]{background:#fff;color:#0b63bd;box-shadow:0 2px 8px #285f9820;}
+.class-panel[hidden]{display:none!important;}
+.class-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;flex-wrap:wrap;}
+.class-toolbar h2{margin:0;font-size:20px;color:#294761;} .class-toolbar h2 span{font-weight:400;font-size:13px;margin-left:7px;}
+.class-rows{display:grid;gap:10px;} .class-rows .class-row{width:100%;text-align:left;background:#fff;border:1px solid #dce7f3;color:#294761;padding:14px 18px;border-radius:13px;box-shadow:0 3px 12px #315d820b;cursor:pointer;}
+.class-row:hover{border-color:#8db9e9;background:#f6faff;} .class-row[aria-current="true"]{border-color:#a6cef6;}
+.class-row .title{font-size:16px;} .class-go{font-size:13px;color:#276eb3;white-space:nowrap;}
+.class-select-wrap{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap;} .class-select-wrap select{min-width:150px;width:auto;max-width:100%;} .class-select-wrap label{font-size:12px;color:#66829d;white-space:nowrap;}
+#detail .card{border-color:#dce7f3;} #detail .tbl th:last-child,#detail .tbl td:last-child{text-align:right;}
+.class-dialog{width:min(480px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto;border:1px solid #d8e6f5;background:#fff;color:#294761;border-radius:18px;padding:20px;box-shadow:0 22px 60px #284b7738;}
+.class-dialog::backdrop{background:#254b7130;backdrop-filter:blur(2px);} .class-dialog h2{margin:0;font-size:19px;}
+.dialog-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;} .dialog-head button{min-width:44px;min-height:44px;font-size:22px;line-height:1;}
+.dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px;} .dialog-status{min-height:1.5em;margin:8px 0 0;color:#55728c;font-size:13px;}
+.class-dialog textarea{width:100%;min-height:132px;}
+@media(max-width:560px){#wrap.page{padding:12px 10px 24px}.class-segment{display:flex}.class-segment button{flex:1;min-width:0}.class-toolbar{gap:8px}.class-toolbar h2{font-size:18px}.class-select-wrap{flex-basis:100%}.class-select-wrap select{flex:1;width:auto;min-width:0}.class-dialog{padding:16px}.class-row{padding:12px!important}.class-go{font-size:12px}}
+</style>
 </head>
 <body>
 <div class="shell">
@@ -20,12 +40,27 @@
       <div class="page-head">
         <div><h1>班级管理</h1></div>
       </div>
-      <div class="list-detail">
-        <div class="grid" id="classList"></div>
-        <div class="detail-col" id="detail">
-          <div class="empty"><div class="big">选一个班级看名单</div>左侧点开任意班级：学生名单、批量导入、重置密码。</div>
-        </div>
-      </div>
+      <div class="class-segment" role="tablist" aria-label="班级管理功能"><button id="classTabClass" role="tab" type="button" aria-selected="true" aria-controls="classPanelClass">班级</button><button id="classTabStudent" role="tab" type="button" aria-selected="false" tabindex="-1" aria-controls="classPanelStudent">学生</button></div>
+      <section class="class-panel" id="classPanelClass" role="tabpanel" aria-labelledby="classTabClass">
+        <div class="class-toolbar"><h2>班级列表 <span id="classTotal" class="muted"></span></h2><button type="button" id="createClassOpen">＋ 新建班级</button></div>
+        <div id="classList"></div>
+      </section>
+      <section class="class-panel" id="classPanelStudent" role="tabpanel" aria-labelledby="classTabStudent" hidden>
+        <div class="class-toolbar"><div class="class-select-wrap"><label for="studentClassSelect">当前班级</label><select id="studentClassSelect" aria-label="当前班级"></select><span id="studentTotal" class="muted"></span></div><button type="button" id="importOpen" disabled>＋ 批量导入学生</button></div>
+        <div id="detail"><div class="empty"><div class="big">选择班级查看学生</div>通过上方班级选择器查看学生名单。</div></div>
+      </section>
+      <dialog id="createClassDialog" class="class-dialog" aria-labelledby="createDialogTitle">
+        <div class="dialog-head"><h2 id="createDialogTitle">新建班级</h2><button type="button" class="ghost" id="createClassClose" aria-label="关闭">×</button></div>
+        <div class="field"><label>班级名称<input id="newClassName" placeholder="例如：高一（3）班" maxlength="40"></label></div>
+        <p class="error dialog-status" id="createErr" role="status"></p>
+        <div class="dialog-actions"><button type="button" class="secondary" id="createClassCancel">取消</button><button type="button" id="createClassBtn">创建班级</button></div>
+      </dialog>
+      <dialog id="importDialog" class="class-dialog" aria-labelledby="importDialogTitle">
+        <div class="dialog-head"><h2 id="importDialogTitle">批量导入学生</h2><button type="button" id="importClose" class="ghost" aria-label="关闭">×</button></div>
+        <p id="importClassInfo" class="muted"></p><p class="muted">每行一位学生：<code>姓名 用户名 密码</code>（空格分隔）</p>
+        <div class="field"><label>学生清单<textarea id="importText" rows="5" autocomplete="off" placeholder="张三 zhangsan 123456&#10;李四 lisi 123456"></textarea></label></div>
+        <p class="dialog-status" id="importMsg" role="status"></p><div class="dialog-actions"><button type="button" id="importCancel" class="secondary">取消</button><button type="button" id="importBtn">导入</button></div>
+      </dialog>
     </div>
   </div>
 </div>

@@ -43,7 +43,7 @@ function syncBankSelection(){
   const list=$('bankList');if(!list)return;
   for(const b of list.querySelectorAll('[data-add]')){
     const q=visibleBankQuestions.find(q=>q.id===b.dataset.add);if(!q)continue;
-    const selected=bankAlreadySelected(q);b.disabled=selected;b.textContent=selected?'✓ 已选':'添加';b.setAttribute('aria-label',selected?'已选入当前卷面':'加入当前卷面');
+    const selected=bankAlreadySelected(q);b.disabled=selected||savingNewDraft;b.textContent=selected?'✓ 已选':'添加';b.setAttribute('aria-label',selected?'已选入当前卷面':'加入当前卷面');
     b.classList.toggle('bank-added',selected);
   }
 }
@@ -58,12 +58,12 @@ function renderSelectionSummary(){
   const rows=currentRows(),root=$('bankSelectedList');
   $('bankSelectedTitle').textContent='已选题目 · '+rows.length;
   root.innerHTML=rows.map((row,i)=>'<article class="selection-row"><div class="selection-copy"><span class="selection-index">'+(i+1).toString().padStart(2,'0')+'</span><div><p>'+hsEsc(row.prompt||'（未填写题面）')+'</p><small>'+hsEsc(row.difficulty||'未分类')+' · '+hsEsc(row.itemType||'题目')+'</small></div></div><button type="button" class="ghost small" data-remove-selected="'+i+'" aria-label="移除第 '+(i+1)+' 题">移除</button></article>').join('')||'<p class="muted selection-empty">还未选择题目。在题库中点击添加即可。</p>';
-  for(const button of root.querySelectorAll('[data-remove-selected]'))button.onclick=()=>{
+  for(const button of root.querySelectorAll('[data-remove-selected]')){button.disabled=savingNewDraft;button.onclick=()=>{
     if(savingContent||savingNewDraft||publishing||previewing)return;
     const i=Number(button.dataset.removeSelected);currentRows().splice(i,1);
     if(editingDraft){markDraftDirty();renderDraftRows();}else renderItems();
     const remain=root.querySelectorAll('[data-remove-selected]');(remain[Math.min(i,remain.length-1)]||$('bankSelectedClose')).focus();
-  };
+  };}
   const counts=$('bankSelectedMix');
   counts.textContent=DIFFS.map(d=>d+' '+rows.filter(r=>r.difficulty===d).length).join(' · ');
 }
@@ -79,6 +79,12 @@ function updateMixStats(rows,countId,mixId,min=null){
   $(countId).textContent='已选 '+rows.length+' 题'+(min===null?'':'（至少 '+min+' 题）');
   $(mixId).innerHTML=DIFFS.map(d=>'<span class="difficulty-pill"><i></i>'+d+' <b>'+rows.filter(r=>r.difficulty===d).length+'</b></span>').join('');
 }
+function setNewDraftBusy(busy){
+  savingNewDraft=busy;
+  for(const control of $('editorCard').querySelectorAll('button,input,textarea,select'))control.disabled=busy;
+  const classPicker=$('taskClassSelect');if(classPicker)classPicker.disabled=busy;
+  syncBankSelection();if($('bankSelectedDialog')?.open)renderSelectionSummary();
+}
 function renderItems() {
   $('itemsBox').innerHTML = items.map(itemRow).join('') || '<p class="muted">还没有题目：从左侧题库添加，或手编一题。</p>';
   const min = quotas?.minItems ?? 8;
@@ -86,10 +92,12 @@ function renderItems() {
   $('itemsBox').querySelectorAll('.qrow').forEach((row) => {
     const i = Number(row.dataset.i);
     row.querySelectorAll('[data-f]').forEach((el) => {
-      el.onchange = () => { items[i][el.dataset.f] = el.value; updateMixStats(items,'countLine','difficultyStats',quotas?.minItems??8); };
+      el.oninput = () => { if(!savingNewDraft)items[i][el.dataset.f]=el.value; };
+      el.onchange = () => { if(savingNewDraft)return;items[i][el.dataset.f]=el.value;updateMixStats(items,'countLine','difficultyStats',quotas?.minItems??8); };
     });
-    row.querySelector('[data-act="del"]').onclick = () => { items.splice(i, 1); renderItems(); };
+    row.querySelector('[data-act="del"]').onclick = () => { if(savingNewDraft)return;items.splice(i, 1); renderItems(); };
   });
+  if(savingNewDraft)setNewDraftBusy(true);
 }
 
 function renderBankPrompt(value,preview=false) {
@@ -482,17 +490,18 @@ async function saveDraftContent() {
 }
 
 async function openDraft(id) {
+  if(savingNewDraft){hsToast('请等待新草稿保存完成');return;}
   if(publishing||savingContent) return;
   if(draftDirty){hsToast('请先保存草稿或放弃未保存的修改');return;}
   const epoch=++detailEpoch;
   invalidatePublication();
   editingDraft=null;
   const {draft,items:rows,publishableVariants,aiRevisionEnabled:enabled}=await hsApi(`/api/teacher/drafts/${id}`);
-  if(epoch!==detailEpoch) return;
+  if(epoch!==detailEpoch||savingNewDraft) return;
   if(draft.class_id!==classId) throw new Error('此草稿不属于所选班级，请选择草稿所在班级。');
   if(draft.status!=='draft') throw new Error('此草稿已发布，请在作业页查看。');
   const {students}=await hsApi(`/api/teacher/classes/${draft.class_id}/students`);
-  if(epoch!==detailEpoch||draft.class_id!==classId) return;
+  if(epoch!==detailEpoch||draft.class_id!==classId||savingNewDraft) return;
   let goalOptions=[];
   if(draft.unit)goalOptions=(await hsApi('/api/teacher/build-context?classId='+encodeURIComponent(classId)+'&unit='+encodeURIComponent(draft.unit))).goals||[];
   if(epoch!==detailEpoch||draft.class_id!==classId)return;
@@ -614,6 +623,7 @@ function renderCompose() {
     };
     $('bankFCancel').onclick = () => { clearBankForm(); $('bankFMsg').textContent = ''; };
     $('addBlank').onclick = () => {
+      if(savingNewDraft)return;
       items.push({ prompt: '', itemType: '计算', difficulty: '基础', examMethod: '', hint: '', variantKey: 'base', goalId: '' });
       renderItems();
     };
@@ -622,7 +632,7 @@ function renderCompose() {
     $('saveDraft').onclick = async () => {
       if(savingNewDraft)return;
       if (!classId) { hsToast('先在本页选择班级'); return; }
-      savingNewDraft=true;$('saveDraft').disabled=true;
+      ++detailEpoch;setNewDraftBusy(true);
       try {
         const out = await hsApi('/api/teacher/drafts', {
           method: 'POST',
@@ -641,7 +651,7 @@ function renderCompose() {
         renderItems();
         loadDrafts();
       } catch (e) { $('saveMsg').textContent = `存草稿失败：${e.message}`; }
-      finally{savingNewDraft=false;$('saveDraft').disabled=false;}
+      finally{setNewDraftBusy(false);}
     };
     $('editDraftTitle').oninput=$('editDraftTitle').onchange=markDraftDirty;
     $('addDraftItem').onclick=()=>{draftRows.push({prompt:'',referenceAnswer:'',hint:'',itemType:'解答',difficulty:'基础',variantKey:'base',goalId:'',examMethod:''});markDraftDirty();renderDraftRows();};
@@ -741,5 +751,5 @@ async function boot() {
   }
 }
 
-window.addEventListener('beforeunload',e=>{if(draftDirty||savingContent){e.preventDefault();e.returnValue='';}});
+window.addEventListener('beforeunload',e=>{if(draftDirty||savingContent||savingNewDraft){e.preventDefault();e.returnValue='';}});
 boot();

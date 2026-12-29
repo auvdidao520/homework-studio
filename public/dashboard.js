@@ -56,12 +56,16 @@ async function boot() {
   const shell = await hsInitShell('dashboard');
   if (!shell.loggedIn) { hsRenderLogin($('gate'), boot); return; }
   $('gate').innerHTML = '';
-  const requested=new URLSearchParams(location.search).get('classId')||'';
-  classId=hsMountClassScope($('taskClassScope'),shell.classes,{preferredId:requested,onChange:id=>{classId=id;loadAssignments();}});
-  await loadAssignments();
+  const params=new URLSearchParams(location.search),requested=params.get('classId')||'',requestedAssignment=params.get('assignmentId');
+  classId=hsMountClassScope($('taskClassScope'),shell.classes,{preferredId:requested,onChange:id=>{classId=id;void loadAssignments();}});
+  if((params.has('classId')&&!shell.classes.some(c=>c.id===requested))||(params.has('assignmentId')&&!requested)){
+    $('boardWrap').hidden=false;$('assignmentSelect').disabled=true;$('exportBtn').disabled=true;
+    setDashboardAvailable(false,'<div class="empty"><div class="big">链接中的班级无效或不可访问</div>请重新选择班级，或<a href="/dashboard.html">打开普通看板</a>。</div>');return;
+  }
+  await loadAssignments(requestedAssignment);
 }
 
-async function loadAssignments() {
+async function loadAssignments(requestedAssignment=null) {
   const requestedClass=classId,epoch=++loadEpoch;
   ++drawerEpoch;
   currentAssignment=null;
@@ -74,12 +78,18 @@ async function loadAssignments() {
   $('matrixWrap').innerHTML='';$('statRow').innerHTML='';$('itemList').innerHTML='';$('progressText').textContent='';$('progressBar').style.width='0%';
   $('assignmentSelect').innerHTML='';$('assignmentSelect').disabled=true;$('exportBtn').disabled=true;
   if (!classId) { $('boardWrap').hidden = false; $('statRow').innerHTML = ''; setDashboardAvailable(false,'<div class="empty"><div class="big">请选择班级</div>选择本页班级后查看作业。<div class="act"><a class="btn" href="/classes.html">去班级管理</a></div></div>'); return; }
-  const { assignments } = await hsApi(`/api/teacher/assignments?classId=${classId}`);
+  let assignments;
+  try{({assignments}=await hsApi(`/api/teacher/assignments?classId=${encodeURIComponent(requestedClass)}`));}
+  catch(e){if(epoch===loadEpoch&&requestedClass===classId){$('boardWrap').hidden=false;setDashboardAvailable(false,'<div class="empty"><div class="big">读取作业失败</div>'+hsEsc(e.message)+'。请重新选择班级或刷新。</div>');}return;}
   if(epoch!==loadEpoch||requestedClass!==classId)return;
   const sel = $('assignmentSelect');
   sel.innerHTML = assignments.map((a) => `<option value="${a.id}">${hsEsc(a.title)}${a.unit ? ` · ${hsEsc(a.unit)}` : ''}</option>`).join('');
-  sel.disabled=!assignments.length;$('exportBtn').disabled=!assignments.length;
-  sel.onchange = () => {document.body.classList.remove('drawer-open');load(sel.value);};
+  sel.disabled=!assignments.length;$('exportBtn').disabled=true;
+  sel.onchange = () => {if(sel.value)void load(sel.value);};
+  if(requestedAssignment!==null&&!assignments.some(a=>a.id===requestedAssignment)){
+    sel.innerHTML='<option value="" disabled>请选择作业</option>'+sel.innerHTML;sel.value='';
+    $('boardWrap').hidden=false;setDashboardAvailable(false,'<div class="empty"><div class="big">指定作业无效或不属于该班级</div>请重新选择作业。</div>');return;
+  }
   if (!assignments.length) {
     $('boardWrap').hidden = false;
     $('statRow').innerHTML = '';
@@ -87,19 +97,32 @@ async function loadAssignments() {
     $('matrixWrap').innerHTML = '';
     return;
   }
-  await load(sel.value || assignments[0].id);
+  const desired=requestedAssignment??assignments[0].id;sel.value=desired;await load(desired);
 }
 
 function renderSummaryStrip(summary,pct,pendingTotal){
   return `<div class="summary-submission"><div class="summary-main"><span class="summary-label">提交进度</span><span class="summary-ratio">已交 <strong>${summary.submittedCount}</strong><span class="summary-separator"> / </span>应交 <b>${summary.recipientCount}</b> 人</span><span class="summary-rate">完成率 ${pct}%</span></div><div class="summary-track" role="progressbar" aria-label="提交完成率" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span style="width:${Math.max(0,Math.min(100,pct))}%"></span></div></div><div class="summary-queue"><div class="summary-metric" title="已收答、尚无判断"><span class="summary-label">待批改</span><strong>${pendingTotal}</strong><span class="summary-unit">份作答</span></div><div class="summary-metric" title="暂无法判断，需教师先看"><span class="summary-label">优先核对</span><strong>${summary.priorityReview.length}</strong><span class="summary-unit">份</span></div></div>`;
 }
 async function load(assignmentId,{preserveDrawer=false}={}) {
-  const epoch=++loadEpoch, intendedClass=classId;
-  if(!preserveDrawer)++drawerEpoch;
-  const data = await hsApi(`/api/teacher/dashboard?classId=${classId}&assignmentId=${assignmentId}`);
+  const epoch=++loadEpoch, intendedClass=classId,previous=currentAssignment;
+  if(!preserveDrawer){
+    ++drawerEpoch;currentAssignment=null;$('exportBtn').disabled=true;$('boardWrap').hidden=false;
+    document.body.classList.remove('drawer-open');$('drawerBody').innerHTML='';
+    $('statRow').innerHTML='';$('studentReviewList').innerHTML='';$('priorityList').innerHTML='';$('pendingList').innerHTML='';$('matrixWrap').innerHTML='';$('itemList').innerHTML='';
+    setDashboardAvailable(false,'<div class="empty">正在加载作业…</div>');
+  }
+  let data;
+  try{data=await hsApi(`/api/teacher/dashboard?classId=${encodeURIComponent(intendedClass)}&assignmentId=${encodeURIComponent(assignmentId)}`);}
+  catch(e){
+    if(epoch!==loadEpoch||intendedClass!==classId)return;
+    if(!preserveDrawer){currentAssignment=null;const sel=$('assignmentSelect');if(!sel.querySelector('option[value=""]'))sel.innerHTML='<option value="" disabled>请选择作业</option>'+sel.innerHTML;sel.value='';setDashboardAvailable(false,'<div class="empty"><div class="big">读取作业失败</div>'+hsEsc(e.message)+'。请重新选择作业。</div>');}
+    else throw e;
+    return;
+  }
   if(epoch!==loadEpoch||intendedClass!==classId) return;
-  if(currentAssignment!==assignmentId)resetRosterPages();
-  currentAssignment = assignmentId;
+  if(previous!==assignmentId)resetRosterPages();
+  currentAssignment = assignmentId;$('exportBtn').disabled=false;
+  const placeholder=$('assignmentSelect').querySelector('option[value=""]');placeholder?.remove();
   $('boardWrap').hidden = false;
   const { summary, submissions, learning } = data;
   nameByStudent = new Map(submissions.map((s) => [s.studentId, s.displayName]));
@@ -270,6 +293,7 @@ function appendPastRounds(card,rounds,current) {
   card.appendChild(details);
 }
 async function openStudent(studentId) {
+  if(!currentAssignment)return;
   const epoch=++drawerEpoch, intendedClass=classId, intendedAssignment=currentAssignment;
   const name = nameByStudent.get(studentId) || '学生';
   $('drawerName').textContent = name;
@@ -322,6 +346,7 @@ async function openStudent(studentId) {
           btn.className = 'secondary';
           btn.textContent = isFirstJudge ? '手判' : '改判';
           btn.onclick = async () => {
+            if(epoch!==drawerEpoch||classId!==intendedClass||currentAssignment!==intendedAssignment||btn.disabled)return;
             btn.disabled = true;
             try {
               const path = isFirstJudge ? '/api/teacher/judge' : '/api/teacher/correct';

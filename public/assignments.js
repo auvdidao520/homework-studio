@@ -78,7 +78,7 @@ async function openDetail(a) {
           <h2 style="font-size:20px">${hsEsc(a.title)}</h2>
           <span class="chip blue plain">${hsEsc(a.unit || '')}</span>
           <span style="flex:1"></span>
-          <a class="action-link" href="/dashboard.html">在看板里讲评 →</a>
+          <a class="action-link" href="/dashboard.html?classId=${encodeURIComponent(scope)}&assignmentId=${encodeURIComponent(a.id)}">在看板里讲评 →</a>
         </div>
         <div class="muted">发布于 ${hsEsc(hsFormatDate(a.published_at))}${a.due_at ? ` · 截止 ${hsEsc(hsFormatDate(a.due_at))}` : ''}</div>
         ${a.expired ? '<div style="margin-top:8px"><span class="chip red">已过期，不再接受首次提交</span></div>' : ''}

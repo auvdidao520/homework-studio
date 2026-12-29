@@ -1,76 +1,98 @@
-// 学情与掌握参考分（I-11）：全平台唯一一套规则——以 classroom-mastery
-// 的 evaluateMastery 为引擎（按批计分、衰减、稳定性状态），旧
-// learning-diagnosis 的「按目标汇总」由引擎的 stage/stability 文本承担，
-// 两套口径就此合并为一套（旧文件随旧试点在 I-15 归档）。
-// 口径：只认首次正式作答（initial 提交），订正不计分；无可计分题时
-// 参考分为 null（空），不是 0；参考分是课堂规则，不是课标等级。
-import { evaluateMastery } from './classroom-mastery.mjs';
+// 学情与掌握参考分（I-11）：全平台唯一一套规则，仍以 evaluateMastery 为引擎。
+// 首次正式作答计分，订正不计分；教师范围仅当前班级，学生内部本人查询可跨班。
+import {evaluateMastery} from './classroom-mastery.mjs';
 
-const DIFFICULTY_MAP = { '基础': 'easy', '中等': 'medium', '困难': 'hard', easy: 'easy', medium: 'medium', hard: 'hard' };
-const RESULT_MAP = { correct: 'met', wrong: 'gap' }; // partial 等不计分（引擎 usable 过滤）
+const DIFFICULTY_MAP={基础:'easy',中等:'medium',困难:'hard',easy:'easy',medium:'medium',hard:'hard'};
+const RESULT_MAP={correct:'met',wrong:'gap'};
 
-function learningScope(scope={}) {
-  const {teacherId=null,classId=null}=scope;
+function learningScope({teacherId=null,classId=null}={}){
   if((teacherId===null)!==(classId===null))throw new Error('Incomplete learning scope');
-  return teacherId===null?{sql:'',args:[]}:{sql:' AND a.teacher_id=? AND a.class_id=?',args:[teacherId,classId]};
-}
-export function collectGoalRows(db, studentId, goalId, scope={}) {
-  const filter=learningScope(scope);
-  const subs = db.prepare(
-    `SELECT s.id,s.received_at FROM submissions s JOIN assignments a ON a.id=s.assignment_id
-     WHERE s.student_id=? AND s.kind='initial'${filter.sql} ORDER BY s.received_at,s.rowid`,
-  ).all(studentId,...filter.args);
-  const seq = new Map(subs.map((s, i) => [s.id, i + 1]));
-  const rows = db.prepare(
-    `SELECT an.id AS answer_id, an.text, an.submission_id, s.assignment_id, s.received_at,
-            ai.id AS item_id, ai.prompt, ai.difficulty, ai.exam_method, ai.ordinal, a.title
-     FROM answers an
-     JOIN submissions s ON s.id = an.submission_id
-     JOIN assignments a ON a.id = s.assignment_id
-     JOIN assignment_items ai ON ai.id = an.assignment_item_id
-     WHERE s.student_id = ? AND s.kind = 'initial' AND ai.goal_id = ?${filter.sql}
-     ORDER BY s.received_at, ai.ordinal`,
-  ).all(studentId, goalId,...filter.args);
-  return rows.map((r) => {
-    const j = db.prepare(
-      `SELECT verdict FROM judgments WHERE answer_id = ?
-       ORDER BY (source = 'teacher') DESC, created_at DESC, rowid DESC LIMIT 1`,
-    ).get(r.answer_id);
-    return {
-      difficulty: DIFFICULTY_MAP[r.difficulty] ?? '',
-      family: r.exam_method ?? '',
-      round: 1,
-      original: r.text,
-      result: RESULT_MAP[j?.verdict] ?? 'unjudged',
-      item_key: r.item_id,
-      prompt: r.prompt,
-      assignment_id: r.assignment_id,
-      submission_id: seq.get(r.submission_id) ?? 0,
-      position: r.ordinal,
-      submitted_at: r.received_at,
-      title: r.title,
-      firstIssue: null,
-    };
-  });
+  return teacherId===null?null:{teacherId,classId};
 }
 
-export function learningForStudent(db, studentId, { goalId = null,teacherId=null,classId=null } = {}) {
-  const goals = goalId
-    ? db.prepare('SELECT * FROM goals WHERE id = ?').all(goalId)
-    : db.prepare('SELECT * FROM goals ORDER BY created_at').all();
-  const result = [];
-  for (const goal of goals) {
-    const rows = collectGoalRows(db, studentId, goal.id,{teacherId,classId});
-    if (!rows.length) continue;
-    const evaluation = evaluateMastery(rows);
+// Rank every initial submission within the permitted scope BEFORE filtering to
+// goals; otherwise the engine would lose the original attempt sequence.
+function collectRows(db,{teacherId=null,classId=null,studentId=null,goalId=null}={}){
+  const scope=learningScope({teacherId,classId});
+  if(!scope&&!studentId)throw new Error('Learning requires a class or student scope');
+  const conditions=["s.kind='initial'"],args=[];
+  if(scope){conditions.push('a.teacher_id=?','a.class_id=?');args.push(scope.teacherId,scope.classId);}
+  if(studentId){conditions.push('s.student_id=?');args.push(studentId);}
+  const goalFilter=goalId?'ai.goal_id=?':'ai.goal_id IS NOT NULL';
+  if(goalId)args.push(goalId);
+  // Use the original learning verdict precedence, including correction ordering.
+  // Do not change classroom mastery scores merely because the fetch was batched.
+  return db.prepare(`
+    WITH scoped AS (
+      SELECT s.id,s.assignment_id,s.student_id,s.received_at,a.title,
+             ROW_NUMBER() OVER(PARTITION BY s.student_id ORDER BY s.received_at,s.rowid) AS sequence
+      FROM submissions s JOIN assignments a ON a.id=s.assignment_id
+      ${scope?'JOIN class_members cm ON cm.class_id=a.class_id AND cm.user_id=s.student_id':''}
+      WHERE ${conditions.join(' AND ')}
+    )
+    SELECT sc.student_id,sc.assignment_id,sc.received_at,sc.sequence,sc.title,
+           an.text,ai.goal_id,ai.id AS item_id,ai.prompt,ai.difficulty,ai.exam_method,ai.ordinal,j.verdict
+    FROM scoped sc
+    JOIN answers an ON an.submission_id=sc.id
+    JOIN assignment_items ai ON ai.id=an.assignment_item_id
+    LEFT JOIN judgments j ON j.id=(
+      SELECT je.id FROM judgments je WHERE je.answer_id=an.id
+      ORDER BY (je.source='teacher') DESC,je.created_at DESC,je.rowid DESC LIMIT 1
+    )
+    WHERE ${goalFilter}
+    ORDER BY sc.student_id,sc.sequence,ai.ordinal
+  `).all(...args);
+}
+function toMasteryRow(r){
+  return {
+    difficulty:DIFFICULTY_MAP[r.difficulty]??'',family:r.exam_method??'',
+    round:1,original:r.text,result:RESULT_MAP[r.verdict]??'unjudged',
+    item_key:r.item_id,prompt:r.prompt,assignment_id:r.assignment_id,
+    submission_id:r.sequence,position:r.ordinal,submitted_at:r.received_at,
+    title:r.title,firstIssue:null,
+  };
+}
+export function collectGoalRows(db,studentId,goalId,scope={}){
+  if(!goalId)return [];
+  return collectRows(db,{...scope,studentId,goalId}).map(toMasteryRow);
+}
+function loadGoals(db,goalId){
+  return goalId?db.prepare('SELECT * FROM goals WHERE id=?').all(goalId):
+    db.prepare('SELECT * FROM goals ORDER BY created_at').all();
+}
+function groupRows(rows){
+  const students=new Map();
+  for(const row of rows){
+    if(!students.has(row.student_id))students.set(row.student_id,new Map());
+    const goals=students.get(row.student_id);
+    if(!goals.has(row.goal_id))goals.set(row.goal_id,[]);
+    goals.get(row.goal_id).push(toMasteryRow(row));
+  }
+  return students;
+}
+function evaluateGoals(goals,evidence){
+  const result=[];
+  for(const goal of goals){
+    const rows=evidence?.get(goal.id);
+    if(!rows?.length)continue;
+    const evaluation=evaluateMastery(rows);
     result.push({
-      goalId: goal.id, goalName: goal.name, unit: goal.unit,
-      score: evaluation.score, // 无可计分题时为 null（空），不是 0
-      state: evaluation.state,
-      stage: evaluation.stage,
-      stability: evaluation.stability,
-      audit: evaluation.audit,
+      goalId:goal.id,goalName:goal.name,unit:goal.unit,
+      score:evaluation.score,state:evaluation.state,stage:evaluation.stage,
+      stability:evaluation.stability,audit:evaluation.audit,
     });
   }
   return result;
+}
+export function learningForStudent(db,studentId,{goalId=null,teacherId=null,classId=null}={}){
+  const goals=loadGoals(db,goalId);
+  const evidence=groupRows(collectRows(db,{teacherId,classId,studentId,goalId}));
+  return evaluateGoals(goals,evidence.get(studentId));
+}
+export function learningForClass(db,{teacherId,classId,goalId=null}){
+  if(!teacherId||!classId)throw new Error('Incomplete learning scope');
+  const members=db.prepare('SELECT user_id FROM class_members WHERE class_id=?').all(classId);
+  const goals=loadGoals(db,goalId);
+  const evidence=groupRows(collectRows(db,{teacherId,classId,goalId}));
+  return members.map(s=>({studentId:s.user_id,goals:evaluateGoals(goals,evidence.get(s.user_id))}));
 }

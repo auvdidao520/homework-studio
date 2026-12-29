@@ -4,7 +4,7 @@
 import { ToolError } from './tools/dispatch.mjs';
 import { assignmentExpired } from './assign.mjs';
 import { getEffectiveJudgment, applyTeacherCorrection } from './grading.mjs';
-import { learningForStudent } from './learning.mjs';
+import { learningForClass, learningForStudent } from './learning.mjs';
 import { isClassTeacher } from './accounts.mjs';
 
 const normText = (s) => String(s).normalize('NFKC').replace(/\s+/g, '').trim();
@@ -180,10 +180,9 @@ function learning(ctx, { studentId, goalId } = {}) {
     if(!teaches)throw new ToolError('forbidden','该学生不属于当前班级');
     return {studentId,goals:learningForStudent(db,studentId,scope)};
   }
-  const students=db.prepare('SELECT user_id FROM class_members WHERE class_id=?').all(ctx.classId);
   return {
     classId:ctx.classId,
-    students:students.map(s=>({studentId:s.user_id,goals:learningForStudent(db,s.user_id,scope)})),
+    students:learningForClass(db,scope),
   };
 }
 

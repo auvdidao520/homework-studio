@@ -4,7 +4,7 @@ import {openDb} from '../src/db.mjs';
 import * as A from '../src/accounts.mjs';
 import {checkHandlers} from '../src/check.mjs';
 import {createDispatcher} from '../src/tools/dispatch.mjs';
-import {collectGoalRows,learningForStudent} from '../src/learning.mjs';
+import {collectGoalRows,learningForClass,learningForStudent} from '../src/learning.mjs';
 
 function fixture(t){
   const db=openDb(':memory:');t.after(()=>db.close());
@@ -46,4 +46,23 @@ test('teacher learning scope is current class; same student and goal never impor
   assert.deepEqual(collectGoalRows(db,student.id,'g').map(x=>[x.assignment_id,x.submission_id]),[['paper-b',1],['paper-a',2]]);
   assert.equal(learningForStudent(db,student.id,{goalId:'g'})[0].score,50);
   assert.throws(()=>collectGoalRows(db,student.id,'g',{classId:a.id}),/Incomplete learning scope/);
+});
+
+test('bulk learning uses constant statement count and preserves goal filtering, revisions and unjudged entries',t=>{
+  const {db,teacherA,student,other,a,add,learn}=fixture(t);
+  A.addExistingStudent(db,teacherA.id,a.id,other.id);
+  add('a-initial',teacherA,a,student,'基础',0);
+  add('a-revision',teacherA,a,student,'中等',1000,'revision');
+  add('other-unjudged',teacherA,a,other,'基础',2000,'initial',null);
+  const scoped={teacherId:teacherA.id,classId:a.id,goalId:'g'};
+  const direct=learn(teacherA,a);
+  const counts={prepare:0};
+  const wrapped={prepare(sql){counts.prepare++;return db.prepare(sql);}};
+  const expected=direct.students.map(s=>({studentId:s.studentId,goals:learningForStudent(db,s.studentId,scoped)}));
+  assert.deepEqual(direct.students,expected);
+  assert.equal(direct.students.find(s=>s.studentId===student.id).goals[0].score,20);
+  assert.equal(direct.students.find(s=>s.studentId===other.id).goals[0].score,null);
+  assert.deepEqual(learningForClass(wrapped,scoped),expected);
+  assert.equal(counts.prepare,3);
+  assert.deepEqual(learningForClass(db,{...scoped,goalId:'missing'}).map(s=>s.goals),[[],[]]);
 });

@@ -149,6 +149,7 @@ async function loadHistory(onlyReplies=false,forceFollow=false) {
 
 function attachRevisionLink(bubble,p) {
   const row=document.createElement('div'),a=document.createElement('a');
+  a.className='action-link';
   a.href='/compose.html?draftId='+encodeURIComponent(p.draftId)+'&revisionProposalId='+encodeURIComponent(p.id);
   a.textContent=p.state==='pending'?'查看并确认修订建议 →':p.state==='queued'?'查看或取消修订请求 →':'查看修订提案状态 →';
   row.appendChild(a);bubble.appendChild(row);
@@ -257,7 +258,7 @@ function setErrorState(card,state) {
 function appendLink(body,href,label) {
   const row=document.createElement('div');
   row.className='tool-link';
-  const a=document.createElement('a'); a.setAttribute('href',href); a.textContent=label+' →';
+  const a=document.createElement('a'); a.className='action-link'; a.setAttribute('href',href); a.textContent=label+' →';
   row.appendChild(a); body.appendChild(row);
 }
 function appendDiagnostic(body,result,label='查看技术详情') {

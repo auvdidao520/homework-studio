@@ -299,7 +299,7 @@ async function requestAIRevision() {
     const result=await hsApi('/api/teacher/drafts/'+id+'/revision-request',{method:'POST',body:JSON.stringify({revision:editingDraft.revision,itemIds,intent,consent:true})});
     if(epoch!==detailEpoch)return;
     $('aiRevisionStatus').textContent=result.connected?'修订请求已排队，尚未生成建议。':'请求已排队，连接器尚未在线。';
-    const link=document.createElement('a');link.setAttribute('href','/teacher.html');link.textContent='查看修订会话 →';
+    const link=document.createElement('a');link.className='action-link';link.setAttribute('href','/teacher.html');link.textContent='查看修订会话 →';
     link.onclick=()=>localStorage.setItem('hs_conversation:'+classId,result.conversationId);
     $('aiRevisionStatus').appendChild(link);
     $('aiRevisionConsent').checked=false;

@@ -276,7 +276,8 @@ function contextualChatRoute(db,bridge,teacherId,content){
   // Selecting a classroom never authorizes publication; do not infer its target.
   if(body.startsWith('/')||/(?:发布|分发|发下去|布置|发给)/u.test(body))return route;
   const reference=/(?:这个班|那个班|本班|该班|刚才(?:那个)?班|这个班级|哪个学生|哪位学生|哪些学生|那个学生|哪个同学|哪些同学|那个同学|谁最菜|谁掌握|掌握度最低|掌握度最差|谁最低|最弱的学生|(?:学生|同学).*(?:掌握|学情|薄弱|怎么样))/u.test(body);
-  const dataRequest=reference||/(?:哪个班|哪些班|跨班)/u.test(body)||/(?:学情|掌握度|错题|成绩|排名|批改记录|学生名单|收件人|作答记录|草稿|题库|作业)/u.test(body)&&/(?:请|帮|看|查|分析|统计|找|读|审|汇总|生成|修改|删除|关闭|打开|讲评|复盘|谁|哪|列|展示|最低|最差)/u.test(body);
+  const createPractice=/(?:生成|出|组|编|布置|设计)[^。！？!?]{0,20}(?:练习|试卷|题目|考题|作业|分层卷)/u.test(body)||/(?:出|组)[一二三四五六七八九十\d]*[份套道]?题/u.test(body);
+  const dataRequest=createPractice||reference||/(?:哪个班|哪些班|跨班)/u.test(body)||/(?:学情|掌握度|错题|成绩|排名|批改记录|学生名单|收件人|作答记录|草稿|题库|作业)/u.test(body)&&/(?:请|帮|看|查|分析|统计|找|读|审|汇总|生成|修改|删除|关闭|打开|讲评|复盘|谁|哪|列|展示|最低|最差)/u.test(body);
   if(reference&&/(?:另一个班|前一个班|之前那个班|前面那个班|对比|相比|跨班|其他班)/u.test(body))return {...route,status:'ambiguous',message:'你指的是哪个班？请明确一个班级；多班查询需分别进行。'};
   if(reference){
     const recent=db.prepare(`SELECT c.class_id,m.created_at FROM messages m JOIN conversations c ON c.id=m.conversation_id

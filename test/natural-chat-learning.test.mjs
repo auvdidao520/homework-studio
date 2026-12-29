@@ -81,3 +81,23 @@ test('personal config requires explicit synthetic allowlist and defaults closed'
  const c=bridgeConfig({...base,HS_VIKA_CLASSES:'["a"]',HS_VIKA_CLASS_SCOPE_MODE:'synthetic-demo',HS_VIKA_PERSONAL_LEARNING:'1',HS_VIKA_GENERAL_CHAT:'1'});assert.equal(c.personalLearning,true);assert.equal(c.generalChat,true);
  assert.equal(bridgeConfig(base).personalLearning,false);
 });
+
+test('natural practice clarification, negative and permission discussion, exact named query cannot widen',async t=>{
+ const f=await fixture(t);const base=f.count(['assignments','drafts','submissions','judgments']);
+ assert.equal((await f.resolve('生成新的练习')).data.status,'needs_class');
+ const scoped=(await f.resolve('二班')).data;assert.equal(scoped.status,'resolved');assert.equal(scoped.classId,f.b.id);
+ const practice=await f.send('生成新的练习',scoped.classId);assert.equal(practice.status,202);const pe=await f.poll();assert.equal(pe.id,practice.data.messageId);assert.match(pe.text,/生成新的练习/);assert.ok(!pe.text.includes('本轮已授权当前合成班级的必要个人'));
+ await f.reply(pe.id,'请补充练习主题');
+ async function run(content,params){
+   const sent=await f.send(content,f.a.id);assert.equal(sent.status,202);const event=await f.poll();assert.equal(event.id,sent.data.messageId);
+   const r=await f.reply(event.id,invocation('homework_check','learning_rank',params));assert.equal(r.status,200);return {event,next:await f.poll(),sent};
+ }
+ for(const msg of ['算法训练一班：不要查看学生成绩','算法训练一班：为什么不要查询学生学情','算法训练一班：查询不存在同学的学情']){
+   const r=await run(msg,{});assert.equal(r.next,null,msg);assert.ok(!r.event.text.includes('本轮已授权当前合成班级的必要个人'));assert.equal(f.db.prepare('SELECT COUNT(*) n FROM vika_tool_steps WHERE job_id=?').get(r.sent.data.messageId).n,0);
+ }
+ const bad=await run('算法训练一班：查看低甲的学情',{studentName:'高丙'});assert.equal(bad.next,null);
+ const exact=await run('算法训练一班：查看低甲的学情',{});assert.ok(exact.next);const result=JSON.parse(exact.next.text);assert.equal(result.ok,true);assert.equal(result.result.mode,'student');assert.equal(result.result.student.displayName,'低甲');assert.ok(!exact.next.text.includes('低乙'));assert.ok(!exact.next.text.includes('高丙'));
+ await f.reply(exact.next.id,'已查询这一位学生。');
+ const noBlast=await run('算法训练一班：谁最菜？',{studentName:'高丙'});assert.equal(noBlast.next,null);
+ assert.deepEqual(f.count(['assignments','drafts','submissions','judgments']),base);
+});

@@ -77,7 +77,26 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
     !!db.prepare("SELECT 1 FROM users u JOIN classes k ON k.teacher_id=u.id WHERE u.id=? AND u.role='teacher' AND k.id=?").get(teacher,classroom);
   const anyScope=()=>validConfig&&allowed.some(c=>scope(cfg.teacher,c));
   const canPersonal=(teacher,classroom)=>cfg?.personalLearning===true&&cfg.classScopeMode==='synthetic-demo'&&scope(teacher,classroom);
-  const personalIntent=text=>/(?:最菜|谁.*(?:最低|最差|薄弱|掌握)|(?:最低|排名|最差).*(?:掌握|学生|同学)|掌握度.*(?:最低|最差|排名)|(?:哪个|哪位|哪些|个人).*(?:学情|掌握|薄弱|参考分|成绩))/.test(text)||/(?:查|看|分析|了解|问|讲).*(?:同学|学生).*(?:学情|掌握|薄弱|参考分|成绩)/u.test(text)&&!/(?:生成|设计|构建|布置).*(?:草稿|练习|作业)/u.test(text)||/(?:同学|学生).*(?:掌握|学情).*(?:如何|怎样|怎么样)/u.test(text);
+  // Gate named learning by the actual teacher's request, not model-selected name.
+  // Explicit negative and policy-discussion requests can never authorize a lookup.
+  const personalPolicy=row=>{
+    if(cfg?.autoDraft!==true||!canPersonal(row.teacher_id,row.class_id))return {kind:'none'};
+    const text=row.content.normalize('NFKC');
+    if(!/(?:最菜|掌握度|学情|参考分|成绩|排名|薄弱|掌握情况)/u.test(text))return {kind:'none'};
+    if(/(?:不要|别|无需|不必|不准|不允许|禁止|停止|取消|不想|拒绝|不能|不需要|不可以)[^。！？!?]{0,36}(?:查|看|分析|读取|获取|列出|统计|展示|排名)/u.test(text)||/(?:为什么|为何|是否允许|权限|隐私|是否合法|合规)[^。！？!?]{0,45}(?:查|看|分析|读取|获取|学情|成绩|掌握)/u.test(text))
+      return {kind:'denied'};
+    if(/(?:生成|设计|构建|布置).*(?:草稿|练习|作业)/u.test(text)&&!/(?:谁最菜|谁.*最低|掌握度最低|排名)/u.test(text))return {kind:'none'};
+    const names=db.prepare("SELECT u.display_name FROM class_members cm JOIN users u ON u.id=cm.user_id WHERE cm.class_id=? AND u.role='student'").all(row.class_id)
+      .map(x=>x.display_name.normalize('NFKC').trim()).filter(n=>n.length>=2&&text.includes(n));
+    const unique=[...new Set(names)];
+    if(unique.length===1)return {kind:'student',studentName:unique[0]};
+    if(unique.length>1)return {kind:'clarify'};
+    if(/(?:最菜|谁.*(?:最低|最差|薄弱|掌握)|掌握度.*(?:最低|最差|排名)|掌握.*最低|(?:最低|最差|排名).*(?:掌握|学生|同学)|(?:有哪些|哪些|哪个|哪位).*(?:学生|同学).*(?:薄弱|掌握|学情|成绩))/u.test(text))return {kind:'ranking'};
+    // An individual request with no unique, literal in-class display name
+    // must ask for the name, never broaden to the whole class.
+    const asksIndividual=/(?:学生|同学|个人)/u.test(text)&&/(?:查|看|分析|了解|问|学情|掌握|薄弱|成绩)/u.test(text);
+    return {kind:asksIndividual?'clarify':'none'};
+  };
   const generalKey=teacher=>'general-chat:'+teacher;
   const generalEnabled=()=>cfg?.generalChat===true;
   const canGeneral=teacher=>generalEnabled()&&teacher===cfg.teacher&&anyScope();
@@ -246,8 +265,8 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
         // Protocol event freshness begins at the stable first actual delivery,
         // not when the teacher queued the message (which remains in history).
         const general=row.class_id===null;
-        const personal=cfg.autoDraft===true&&canPersonal(row.teacher_id,row.class_id)&&personalIntent(row.content);
-        const capability=general?'\n[Homework Studio service: 本轮是普通对话，没有班级业务范围。仅回复普通文本；需要班级学情或业务工具时请先询问具体班级，不得发工具调用、操作提案或宣称已执行。]':personal?'\n[Homework Studio service: 本轮已授权当前合成班级的必要个人学情查询。仅在教师要求个人掌握情况时，可调用 {"type":"homework.tool_call","version":1,"tool":"homework_check","action":"learning_rank","params":{}}；可选 studentName（本人班唯一姓名）、goalName（目标名称）、limit（1–10）。只读返回必要姓名、参考分和薄弱目标，非全量名单，不含原答，认清证据不足及并列。应自然理解“最菜”为最低掌握参考分，不贴标签；如需具体学生请准确引用，不猜分。此能力与聚合错题出题分开，不允许继续创建或发布作业。]':'';
+        const personal=personalPolicy(row);
+        const capability=general?'\n[Homework Studio service: 本轮是普通对话，没有班级业务范围。仅回复普通文本；需要班级学情或业务工具时请先询问具体班级，不得发工具调用、操作提案或宣称已执行。]':(['ranking','student'].includes(personal.kind))?'\n[Homework Studio service: 本轮已授权当前合成班级的必要个人学情查询。仅在教师要求个人掌握情况时，可调用 {"type":"homework.tool_call","version":1,"tool":"homework_check","action":"learning_rank","params":{}}；可选 studentName（本人班唯一姓名）、goalName（目标名称）、limit（1–10）。只读返回必要姓名、参考分和薄弱目标，非全量名单，不含原答，认清证据不足及并列。应自然理解“最菜”为最低掌握参考分，不贴标签；如需具体学生请准确引用，不猜分。此能力与聚合错题出题分开，不允许继续创建或发布作业。共同目标不足时 recentPerformance 为最近一次同卷答题表现，明确不是综合掌握度；不同卷面不可跨组比较。]'+(personal.kind==='student'?' 本请求只允许查询教师已明确写出的这一位姓名。':' 本请求为班级内最低表现比较，不接受单独改查其他姓名。'):(personal.kind==='clarify'?'\n[Homework Studio service: 个人学情对象不唯一或姓名未明确，请自然询问完整姓名，不调用个人或其他业务工具。]':personal.kind==='denied'?'\n[Homework Studio service: 教师没有授权此次读取，请正常解释，不执行工具或操作。]':'');
         return [200,{event:{id:row.id,text:general?row.content+capability:requestA2UI(row.content)+capability,at:first,
           conversationId:row.conversation_id,teacherId:row.teacher_id,automation:!general&&cfg.autoDraft===true}}];
       }
@@ -296,7 +315,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       const steps=stepsFor(row.id);
       if(id!==(steps.at(-1)?.result_id??row.id)) return [409,{error:'请求已进入下一轮'}];
       const call=workflowCall(text);
-      const personalQuery=cfg.autoDraft===true&&canPersonal(row.teacher_id,row.class_id)&&personalIntent(row.content);
+      const personal=personalPolicy(row),personalQuery=['ranking','student'].includes(personal.kind),restrictedPersonal=personal.kind!=='none';
       if(late){
         if(call||proposal(text))return finish(row,id,key,'工作台：任务已超时，未执行此迟到工具或操作提案；此前执行结果未知，请核对工作台，不要自动重做。',text);
         const ui=parseA2UIReply(text);
@@ -310,10 +329,16 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       if(!call) {
         const ui=parseA2UIReply(text);
         // UI fallback is permanently non-executable prose, never a proposal.
-        if((personalQuery||steps.some(x=>{try{const r=JSON.parse(x.result_json);return r.tool==='homework_check'&&r.action==='learning_rank'}catch{return false}}))&&proposal(text))return finish(row,id,key,'个人学情仅为只读查询，未生成或执行任何业务提案。',text);
+        if((restrictedPersonal||steps.some(x=>{try{const r=JSON.parse(x.result_json);return r.tool==='homework_check'&&r.action==='learning_rank'}catch{return false}}))&&proposal(text))return finish(row,id,key,'个人学情仅为只读查询，未生成或执行任何业务提案。',text);
         return ui?finish(row,id,key,'AI 建议：'+ui.text,text):finish(row,id,key,text);
       }
-      if(personalQuery&&(call.tool!=='homework_check'||call.action!=='learning_rank'))return finish(row,id,key,'本轮个人学情查询仅允许只读 learning_rank；未执行其他业务操作。',text);
+      if(restrictedPersonal&&(!personalQuery||call.tool!=='homework_check'||call.action!=='learning_rank'))return finish(row,id,key,'本轮没有授权该业务操作；请明确班级和所需学情对象。',text);
+      if(personalQuery&&call.tool==='homework_check'&&call.action==='learning_rank'&&call.params&&typeof call.params==='object'&&!Array.isArray(call.params)){
+        if(personal.kind==='student'){
+          if(Object.hasOwn(call.params,'studentName')&&call.params.studentName!==personal.studentName)return finish(row,id,key,'姓名与教师明确对象不一致；未查询任何学生。',text);
+          call.params={...call.params,studentName:personal.studentName};
+        }else if(Object.hasOwn(call.params,'studentName'))return finish(row,id,key,'本轮要求班级比较，不授权改查指定个人。',text);
+      }
       if(!cfg.autoDraft||!dispatcher||steps.length>=MAX_STEPS) {
         return finish(row,id,key,'工作台：自动工具流程已停用、超时或达到轮次上限；未执行此操作。',text);
       }

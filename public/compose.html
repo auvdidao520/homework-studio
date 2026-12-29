@@ -46,6 +46,8 @@
 .bank-answer > strong { font-size:12px;color:#416d98;display:block;margin-bottom:5px; }
 .bank-tags,.bank-actions { display:flex; flex-wrap:wrap;align-items:center;gap:6px; }
 .bank-tags .chip { max-width:100%;white-space:normal; }
+ .bank-pager { clear:both; margin:12px 0 2px; }
+@media(min-width:1100px) and (min-height:560px){.bank-pager:not([hidden]){position:sticky;bottom:0;z-index:3;background:#f6fafff2;border:1px solid #dce7f4;border-radius:12px;box-shadow:0 -3px 12px #315b8610;}}
 .bank-actions button { padding:6px 10px; font-size:12px; }
 .bank-actions [data-add] { color:var(--accent-dark); background:var(--accent-soft);font-weight:600; }
 .compose-editor-card { border:1px solid #d8e5f2; border-radius:16px; padding:16px; background:#fff; box-shadow:0 6px 20px #305d8510; }

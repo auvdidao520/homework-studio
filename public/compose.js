@@ -56,18 +56,27 @@ function renderBankPrompt(value,preview=false) {
  const prose=lines.slice(0,codeAt).join('\n'),code=lines.slice(codeAt).filter(line=>!line.startsWith(fence)).join('\n');
  return (prose?'<div class="bank-prose">'+hsEsc(prose)+'</div>':'')+'<pre class="bank-code'+(preview?' preview':'')+'"><code>'+hsEsc(code)+'</code></pre>';
 }
+let bankPage=1, bankFilterKey=null, bankEpoch=0;
 async function loadBank() {
   const qs = new URLSearchParams();
   if ($('bankUnit').value) qs.set('unit', $('bankUnit').value);
   if ($('bankDiff').value) qs.set('difficulty', $('bankDiff').value);
   if ($('bankQ').value.trim()) qs.set('q', $('bankQ').value.trim());
+  const filterKey=qs.toString(), epoch=++bankEpoch;
+  if(filterKey!==bankFilterKey){bankPage=1;bankFilterKey=filterKey;}
   const { questions, units } = await hsApi(`/api/teacher/question-bank?${qs}`);
+  if(epoch!==bankEpoch)return;
   if (!$('bankUnit').dataset.filled) {
     $('bankUnit').innerHTML = '<option value="">全部单元</option>' + units.map((u) => `<option>${hsEsc(u)}</option>`).join('');
+    if(units.includes(qs.get('unit'))) $('bankUnit').value=qs.get('unit');
     $('bankUnit').dataset.filled = '1';
   }
   $('bankCount').textContent=questions.length+' 道题';
-  $('bankList').innerHTML = questions.map((q) => `<div class="bank-item">
+  renderBank(questions);
+}
+function renderBank(questions) {
+  const view=hsPageSlice(questions,bankPage,10);bankPage=view.page;
+  $('bankList').innerHTML = view.rows.map((q) => `<div class="bank-item">
       <div class="bank-prompt bank-preview">${renderBankPrompt(q.prompt,true)}</div>
 <details class="bank-detail"><summary>题目详情</summary><div class="bank-full">${renderBankPrompt(q.prompt)}${q.hint?`<div class="muted">提示：${hsEsc(q.hint)}</div>`:''}${q.referenceAnswer?`<div class="bank-answer"><strong>教师参考答案</strong>${renderBankPrompt(q.referenceAnswer)}</div>`:''}</div></details>
       <div class="bank-tags">
@@ -92,6 +101,7 @@ async function loadBank() {
       hsToast('已添加到当前卷面');
     };
   });
+  hsRenderPager($('bankPager'),view,page=>{bankPage=page;renderBank(questions);const pane=$('bankList').closest('.compose-bank');if(pane&&pane.scrollHeight>pane.clientHeight&&getComputedStyle(pane).overflowY==='auto'){pane.scrollTop=0;}else if($('bankList').getBoundingClientRect().top<0){$('bankList').scrollIntoView({block:'start'});}});
   // 题库管理（I-31）：编辑回填下方表单；删除两步确认（与草稿删除同式）
   $('bankList').querySelectorAll('[data-edit]').forEach((b) => {
     b.onclick = () => fillBankForm(questions.find((x) => x.id === b.dataset.edit));
@@ -457,7 +467,7 @@ function renderCompose() {
             <button class="secondary" id="bankFCancel" style="display:none">取消编辑</button>
           </div>
           <div class="muted" id="bankFMsg" style="margin-top:6px"></div>
-        </div></details><div id="bankList"></div></section><aside class="compose-editor" aria-label="组卷编辑区"><div class="card compose-editor-card" id="editorCard">
+        </div></details><div id="bankList"></div><div id="bankPager" class="roster-pager bank-pager" aria-label="题库分页"></div></section><aside class="compose-editor" aria-label="组卷编辑区"><div class="card compose-editor-card" id="editorCard">
 <div class="editor-title"><span>组卷编辑器</span><span class="editor-badge">新草稿</span></div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <input id="titleIn" placeholder="作业标题" style="flex:2;min-width:180px">

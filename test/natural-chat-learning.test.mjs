@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {openDb} from '../src/db.mjs';
 import * as A from '../src/accounts.mjs';
 import {createAppServer} from '../src/server.mjs';
-import {bridgeConfig} from '../src/vika.mjs';
+import {bridgeConfig,createBridge} from '../src/vika.mjs';
 import {learningRank} from '../src/learning-rank.mjs';
 const token='synthetic-natural-chat-token-for-tests-only';
 const invocation=(tool,action,params)=>JSON.stringify({type:'homework.tool_call',version:1,tool,action,params});
@@ -35,7 +35,7 @@ async function fixture(t,agentChat=false){
  const poll=async()=> (await api('/api/vika/poll',token,{})).data.event;
  const reply=(id,text)=>api('/api/vika/reply',token,{id,key:'key-'+id,text});
  const count=tables=>tables.map(t=>db.prepare('SELECT count(*) n FROM '+t).get().n);
- return {db,teacher,stranger,a,b,x,students,auth,other,student,api,resolve,send,poll,reply,count};
+ return {db,teacher,stranger,a,b,x,students,auth,other,student,api,resolve,send,poll,reply,count,cfg};
 }
 test('named learning ranking is limited, comparable, scoped, and uses same mastery evidence without raw answers',async t=>{
  const f=await fixture(t);const baseline=f.count(['assignments','drafts','submissions','judgments']);
@@ -153,4 +153,15 @@ test('unified agent decides class for ordinary follow-up and cannot cross scope 
  e=await send('请查低甲');await f.reply(e.id,call(f.b.id,'homework_check','learning_rank',{studentName:'低甲'}));result=await f.poll();r=JSON.parse(result.text);assert.equal(r.ok,true);assert.equal(r.classId,f.b.id);assert.equal(r.result.student.weakGoals[0].score,20);await f.reply(result.id,'查到了');
  const h=(await f.api('/api/teacher/chat/messages?after=0',f.auth)).data;assert.equal(h.agentChat,true);assert.ok(h.messages.some(m=>m.role==='tool'&&m.classId===f.a.id));assert.ok(h.messages.some(m=>m.role==='tool'&&m.classId===f.b.id));assert.ok(h.messages.every(m=>!m.proposal));
  assert.deepEqual(f.count(['assignments','drafts','submissions','judgments']),baseline);
+});
+test('persisted autonomous class binding survives mode disable and revoked class before result delivery',async t=>{
+ for(const mode of ['agent','personal','scope']){
+  const f=await fixture(t,true);const sent=await f.send('查一下',null),e=await f.poll();
+  await f.reply(e.id,JSON.stringify({type:'homework.tool_call',version:1,tool:'homework_check',action:'learning_rank',classId:f.b.id,params:{}}));
+  const config=mode==='agent'?{...f.cfg,agentChat:false}:mode==='personal'?{...f.cfg,personalLearning:false}:{...f.cfg,classrooms:[f.a.id]};
+  const restarted=createBridge(f.db,config);
+  assert.equal(restarted.handle('poll',{})[1].event,null,mode);
+  assert.ok(f.db.prepare('SELECT local_stop_at FROM vika_jobs WHERE id=?').get(sent.data.messageId).local_stop_at,mode);
+  assert.equal(restarted.handle('poll',{})[1].event,null,mode);
+ }
 });

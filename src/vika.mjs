@@ -255,7 +255,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
           // the global fence until the original deadline; never redispatch.
           return [200,{event:null}];
         }
-        if(latest&&row.class_id===null&&agentChat(row.teacher_id)&&stepsFor(row.id).some(x=>{try{const r=JSON.parse(x.result_json);return r.ok&&r.classId&&!scope(row.teacher_id,r.classId)}catch{return false}}))return stopDelivery(row,'该业务班级授权已撤销，未继续投递结果。');
+        if(latest&&row.class_id===null&&stepsFor(row.id).some(x=>{try{const r=JSON.parse(x.result_json);return r.classId&&(!agentChat(row.teacher_id)||!scope(row.teacher_id,r.classId))}catch{return false}}))return stopDelivery(row,'该业务班级授权已撤销，未继续投递结果。');
         if(latest && !cfg.autoDraft) {
           return stopDelivery(row,'工作台：自动流程已停用，不再投递工具结果；仍待 Core 回执或原截止时间。');
         }
@@ -327,7 +327,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       if(id!==(steps.at(-1)?.result_id??row.id)) return [409,{error:'请求已进入下一轮'}];
       const call=workflowCall(text);
       const autonomous=row.class_id===null&&agentChat(row.teacher_id);
-      if(autonomous&&steps.some(x=>{try{const r=JSON.parse(x.result_json);return r.ok&&r.classId&&!scope(row.teacher_id,r.classId)}catch{return false}}))return finish(row,id,key,'该业务班级已撤销授权，未执行后续操作。',''+text);
+      if(row.class_id===null&&steps.some(x=>{try{const r=JSON.parse(x.result_json);return r.classId&&(!agentChat(row.teacher_id)||!scope(row.teacher_id,r.classId))}catch{return false}}))return finish(row,id,key,'该业务班级已撤销授权，未执行后续操作。',''+text);
       const personal=autonomous?{kind:'none'}:personalPolicy(row),personalQuery=['ranking','student'].includes(personal.kind),restrictedPersonal=personal.kind!=='none';
       if(late){
         if(call||proposal(text))return finish(row,id,key,'工作台：任务已超时，未执行此迟到工具或操作提案；此前执行结果未知，请核对工作台，不要自动重做。',text);

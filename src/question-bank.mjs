@@ -6,6 +6,8 @@ import { randomUUID } from 'node:crypto';
 import { ToolError } from './tools/dispatch.mjs';
 import {MAX_REFERENCE_ANSWER_LENGTH} from './limits.mjs';
 import { PYTHON_NESTED_LOOP_SEED } from './python-question-seed.mjs';
+import { LEETCODE_SEED } from './leetcode-question-seed.mjs';
+export { LEETCODE_BANK_UNIT, LEETCODE_BANK_SOURCE, LEETCODE_SEED } from './leetcode-question-seed.mjs';
 export { PYTHON_BANK_UNIT, PYTHON_BANK_SOURCE, PYTHON_NESTED_LOOP_SEED } from './python-question-seed.mjs';
 
 const now = () => new Date().toISOString();
@@ -92,13 +94,16 @@ export function importQuestionBank(db, items = QUESTION_BANK_SEED) {
 // Explicit opt-in. Unlike the legacy hint-backfill importer, never change an
 // existing row, even if a teacher created a matching prompt with empty hints.
 // Only these exact curated seed rows get an automatic workflow source marker.
-export function importPythonQuestionBank(db) {
+export function importPythonQuestionBank(db) { return importCuratedBank(db,PYTHON_NESTED_LOOP_SEED); }
+export function importLeetCodeQuestionBank(db) { return importCuratedBank(db,LEETCODE_SEED); }
+
+function importCuratedBank(db,seed) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const existing = new Set(db.prepare('SELECT prompt FROM question_bank WHERE owner_teacher_id IS NULL').all().map(r=>normPrompt(r.prompt)));
     const insert = db.prepare('INSERT INTO question_bank (id,unit,prompt,item_type,difficulty,exam_method,hint,created_at,reference_answer,source,concept) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
     let added = 0;
-    for (const q of PYTHON_NESTED_LOOP_SEED) {
+    for (const q of seed) {
       const key = normPrompt(q.prompt);
       if (existing.has(key)) continue;
       insert.run(randomUUID(),q.unit,q.prompt,q.itemType,q.difficulty,q.examMethod,q.hint,now(),q.referenceAnswer,q.source,q.concept);
@@ -135,9 +140,12 @@ function validateQuestion(q) {
 }
 
 
+export function curatedSeedForUnit(unit) {
+  return [PYTHON_NESTED_LOOP_SEED,LEETCODE_SEED].find(seed=>seed[0]?.unit===unit)??[];
+}
 export function isCuratedSeed(row) {
-  return !row.owner_teacher_id && row.source===PYTHON_NESTED_LOOP_SEED[0].source &&
-    PYTHON_NESTED_LOOP_SEED.some(s=>s.unit===row.unit&&s.prompt===row.prompt&&s.itemType===row.item_type&&s.difficulty===row.difficulty&&
+  if(!row||row.owner_teacher_id)return false;
+  return curatedSeedForUnit(row.unit).some(s=>s.source===row.source&&s.unit===row.unit&&s.prompt===row.prompt&&s.itemType===row.item_type&&s.difficulty===row.difficulty&&
       (s.examMethod??null)===row.exam_method&&(s.hint??'')===row.hint&&(s.referenceAnswer??'')===row.reference_answer&&s.concept===row.concept);
 }
 function publicLegacy(row) {return !row.owner_teacher_id&&!row.reference_answer&&!row.source;}

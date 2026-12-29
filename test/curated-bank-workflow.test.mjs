@@ -12,14 +12,15 @@ import {gradingHandlers} from '../src/grading.mjs';
 import {submitAnswers} from '../src/submissions.mjs';
 import {executeWorkflow} from '../src/vika-workflow.mjs';
 import {createBridge} from '../src/vika.mjs';
+import {createAppServer} from '../src/server.mjs';
 import {recommendRecipients} from '../src/recipient-recommendation.mjs';
-import {importPythonQuestionBank} from '../src/question-bank.mjs';
+import {importPythonQuestionBank,importLeetCodeQuestionBank,listQuestionBank,LEETCODE_BANK_UNIT,LEETCODE_BANK_SOURCE,LEETCODE_SEED} from '../src/question-bank.mjs';
 
 const unit='Python 嵌套循环';
 const envelope=(tool,action,params)=>({type:'homework.tool_call',version:1,tool,action,params});
 const step=(id,tool,action,result)=>({status:'done',result_id:id,result_json:JSON.stringify({ok:true,tool,action,result})});
 
-function fixture(){
+function fixture(unitOverride=unit){ const unit=unitOverride;
   const db=openDb(':memory:');
   const teacher=A.createUser(db,{role:'teacher',username:'teacher',displayName:'Teacher',password:'pw'});
   const otherTeacher=A.createUser(db,{role:'teacher',username:'other',displayName:'Other',password:'pw'});
@@ -159,4 +160,61 @@ test('connector round trips synthetic review → curated search → actual saved
     assert.equal(response[0],200);
     assert.equal(next(),null);
   }finally{db.close();}
+});
+test('LeetCode curated extension: immutable seeds, scoped search, real local drafts and no external answers',async()=>{
+ const f=fixture(LEETCODE_BANK_UNIT);const {db,teacher,cls,source,run,dispatcher}=f;
+ try{
+  const before=db.prepare("SELECT * FROM question_bank ORDER BY id").all();
+  const priorAssignments=db.prepare("SELECT * FROM assignments ORDER BY id").all();
+  assert.equal(importLeetCodeQuestionBank(db).added,24);
+  assert.equal(importLeetCodeQuestionBank(db).added,0);
+  assert.deepEqual(db.prepare("SELECT * FROM question_bank WHERE source<>? ORDER BY id").all(LEETCODE_BANK_SOURCE),before);
+  assert.deepEqual(db.prepare("SELECT * FROM assignments ORDER BY id").all(),priorAssignments);
+  const visible=listQuestionBank(db,{unit:LEETCODE_BANK_UNIT},teacher.id);
+  assert.equal(visible.length,24);assert.ok(visible.every(q=>q.referenceAnswer&&q.source===LEETCODE_BANK_SOURCE&&!q.editable));
+  assert.equal(new Set(LEETCODE_SEED.map(q=>q.prompt)).size,24);
+  assert.ok(visible.every(q=>['中等','困难'].includes(q.difficulty)&&q.prompt.length<=2000&&q.referenceAnswer.length<=8000&&q.hint.length<=500&&q.prompt.includes('leetcode.com/problems/')));
+  let bank=dispatcher.dispatch(teacher,'homework_build','search_bank',{assignmentId:f.assignmentId},{classId:cls.id});
+  assert.equal(bank.questions.length,24);
+  assert.doesNotMatch(JSON.stringify(bank),/PRIVATE-|private-user|"referenceAnswer":|"hint":/);
+  assert.ok(bank.availableConcepts.length>=7);
+  const concept=bank.availableConcepts[0];
+  assert.ok(dispatcher.dispatch(teacher,'homework_build','search_bank',{assignmentId:f.assignmentId,concepts:[concept]},{classId:cls.id}).questions.every(q=>q.concept===concept));
+  assert.throws(()=>dispatcher.dispatch(teacher,'homework_build','search_bank',{assignmentId:f.foreign},{classId:cls.id}));
+  const tampered=bank.questions[0].bankId;
+  db.prepare('UPDATE question_bank SET reference_answer=? WHERE id=?').run('PRIVATE-FAKE',tampered);
+  assert.ok(!dispatcher.dispatch(teacher,'homework_build','search_bank',{assignmentId:f.assignmentId},{classId:cls.id}).questions.some(q=>q.bankId===tampered));
+  db.prepare('UPDATE question_bank SET reference_answer=? WHERE id=?').run(visible.find(q=>q.id===tampered).referenceAnswer,tampered);
+  const review=run([],'homework_check','review_summary',{assignmentId:f.assignmentId}),steps=[step('review','homework_check','review_summary',review)];
+  bank=run(steps,'homework_build','search_bank',{reviewId:'review'});
+  steps.push(step('bank','homework_build','search_bank',bank));
+  const items=bank.questions.map((q,i)=>({bankId:q.bankId,sourceItemId:source,variantKey:['foundation','consolidation','challenge'][Math.floor(i/8)]}));
+  const saved=run(steps,'homework_build','save_draft',{reviewId:'review',title:'Algorithm practice',items});
+  assert.equal(saved.published,false);assert.equal(saved.itemCount,24);
+  const savedRows=db.prepare('SELECT prompt,reference_answer FROM draft_items WHERE draft_id=? ORDER BY ordinal').all(saved.draftId);
+  assert.ok(savedRows.every((q,i)=>q.prompt===bank.questions[i].prompt&&q.reference_answer===visible.find(v=>v.id===items[i].bankId).referenceAnswer));
+  assert.equal(db.prepare('SELECT count(*) n FROM assignments WHERE draft_id=?').get(saved.draftId).n,0);
+  // Only an isolated in-memory fixture is published by the teacher for this HTTP regression.
+  const pub=dispatcher.dispatch(teacher,'homework_assign','publish',{draftId:saved.draftId,recipients:[{studentId:f.student.id,variantKey:'foundation'}]},{classId:cls.id});
+  const server=createAppServer({db,vika:null});
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  try {
+    const base='http://127.0.0.1:'+server.address().port;
+    const login=async username=>(await(await fetch(base+'/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username,password:'pw'})})).json()).token;
+    const tt=await login('teacher'),st=await login('private-user');
+    const path='/api/teacher/question-bank?unit='+encodeURIComponent(LEETCODE_BANK_UNIT);
+    const tResponse=await fetch(base+path,{headers:{authorization:'Bearer '+tt}});
+    assert.equal(tResponse.status,200);
+    const tJson=await tResponse.json();
+    assert.equal(tJson.questions.length,24);
+    assert.ok(tJson.questions.every(q=>q.referenceAnswer));
+    const blocked=await fetch(base+path,{headers:{authorization:'Bearer '+st}});
+    assert.equal(blocked.status,403);
+    const studentResponse=await fetch(base+'/api/student/assignments/'+pub.assignmentId,{headers:{authorization:'Bearer '+st}});
+    assert.equal(studentResponse.status,200);
+    const studentJson=await studentResponse.json();
+    assert.equal(studentJson.items.length,8);
+    assert.ok(studentJson.items.every(q=>!Object.hasOwn(q,'referenceAnswer')&&!Object.hasOwn(q,'reference_answer')));
+  }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
+ }finally{db.close();}
 });

@@ -5,6 +5,25 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>homework-studio · 检查批改看板</title>
 <link rel="stylesheet" href="/app.css">
+
+<style>
+#boardWrap { max-width:none; padding:18px 18px 30px; }
+.dashboard-workspace { display:flex; gap:14px; align-items:flex-start; flex-wrap:wrap; margin:0 0 14px; }
+.dashboard-switcher { display:inline-flex; gap:4px; padding:4px; background:#eef4fc; border:1px solid #d9e6f4; border-radius:13px; max-width:100%; }
+.dashboard-switcher button { appearance:none; margin:0; min-width:110px; padding:8px 16px; font-size:13px; border-radius:9px; background:transparent; color:#526f8a; font-weight:550; white-space:nowrap; }
+.dashboard-switcher button:hover { color:#225a91; background:#e3effb; }
+.dashboard-switcher button[aria-selected="true"] { background:#fff; color:#1c66aa; font-weight:700; box-shadow:0 1px 6px #3a658326; }
+.dashboard-switcher button:focus-visible { outline:2px solid #0071e3; outline-offset:1px; }
+.dashboard-panel { min-width:0; }
+.dashboard-panel:focus-visible { outline:2px solid #0071e3; outline-offset:3px; }
+.dashboard-panel h2 { color:#294761; }
+@media(max-width:560px) {
+  #boardWrap { padding:12px 10px 24px; }
+  .dashboard-switcher { width:100%; }
+  .dashboard-switcher button { min-width:0; flex:1; padding:8px 5px; font-size:12px; }
+  .topbar #assignmentSelect { width:auto!important; min-width:0; flex:1 1 170px; }
+}
+</style>
 </head>
 <body>
 <div class="shell">
@@ -21,7 +40,19 @@
     </div>
     <div id="gate"></div>
     <div class="page" id="boardWrap" hidden>
-      <div class="stats" id="statRow" style="margin-bottom:14px"></div>
+
+
+      <div class="dashboard-workspace" id="dashboardWorkspace" hidden>
+        <div id="dashboardTabs" class="dashboard-switcher" role="tablist" aria-label="检查批改功能" hidden>
+          <button type="button" id="dashboardTabReview" role="tab" aria-controls="dashboardPanelReview" aria-selected="true" tabindex="0">作答与批改</button>
+          <button type="button" id="dashboardTabItems" role="tab" aria-controls="dashboardPanelItems" aria-selected="false" tabindex="-1">逐题讲评</button>
+          <button type="button" id="dashboardTabLearning" role="tab" aria-controls="dashboardPanelLearning" aria-selected="false" tabindex="-1">学情矩阵</button>
+        </div>
+      </div>
+      <div class="stats" id="statRow" style="margin-bottom:14px" hidden></div>
+      <div id="boardEmpty" hidden role="status"></div>
+      <div class="dashboard-panel" id="dashboardPanelReview" role="tabpanel" aria-labelledby="dashboardTabReview" hidden>
+
 
       <div class="cols-2" style="margin-bottom:14px">
         <section class="card">
@@ -43,12 +74,13 @@
         <div class="roster-filters"><input id="reviewQuery" type="search" placeholder="搜索学生" aria-label="搜索学生"><select id="reviewFilter" aria-label="作答状态"><option value="all">全部状态</option><option value="pending">待批改 / 核对</option><option value="submitted">已提交</option><option value="not_submitted">未提交</option></select></div>
 <div id="studentReviewList" class="grid" style="gap:8px"></div><nav id="studentReviewPager" class="roster-pager" aria-label="学生作答与批改分页" hidden></nav>
       </section>
-      <section style="margin-bottom:14px">
+      </div>
+      <section class="dashboard-panel" id="dashboardPanelItems" role="tabpanel" aria-labelledby="dashboardTabItems" style="margin-bottom:14px" hidden>
         <h2 style="font-size:19px;margin:0 0 12px">逐题讲评</h2>
         <div id="itemList" class="grid"></div>
       </section>
 
-      <section class="card">
+      <section class="dashboard-panel card" id="dashboardPanelLearning" role="tabpanel" aria-labelledby="dashboardTabLearning" hidden>
         <h2 style="font-size:17px">学情矩阵</h2>
         <div id="matrixWrap" style="overflow-x:auto;margin-top:8px"></div><nav id="matrixPager" class="roster-pager" aria-label="学情矩阵分页" hidden></nav>
       </section>

@@ -2,7 +2,8 @@
 // 列表—详情布局：桌面并排，窄屏先列表、点进详情、返回仍在原处。
 const $ = (id) => document.getElementById(id);
 let classes = [];
-let selectedId = null,detailEpoch=0;
+let selectedId = null,detailEpoch=0,classPage=1,studentPage=1;
+let lastStudentClass=null;
 
 async function boot() {
   const shell = await hsInitShell('classes');
@@ -16,6 +17,7 @@ async function loadClasses() {
   const data = await hsApi('/api/teacher/classes');
   classes = data.classes || [];
   if (!classes.some((c) => c.id === selectedId)) selectedId = classes.length===1?classes[0].id:null;
+  if(selectedId){const index=classes.findIndex(c=>c.id===selectedId);if(index>=0)classPage=Math.floor(index/10)+1;}
   renderList();
   if (selectedId) openDetail(selectedId);
 }
@@ -37,6 +39,7 @@ function renderList() {
       hsToast('班级已创建');
       await loadClasses();
       selectedId = created.id;
+      const index=classes.findIndex(c=>c.id===selectedId);classPage=Math.floor(Math.max(0,index)/10)+1;
       renderList();
       openDetail(selectedId);
     } catch (e) { card.querySelector('#createErr').textContent = e.message; }
@@ -50,7 +53,9 @@ function renderList() {
     list.appendChild(empty);
     return;
   }
-  for (const c of classes) {
+  const rows=document.createElement('div');rows.className='stack';list.appendChild(rows);const pager=document.createElement('nav');pager.className='roster-pager';pager.setAttribute('aria-label','班级列表分页');list.appendChild(pager);
+  const renderClassRows=()=>{rows.innerHTML='';const view=hsPageSlice(classes,classPage);classPage=view.page;
+  for (const c of view.rows) {
     const row = document.createElement('div');
     row.className = 'row-item';
     if (c.id === selectedId) row.style.borderColor = 'var(--accent)';
@@ -60,14 +65,16 @@ function renderList() {
     row.querySelector('.title').textContent = c.name;
     row.onclick = () => {
       selectedId = c.id;
-      renderList();
+      renderClassRows();
       openDetail(c.id);
     };
-    list.appendChild(row);
+    rows.appendChild(row);
   }
+  hsRenderPager(pager,view,next=>{classPage=next;renderClassRows();});};renderClassRows();
 }
 
 async function openDetail(classId) {
+  if(lastStudentClass!==classId){studentPage=1;lastStudentClass=classId;}
   const epoch=++detailEpoch;
   const cls = classes.find((c) => c.id === classId);
   const box = $('detail');
@@ -76,9 +83,8 @@ async function openDetail(classId) {
   try {
     const { students } = await hsApi(`/api/teacher/classes/${classId}/students`);
     if(epoch!==detailEpoch||selectedId!==classId)return;
-    const rows = students.map((s) => `
-      <tr><td><strong>${hsEsc(s.display_name)}</strong><div class="faint">@${hsEsc(s.username)}</div></td>
-      <td><button class="secondary small" data-reset="${s.id}" data-name="${hsEsc(s.display_name)}">重置密码</button></td></tr>`).join('');
+    const studentRow=s=>`<tr><td><strong>${hsEsc(s.display_name)}</strong><div class="faint">@${hsEsc(s.username)}</div></td>
+      <td><button class="secondary small" data-reset="${s.id}" data-name="${hsEsc(s.display_name)}">重置密码</button></td></tr>`;
     box.innerHTML = `
       <div class="card" style="margin-bottom:14px">
         <div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap">
@@ -90,7 +96,7 @@ async function openDetail(classId) {
       </div>
       <div class="card" style="margin-bottom:14px">
         <h3 style="font-size:16px">学生名单</h3>
-        ${students.length ? `<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>学生</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>`
+        ${students.length ? `<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>学生</th><th>操作</th></tr></thead><tbody id="studentRows"></tbody></table></div><nav id="studentPager" class="roster-pager" aria-label="学生名单分页" hidden></nav>`
           : '<div class="empty"><div class="big">这个班还没有学生</div>用下面的批量导入一次加进来。</div>'}
         <div id="resetArea" style="margin-top:12px"></div>
       </div>
@@ -103,6 +109,7 @@ async function openDetail(classId) {
           <span class="muted" id="importMsg"></span>
         </div>
       </div>`;
+    const renderStudentRows=()=>{if(!students.length)return;const view=hsPageSlice(students,studentPage);studentPage=view.page;box.querySelector('#studentRows').innerHTML=view.rows.map(studentRow).join('');
     box.querySelectorAll('[data-reset]').forEach((btn) => {
       btn.onclick = () => {
         const area = box.querySelector('#resetArea');
@@ -127,6 +134,7 @@ async function openDetail(classId) {
         };
       };
     });
+    hsRenderPager(box.querySelector('#studentPager'),view,page=>{studentPage=page;renderStudentRows();});};renderStudentRows();
     box.querySelector('#importBtn').onclick = async () => {
       const msg = box.querySelector('#importMsg');
       const lines = box.querySelector('#importText').value.split('\n').map((l) => l.trim()).filter(Boolean);

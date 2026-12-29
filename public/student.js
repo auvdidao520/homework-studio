@@ -5,6 +5,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
 let token = localStorage.getItem('hs_student_token') || '';
+let assignmentPage=1,notifPage=1,notifEpoch=0;
 let me = null;
 const localDate=value=>value?new Date(value).toLocaleString('zh-CN',{hour12:false}):'';
 // Persist only a request key, intended operation, and SHA-256 of the payload.
@@ -76,8 +77,9 @@ function showLogin() {
 let notifCache = [];
 async function refreshNotifCount() {
   try {
-    const data = await api('/api/notifications');
-    notifCache = data.notifications;
+    const epoch=++notifEpoch,data=await api('/api/notifications');
+    if(epoch!==notifEpoch)return null;
+    notifCache=data.notifications;
     $('notifBtn').textContent = data.unreadCount ? `通知（${data.unreadCount}）` : '通知';
     return data;
   } catch { return null; }
@@ -86,7 +88,8 @@ async function refreshNotifCount() {
 function renderNotifs() {
   const box = $('notifList');
   box.innerHTML = notifCache.length ? '' : '<p class="muted">暂无通知。</p>';
-  for (const n of notifCache) {
+  const view=hsPageSlice(notifCache,notifPage);notifPage=view.page;
+  for (const n of view.rows) {
     const row = document.createElement('div');
     row.className = `notif-row${n.read ? ' read' : ''}`;
     const dot = document.createElement('span');
@@ -116,6 +119,7 @@ function renderNotifs() {
     }
     box.appendChild(row);
   }
+  if(view.total){const pager=document.createElement('nav');pager.className='roster-pager';pager.setAttribute('aria-label','通知分页');box.appendChild(pager);hsRenderPager(pager,view,page=>{notifPage=page;renderNotifs();});}
 }
 
 $('notifBtn').onclick = async () => {
@@ -169,7 +173,7 @@ $('loginBtn').onclick = async () => {
       return;
     }
     if (data.user.role !== 'student') throw new Error('不支持的账号类型');
-    token = data.token; me = data.user;
+    token = data.token; me = data.user;assignmentPage=1;notifPage=1;
     localStorage.setItem('hs_student_token', token);
     localStorage.setItem('hs_student_name', data.user.displayName || data.user.username);
     $('loginError').textContent = '';
@@ -183,7 +187,7 @@ $('logoutBtn').onclick = async () => {
   localStorage.removeItem('hs_student_token');
   localStorage.removeItem('hs_student_name');
   token = '';
-  me = null;
+  me = null;assignmentPage=1;notifPage=1;notifCache=[];
   showLogin();
 };
 
@@ -192,7 +196,8 @@ function renderList(assignments) {
   view.hidden = false;
   $('detailView').hidden = true;
   view.innerHTML = assignments.length ? '' : '<div class="card muted">暂无分发给你的作业。老师发布后会出现在这里。</div>';
-  for (const a of assignments) {
+  const page=hsPageSlice(assignments,assignmentPage);assignmentPage=page.page;
+  for (const a of page.rows) {
     const card = document.createElement('div');
     card.className = 'card item-row';
     const status = a.expired && !a.submitted
@@ -210,6 +215,7 @@ function renderList(assignments) {
     card.querySelector('span:last-child').appendChild(btn);
     view.appendChild(card);
   }
+  const pager=document.createElement('nav');pager.className='roster-pager';pager.setAttribute('aria-label','学生作业分页');view.appendChild(pager);hsRenderPager(pager,page,next=>{assignmentPage=next;renderList(assignments);});
 }
 
 const VERDICT_TEXT = { correct: '达到要求', wrong: '未达到', partial: '部分达到', unjudgeable: '暂无法判断' };
@@ -223,7 +229,9 @@ function feedbackCard(data) {
   fb.className = 'card';
   fb.style.marginTop = '12px';
   fb.innerHTML = '<h3 style="margin-top:0;font-size:16px">批改结果与反馈</h3>';
-  for (const ans of lastRound.answers) {
+  const feedbackRows=document.createElement('div'),pager=document.createElement('nav');pager.className='roster-pager';pager.setAttribute('aria-label','批改反馈分页');fb.append(feedbackRows,pager);
+  const renderFeedback=(pageNumber)=>{const page=hsPageSlice(lastRound.answers,pageNumber);feedbackRows.innerHTML='';
+  for (const ans of page.rows) {
     const item = data.items.find((i) => i.id === ans.itemId);
     const row = document.createElement('div');
     row.className = 'fb-row';
@@ -257,8 +265,9 @@ function feedbackCard(data) {
       grow.appendChild(p);
     }
     row.appendChild(grow);
-    fb.appendChild(row);
+    feedbackRows.appendChild(row);
   }
+  hsRenderPager(pager,page,renderFeedback);};renderFeedback(1);
   return fb;
 }
 
@@ -294,13 +303,16 @@ async function openDetail(id) {
     hist.className = 'card';
     hist.style.marginTop = '12px';
     hist.innerHTML = '<h3 style="margin-top:0;font-size:16px">提交记录</h3>';
-    for (const r of data.rounds) {
+    const rounds=document.createElement('div'),pager=document.createElement('nav');pager.className='roster-pager';pager.setAttribute('aria-label','提交记录分页');hist.append(rounds,pager);
+    const renderRounds=(number)=>{const page=hsPageSlice(data.rounds,number);rounds.innerHTML='';
+    for (const r of page.rows) {
       const p = document.createElement('p');
       p.style.margin = '4px 0';
       p.innerHTML = `<span class="chip plain">${esc(KIND_TEXT[r.kind] || r.kind)}</span> <span class="muted">${esc(localDate(r.receivedAt))}</span>`
         + (r.hintSeen ? ' <span class="chip amber plain">使用过提示（自报）</span>' : '');
-      hist.appendChild(p);
+      rounds.appendChild(p);
     }
+    hsRenderPager(pager,page,renderRounds);};renderRounds(1);
     body.appendChild(hist);
   }
 

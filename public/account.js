@@ -1,5 +1,6 @@
 // 账号页（I-17 新增）：当前教师身份、修改密码（改后全部会话失效，需重登）、退出登录。
 const $ = (id) => document.getElementById(id);
+let teacherPage=1;
 
 async function boot() {
   const shell = await hsInitShell('account');
@@ -25,10 +26,11 @@ async function loadTeachers() {
   const box = $('teacherList');
   if (!box) return;
   const { teachers } = await hsApi('/api/teacher/accounts');
+  const renderTeachers=()=>{const view=hsPageSlice(teachers,teacherPage);teacherPage=view.page;
   box.innerHTML = teachers.length
     ? `<table class="tbl"><thead><tr><th>教师</th><th>用户名</th><th>创建于</th><th>操作</th></tr></thead><tbody>
-      ${teachers.map((t) => `<tr><td><strong>${hsEsc(t.display_name)}</strong></td><td>@${hsEsc(t.username)}</td><td class="muted">${hsEsc((t.created_at || '').slice(0, 10))}</td><td><button class="secondary small" data-treset="${t.id}" data-name="${hsEsc(t.display_name)}">重置密码</button></td></tr>`).join('')}
-      </tbody></table>`
+      ${view.rows.map((t) => `<tr><td><strong>${hsEsc(t.display_name)}</strong></td><td>@${hsEsc(t.username)}</td><td class="muted">${hsEsc((t.created_at || '').slice(0, 10))}</td><td><button class="secondary small" data-treset="${t.id}" data-name="${hsEsc(t.display_name)}">重置密码</button></td></tr>`).join('')}
+      </tbody></table><nav id="teacherPager" class="roster-pager" aria-label="教师账号分页" hidden></nav>`
     : '<p class="muted" style="margin:0">暂无教师账号</p>';
   box.querySelectorAll('[data-treset]').forEach((btn) => {
     btn.onclick = () => {
@@ -54,6 +56,7 @@ async function loadTeachers() {
       };
     };
   });
+  hsRenderPager(box.querySelector('#teacherPager'),view,page=>{teacherPage=page;renderTeachers();});};renderTeachers();
 }
 
 $('createTeacherBtn').onclick = async () => {

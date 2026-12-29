@@ -9,6 +9,49 @@ let loadEpoch=0, drawerEpoch=0;
 let reviewRows=[],priorityRows=[],matrixRows=[],matrixGoalIds=new Map(),reviewPage=1,priorityPage=1,matrixPage=1;
 function resetRosterPages(){reviewPage=priorityPage=matrixPage=1;reviewRows=[];priorityRows=[];matrixRows=[];$('reviewQuery').value='';$('reviewFilter').value='all';for(const id of ['studentReviewPager','priorityPager','matrixPager']){$(id).hidden=true;$(id).innerHTML='';}}
 
+
+// Subviews share the same assignment response. Switching is DOM visibility
+// only: no fetch, no rerender, no change to class/assignment, filters, pagination,
+// or the student's grading drawer.
+const DASHBOARD_TABS=[
+  {tab:'dashboardTabReview',panel:'dashboardPanelReview'},
+  {tab:'dashboardTabItems',panel:'dashboardPanelItems'},
+  {tab:'dashboardTabLearning',panel:'dashboardPanelLearning'}
+];
+let activeDashboardTab=0;
+function showDashboardTab(index){
+  activeDashboardTab=index;
+  const ready=!$('dashboardTabs').hidden;
+  DASHBOARD_TABS.forEach(({tab,panel},i)=>{
+    const selected=i===index;
+    $(tab).setAttribute('aria-selected',String(selected));
+    $(tab).tabIndex=selected?0:-1;
+    $(panel).hidden=!ready||!selected;
+  });
+}
+function setDashboardAvailable(available,emptyHtml=''){
+  $('dashboardTabs').hidden=!available;
+  $('dashboardWorkspace').hidden=!available;
+  $('statRow').hidden=!available;
+  $('boardEmpty').hidden=available||!emptyHtml;
+  $('boardEmpty').innerHTML=emptyHtml;
+  showDashboardTab(activeDashboardTab);
+}
+DASHBOARD_TABS.forEach(({tab},i)=>{
+  $(tab).onclick=()=>showDashboardTab(i);
+  $(tab).onkeydown=event=>{
+    let next;
+    if(event.key==='ArrowRight')next=(i+1)%DASHBOARD_TABS.length;
+    else if(event.key==='ArrowLeft')next=(i+DASHBOARD_TABS.length-1)%DASHBOARD_TABS.length;
+    else if(event.key==='Home')next=0;
+    else if(event.key==='End')next=DASHBOARD_TABS.length-1;
+    else return;
+    event.preventDefault();
+    showDashboardTab(next);
+    $(DASHBOARD_TABS[next].tab).focus();
+  };
+});
+
 async function boot() {
   const shell = await hsInitShell('dashboard');
   if (!shell.loggedIn) { hsRenderLogin($('gate'), boot); return; }
@@ -22,6 +65,7 @@ async function loadAssignments() {
   const requestedClass=classId,epoch=++loadEpoch;
   ++drawerEpoch;
   currentAssignment=null;
+  setDashboardAvailable(false);
   resetRosterPages();
   document.body.classList.remove('drawer-open');
   $('studentReviewList').innerHTML='';
@@ -29,7 +73,7 @@ async function loadAssignments() {
   $('pendingList').innerHTML='';
   $('matrixWrap').innerHTML='';$('statRow').innerHTML='';$('itemList').innerHTML='';$('progressText').textContent='';$('progressBar').style.width='0%';
   $('assignmentSelect').innerHTML='';$('assignmentSelect').disabled=true;$('exportBtn').disabled=true;
-  if (!classId) { $('boardWrap').hidden = false; $('statRow').innerHTML = ''; $('itemList').innerHTML = '<div class="empty"><div class="big">请选择班级</div>选择本页班级后查看作业。<div class="act"><a class="btn" href="/classes.html">去班级管理</a></div></div>'; return; }
+  if (!classId) { $('boardWrap').hidden = false; $('statRow').innerHTML = ''; setDashboardAvailable(false,'<div class="empty"><div class="big">请选择班级</div>选择本页班级后查看作业。<div class="act"><a class="btn" href="/classes.html">去班级管理</a></div></div>'); return; }
   const { assignments } = await hsApi(`/api/teacher/assignments?classId=${classId}`);
   if(epoch!==loadEpoch||requestedClass!==classId)return;
   const sel = $('assignmentSelect');
@@ -39,7 +83,7 @@ async function loadAssignments() {
   if (!assignments.length) {
     $('boardWrap').hidden = false;
     $('statRow').innerHTML = '';
-    $('itemList').innerHTML = '<div class="empty"><div class="big">这个班还没有已发布的作业</div>在会话里用 /build 出题、/assign 发布，第一份作业会出现在这里。<div class="act"><a class="btn" href="/teacher.html">去会话出题</a></div></div>';
+    setDashboardAvailable(false,'<div class="empty"><div class="big">这个班还没有已发布的作业</div>在会话里用 /build 出题、/assign 发布，第一份作业会出现在这里。<div class="act"><a class="btn" href="/teacher.html">去会话出题</a></div></div>');
     $('matrixWrap').innerHTML = '';
     return;
   }
@@ -131,6 +175,7 @@ async function load(assignmentId,{preserveDrawer=false}={}) {
   matrixRows=learning.students;matrixGoalIds=new Map();
   for(const student of matrixRows)for(const g of student.goals)matrixGoalIds.set(g.goalId,g.goalName);
   renderMatrixRows();
+  setDashboardAvailable(true);
 }
 
 function renderMatrixRows(){

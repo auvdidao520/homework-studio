@@ -518,7 +518,7 @@ test('S8 学生端启动：登录态下作业列表就绪', async () => {
   const fx = await fixture();
   try {
     const { $ } = await runPage(fx, {
-      page: 'student', scripts: ['/student.js'], tokenKind: 'student',
+      page: 'student', scripts: ['/shell.js','/student.js'], tokenKind: 'student',
       ready: ({ $ }) => !$('listView').hidden && $('listView').textContent.includes('练习')
         && $('who').textContent.includes('学生甲'),
     });
@@ -545,7 +545,7 @@ test('登录角色切换：未登录双端入口，按服务器角色跳转且�
       ready: ({ $ }) => !!$('hsLoginBtn'),
     });
     const student = await runPage(fx, {
-      page: 'student', scripts: ['/student.js'], tokenKind: 'none',
+      page: 'student', scripts: ['/shell.js','/student.js'], tokenKind: 'none',
       ready: ({ $ }) => !$('loginView').hidden && !!$('loginBtn'),
     });
     const checkNav = ({doc}, active) => {
@@ -990,7 +990,7 @@ test('学生真实页面：层卷连续编号、回执丢失重试不重复提�
     const draft=d.dispatch(teacher,'homework_build','save_draft',{title:'分层学生卷面',items},{classId:fx.cls.id});
     const pub=d.dispatch(teacher,'homework_assign','publish',{draftId:draft.draftId,recipients:[{studentId:student.id,variantKey:'B',support:{hints:true}},{studentId:other.id,variantKey:'A'}]},{classId:fx.cls.id});
     const aid=pub.assignmentId;
-    const {$,sandbox}=await runPage(fx,{page:'student',tokenKind:'student',scripts:['/student.js'],ready:({$})=>$('listView').textContent.includes('分层学生卷面')});
+    const {$,sandbox}=await runPage(fx,{page:'student',tokenKind:'student',scripts:['/shell.js','/student.js'],ready:({$})=>$('listView').textContent.includes('分层学生卷面')});
     const card=[...$('listView').querySelectorAll('.item-row')].find(el=>el.textContent.includes('分层学生卷面'));
     await card.querySelector('button').onclick();
     assert.ok($('detailBody').textContent.includes('第 8 题'));
@@ -1052,7 +1052,7 @@ test('订正回执丢失后刷新从本人提交编号恢复，不复制答案�
     submitAnswers(fx.db,student.id,assignment.id,{[item.id]:'历史首答'});
     fx.db.prepare('UPDATE assignments SET revision_open=1 WHERE id=?').run(assignment.id);
     const sessionStore=makeStorage({});
-    const spec={page:'student',tokenKind:'student',scripts:['/student.js'],sessionStore,ready:({$})=>$('listView').textContent.includes('练习')};
+    const spec={page:'student',tokenKind:'student',scripts:['/shell.js','/student.js'],sessionStore,ready:({$})=>$('listView').textContent.includes('练习')};
     const first=await runPage(fx,spec);
     await first.$('listView').querySelector('button').onclick();
     first.$('detailBody').querySelector('textarea').value='本次订正的私密原答';
@@ -1090,7 +1090,7 @@ test('刷新后未入库的提交：不同正文不得重用，重输相同内�
     const student=fx.db.prepare("SELECT id FROM users WHERE role='student'").get();
     const assignment=fx.db.prepare('SELECT id FROM assignments LIMIT 1').get();
     const sessionStore=makeStorage({});
-    const spec={page:'student',tokenKind:'student',scripts:['/student.js'],sessionStore,ready:({$})=>$('listView').textContent.includes('练习')};
+    const spec={page:'student',tokenKind:'student',scripts:['/shell.js','/student.js'],sessionStore,ready:({$})=>$('listView').textContent.includes('练习')};
     const first=await runPage(fx,spec);
     await first.$('listView').querySelector('button').onclick();
     first.$('detailBody').querySelector('textarea').value='原本要提交的答案';
@@ -1265,4 +1265,41 @@ test('批改名单分页：20 名收件人、筛选重置页码、切页不丢�
    $('reviewFilter').value='submitted';$('reviewFilter').onchange();assert.equal(ids().length,1);assert.equal(ids()[0],existing.id);assert.ok(pager.textContent.includes('第 1/1 页'));
    $('reviewFilter').value='all';$('reviewQuery').value='19';$('reviewQuery').oninput();assert.equal(ids().length,1);
  }finally{fx.server.close();}
+});
+
+test('分页回归：教师班级名单、作业历史、学生作业和通知',async()=>{
+ const fx=await fixture();
+ try {
+   const teacher=fx.db.prepare("SELECT id,role FROM users WHERE role='teacher'").get();
+   const existing=fx.db.prepare("SELECT id FROM users WHERE role='student' AND username='s1'").get();
+   A.importStudents(fx.db,teacher.id,fx.cls.id,Array.from({length:11},(_,i)=>({username:'pageclass'+i,displayName:'合成学生'+i,password:'pw'})));
+   const d=createDispatcher({db:fx.db,handlers:[buildHandlers(),assignHandlers()]});
+   for(let j=0;j<12;j++){
+      const draft=d.dispatch(teacher,'homework_build','save_draft',{title:'分页作业 '+j,unit:'分页单元',items:Array.from({length:8},(_,i)=>({prompt:'Q'+i,itemType:'简答',difficulty:'基础',variantKey:'base'}))},{classId:fx.cls.id});
+      d.dispatch(teacher,'homework_assign','publish',{draftId:draft.draftId,recipients:[{studentId:existing.id,variantKey:'base'}]},{classId:fx.cls.id});
+   }
+   const classes=await runPage(fx,{page:'classes',scripts:TEACHER_SCRIPTS('classes'),ready:({$})=>!!$('studentRows')?.querySelector('[data-reset]')});
+   const rows=classes.$('studentRows'),pager=classes.$('studentPager');
+   assert.equal(rows.querySelectorAll('[data-reset]').length,10);
+   rows.querySelector('[data-reset]').onclick();
+   const pass=classes.$('newPass');pass.value='unsaved';
+   pager.querySelector('[data-page="2"]').onclick();
+   assert.equal(rows.querySelectorAll('[data-reset]').length,2);
+   assert.equal(classes.$('newPass'),pass);assert.equal(pass.value,'unsaved');
+   const assignments=await runPage(fx,{page:'assignments',scripts:TEACHER_SCRIPTS('assignments'),ready:({$})=>!!$('list').querySelector('.row-item')});
+   const list=assignments.$('list');
+   assert.equal(list.querySelectorAll('.row-item').length,10);
+   list.querySelector('[data-page="2"]').onclick();
+   assert.equal(list.querySelectorAll('.row-item').length,3);
+   const student=await runPage(fx,{page:'student',tokenKind:'student',scripts:['/shell.js','/student.js'],ready:({$})=>!!$('listView').querySelector('.item-row')});
+   const studentList=student.$('listView');
+   assert.equal(studentList.querySelectorAll('.item-row').length,10);
+   studentList.querySelector('[data-page="2"]').onclick();
+   assert.equal(studentList.querySelectorAll('.item-row').length,3);
+   await student.$('notifBtn').onclick();
+   const notices=student.$('notifView');
+   assert.ok(notices.querySelector('[data-page="2"]'));
+   notices.querySelector('[data-page="2"]').onclick();
+   assert.match(notices.querySelector('.roster-pager').textContent,/2\/2/);
+ } finally {fx.server.close();}
 });

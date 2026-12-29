@@ -3,7 +3,7 @@
 const $ = (id) => document.getElementById(id);
 let classId = '',listEpoch=0,detailEpoch=0;
 let selectedId = new URLSearchParams(location.search).get('assignmentId');
-let rosterPage=1,rosterQuery='',rosterFilter='all';
+let rosterPage=1,rosterQuery='',rosterFilter='all',assignmentPage=1,assignmentCache=[];
 
 async function boot() {
   const shell = await hsInitShell('assignments');
@@ -16,7 +16,7 @@ async function boot() {
 }
 
 async function load() {
-  const scope=classId,epoch=++listEpoch;++detailEpoch;rosterPage=1;rosterQuery='';rosterFilter='all';
+  const scope=classId,epoch=++listEpoch;++detailEpoch;rosterPage=1;rosterQuery='';rosterFilter='all';assignmentPage=1;assignmentCache=[];
   $('detail').innerHTML='<div class="empty">请选择作业查看详情。</div>';
   const list = $('list');list.innerHTML='';
   if (!classId) {
@@ -31,8 +31,15 @@ async function load() {
     list.innerHTML = '<div class="empty"><div class="big">还没有已发布的作业</div>在会话里用 /build 出题、/assign 发布。<div class="act"><a class="btn" href="/teacher.html">去会话出题</a></div></div>';
     return;
   }
-  list.innerHTML = '';
-  for (const a of assignments) {
+  assignmentCache=assignments;
+  if(selectedId){const index=assignments.findIndex(a=>a.id===selectedId);if(index>=0)assignmentPage=Math.floor(index/10)+1;}
+  renderAssignmentList(scope,epoch);
+  if(selectedId){const a=assignments.find(x=>x.id===selectedId);if(a)await openDetail(a);}
+}
+function renderAssignmentList(scope,epoch) {
+  const list=$('list');list.innerHTML='';
+  const page=hsPageSlice(assignmentCache,assignmentPage);assignmentPage=page.page;
+  for (const a of page.rows) {
     const row = document.createElement('div');
     row.className = 'row-item';
     if (a.id === selectedId) row.style.borderColor = 'var(--accent)';
@@ -43,13 +50,10 @@ async function load() {
       ${a.expired ? '<span class="chip red">已过期</span>' : ''}
       <span class="chip ${a.status === 'published' ? 'blue' : 'amber'}">${a.status === 'published' ? '已发布' : hsEsc(a.status)}</span>`;
     row.querySelector('.title').textContent = a.title;
-    row.onclick = () => {if(epoch===listEpoch&&scope===classId)openDetail(a);};
+    row.onclick = () => {if(epoch===listEpoch&&scope===classId){openDetail(a);renderAssignmentList(scope,epoch);}};
     list.appendChild(row);
   }
-  if (selectedId) {
-    const a = assignments.find((x) => x.id === selectedId);
-    if (a) await openDetail(a);
-  }
+  const pager=document.createElement('nav');pager.className='roster-pager';pager.setAttribute('aria-label','作业列表分页');list.appendChild(pager);hsRenderPager(pager,page,next=>{assignmentPage=next;renderAssignmentList(scope,epoch);});
 }
 
 async function openDetail(a) {

@@ -1,6 +1,7 @@
 // 通知页（I-36）：站内通知列表＋未读数＋标已读。数据走 /api/notifications，
 // 服务端按登录教师本人收口，本页不做任何过滤口径。
 const $ = (id) => document.getElementById(id);
+let notifPage=1,loadEpoch=0;
 
 const TYPE_TEXT = {
   assignment_published: '作业发布',
@@ -10,7 +11,8 @@ const TYPE_TEXT = {
   judgment_corrected: '教师改判',
 };
 
-function render({ notifications, unreadCount }) {
+function render(data) {
+  const {notifications,unreadCount}=data;const view=hsPageSlice(notifications,notifPage);notifPage=view.page;
   const root = $('notifRoot');
   root.innerHTML = '';
   const head = document.createElement('div');
@@ -38,7 +40,7 @@ function render({ notifications, unreadCount }) {
   }
   const card = document.createElement('div');
   card.className = 'card';
-  for (const n of notifications) {
+  for (const n of view.rows) {
     const row = document.createElement('div');
     row.className = `notif-row${n.read ? ' read' : ''}`;
     const dot = document.createElement('span');
@@ -68,10 +70,13 @@ function render({ notifications, unreadCount }) {
     card.appendChild(row);
   }
   root.appendChild(card);
+  const pager=document.createElement('nav');pager.className='roster-pager';pager.setAttribute('aria-label','通知分页');root.appendChild(pager);
+  hsRenderPager(pager,view,page=>{notifPage=page;render(data);});
 }
 
 async function load() {
-  render(await hsApi('/api/notifications'));
+  const epoch=++loadEpoch,data=await hsApi('/api/notifications');
+  if(epoch===loadEpoch)render(data);
 }
 
 async function boot() {

@@ -1,6 +1,6 @@
 // 判据管理页（I-17 新增）：按单元看当前判据版本、版本时间线、目标，保存新版本、新增目标。
 const $ = (id) => document.getElementById(id);
-let unit = '';
+let unit = '',lastUnit='',versionPage=1,goalPage=1,loadEpoch=0;
 
 async function boot() {
   const shell = await hsInitShell('criteria');
@@ -27,20 +27,22 @@ function contentHtml(content) {
 }
 
 async function load() {
-  const box = $('body');
+  if(lastUnit!==unit){lastUnit=unit;versionPage=1;goalPage=1;}
+  const scope=unit,epoch=++loadEpoch,box = $('body');
   box.innerHTML = '<div class="card"><span class="muted">加载中…</span></div>';
   try {
-    const data = await hsApi(`/api/teacher/criteria?unit=${encodeURIComponent(unit)}`);
+    const data = await hsApi(`/api/teacher/criteria?unit=${encodeURIComponent(scope)}`);
+    if(epoch!==loadEpoch||scope!==unit)return;
     const { current, versions, goals } = data;
     const goalRow = (g) => `<div class="row-item" style="cursor:default"><div class="avatar violet">标</div>
-      <div class="grow"><div class="title"></div><div class="muted">创建于 ${(g.created_at || '').slice(0, 10)}</div></div>
+      <div class="grow"><div class="title">${hsEsc(g.name)}</div><div class="muted">创建于 ${(g.created_at || '').slice(0, 10)}</div></div>
       <span class="chip ${g.kind === 'unit_target' ? 'blue' : 'violet'}">${g.kind === 'unit_target' ? '单元目标' : '观察目标'}</span></div>`;
-    const timeline = versions.length ? versions.slice().reverse().map((v) => `
+    const timelineRow = v => `
       <div class="tl-item"><div class="tl-dot"></div><div class="tl-body">
         <div><strong>v${v.version}</strong> <span class="muted">· ${(v.created_at || '').slice(0, 19).replace('T', ' ')}</span>
         ${current && v.id === current.id ? ' <span class="chip blue">当前版本</span>' : ''}</div>
         <div style="margin-top:6px">${contentHtml(v.content)}</div>
-      </div></div>`).join('') : '<div class="empty"><div class="big">该单元还没有判据版本</div>在下面保存第一版。</div>';
+      </div></div>`;
     box.innerHTML = `
       <div class="card" style="margin-bottom:14px">
         <div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap">
@@ -52,14 +54,12 @@ async function load() {
       <div class="cols-2" style="align-items:start">
         <div class="card">
           <h3 style="font-size:16px">版本时间线（${versions.length} 版，只增不改）</h3>
-          <div class="timeline" style="margin-top:12px">${timeline}</div>
+          <div id="timelineRows" class="timeline" style="margin-top:12px"></div><nav id="timelinePager" class="roster-pager" aria-label="判据版本分页" hidden></nav>
         </div>
         <div class="grid">
           <div class="card">
             <h3 style="font-size:16px">目标（${goals.length}）</h3>
-            <div class="grid" style="margin-top:10px">
-              ${goals.length ? goals.map(goalRow).join('') : '<span class="muted">该单元还没有目标。</span>'}
-            </div>
+            <div id="goalRows" class="grid" style="margin-top:10px"></div><nav id="goalPager" class="roster-pager" aria-label="目标分页" hidden></nav>
             <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
               <input id="goalName" placeholder="新目标名称" style="flex:1;min-width:140px" autocomplete="off">
               <select id="goalKind" style="width:auto">
@@ -80,7 +80,10 @@ async function load() {
           </div>
         </div>
       </div>`;
-    box.querySelectorAll('.row-item .title').forEach((el, i) => { el.textContent = goals[i].name; });
+    const ordered=versions.slice().reverse();
+    const renderVersions=()=>{const view=hsPageSlice(ordered,versionPage);versionPage=view.page;$('timelineRows').innerHTML=view.rows.map(timelineRow).join('')||'<div class="empty"><div class="big">该单元还没有判据版本</div>在下面保存第一版。</div>';hsRenderPager($('timelinePager'),view,page=>{versionPage=page;renderVersions();});};
+    const renderGoals=()=>{const view=hsPageSlice(goals,goalPage);goalPage=view.page;$('goalRows').innerHTML=view.rows.map(goalRow).join('')||'<span class="muted">该单元还没有目标。</span>';hsRenderPager($('goalPager'),view,page=>{goalPage=page;renderGoals();});};
+    renderVersions();renderGoals();
     box.querySelector('#addGoalBtn').onclick = async () => {
       const name = box.querySelector('#goalName').value.trim();
       const err = box.querySelector('#goalErr');
@@ -109,6 +112,7 @@ async function load() {
       } catch (e) { err.textContent = e.message; }
     };
   } catch (e) {
+    if(epoch!==loadEpoch||scope!==unit)return;
     box.innerHTML = `<div class="card"><span class="error">${hsEsc(e.message)}</span></div>`;
   }
 }

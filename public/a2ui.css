@@ -1,0 +1,50 @@
+
+/* Local catalog only; the layout is driven by component references, never model CSS. */
+.a2ui-host { width:100%;min-width:0;display:grid;gap:10px; }
+.a2ui-surface { --a2-blue:#407eb9;--a2-line:#dce8f2;--a2-muted:#587087;min-width:0;padding:14px 16px;background:#fffdfd;border:1px solid var(--a2-line);border-radius:14px;color:#253c52;line-height:1.55;font-size:14px;overflow-wrap:anywhere; }
+.a2ui-source { font-size:11px;color:#637e97;margin:0 0 12px;letter-spacing:.015em; }
+.a2ui-column,.a2ui-row { display:flex;gap:10px;min-width:0; }
+.a2ui-column { flex-direction:column; }
+.a2ui-row { flex-wrap:wrap;align-items:flex-start; }
+.a2ui-row > * { min-width:0;max-width:100%; }
+.a2ui-row > .a2ui-metric { flex:1 1 118px; }
+.a2ui-card { min-width:0; }
+.a2ui-text { margin:0;white-space:pre-wrap;font-weight:400;line-height:1.6; }
+.a2ui-text[class*="a2ui-h"] { font-weight:650;line-height:1.35;color:#253c52; }
+.a2ui-h1 {font-size:20px}.a2ui-h2{font-size:18px}.a2ui-h3{font-size:16px}.a2ui-h4,.a2ui-h5{font-size:14px}
+.a2ui-caption,.a2ui-label { font-size:12px;color:var(--a2-muted); }
+.a2ui-metric { display:grid;gap:2px;padding:8px 5px 10px; }
+.a2ui-metric-label { font-size:12px;color:var(--a2-muted); }
+.a2ui-metric-value { font-size:24px;font-weight:620;color:#315f86;font-variant-numeric:tabular-nums;line-height:1.15; }
+.a2ui-badge {display:inline-flex;align-self:flex-start;max-width:100%;font-size:12px;padding:3px 9px;border-radius:999px;color:#32678f;background:#edf5fc;font-weight:550;}
+.a2ui-divider {border:0;border-top:1px solid var(--a2-line);margin:2px 0;align-self:stretch;width:auto}
+.a2ui-vertical{border-top:0;border-left:1px solid var(--a2-line)}
+.a2ui-list {margin:0;padding-left:20px;display:grid;gap:7px}
+.a2ui-disclosure{border-top:1px solid var(--a2-line);padding:6px 0}
+.a2ui-disclosure summary{cursor:pointer;list-style:none;padding:6px 2px;display:flex;align-items:center;gap:9px;color:#3a6589;font-weight:550}
+.a2ui-disclosure summary::-webkit-details-marker{display:none}
+.a2ui-disclosure summary::before{content:'';width:7px;height:7px;flex:none;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);transition:transform .18s ease}
+.a2ui-disclosure[open] summary::before{transform:rotate(45deg)}
+.a2ui-disclosure[open] > :not(summary){margin-top:8px}
+.a2ui-table-scroll{width:100%;max-width:100%;overflow:auto;border-radius:8px;scrollbar-width:thin;}
+.a2ui-table{border-collapse:collapse;width:100%;font-size:13px}
+.a2ui-table th,.a2ui-table td{text-align:left;padding:8px 10px;border-bottom:1px solid #edf2f7;white-space:normal;word-break:break-word;}
+.a2ui-table th{font-weight:550;color:#587087;background:#f4f8fc}
+.a2ui-table tr:last-child td{border-bottom:0;}
+.a2ui-chart{margin:0;display:grid;gap:7px}
+.a2ui-chart figcaption{font-size:13px;font-weight:600;color:#587087;margin:2px 0;}
+.a2ui-bar-row{display:grid;grid-template-columns:minmax(40px,110px) minmax(32px,1fr) minmax(18px,auto);gap:8px;align-items:center;line-height:1.35;font-size:12px;}
+.a2ui-bar-label{color:#4b647a;}
+.a2ui-bar-track{min-width:0;height:8px;background:#e9f1f8;border-radius:999px;overflow:hidden;}
+.a2ui-bar-fill{display:block;height:100%;background:linear-gradient(90deg,#9dbddd,#537fb1);border-radius:999px;max-width:100%}
+.a2ui-bar-value{font-variant-numeric:tabular-nums;text-align:right;color:#315f86;}
+.a2ui-surface :focus-visible{outline:2px solid #6598c7;outline-offset:3px;border-radius:4px}
+@media(max-width:760px){.a2ui-surface{padding:12px}.a2ui-row{gap:6px}.a2ui-metric-value{font-size:21px}.a2ui-row>.a2ui-metric{flex-basis:92px}.a2ui-bar-row{grid-template-columns:minmax(40px,90px) minmax(24px,1fr) auto}}
+@media(prefers-reduced-motion:reduce){.a2ui-disclosure summary::before{transition:none}}
+
+
+.a2ui-pager{display:flex;align-items:center;justify-content:center;gap:13px;margin-top:6px;padding:4px;}
+.a2ui-page-status{font-size:12px;color:#587087;white-space:nowrap;font-variant-numeric:tabular-nums}
+.a2ui-pager .a2ui-page-button{padding:6px 8px;font-size:12px;font-weight:550;min-height:35px;background:transparent;color:#356eaa;border:0;box-shadow:none}
+.a2ui-pager .a2ui-page-button:disabled{color:#8da0af;opacity:.65;cursor:default}
+

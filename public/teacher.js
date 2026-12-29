@@ -139,7 +139,7 @@ async function loadHistory(onlyReplies=false,forceFollow=false) {
       const turnId=m.role==='user'?m.id:m.workflow?.jobId||m.parentMessageId||(m.conversationId?lastTurnByConversation.get(m.conversationId):null)||m.id;
       if (m.role === 'assistant') {
         if(m.workflow?.jobId){finishWorkflow(m.workflow.jobId);updateJob(m.workflow.jobId,'replied',true,m.classId);}
-        if (!m.proposal) { const bubble=addMsg('assistant',m.content,turnId,animateNew,m);turns.set(m.id,ownerTurn(turnId,m));if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);continue; }
+        if (!m.proposal) { const bubble=addMsg('assistant',m.content,turnId,animateNew,m);turns.set(m.id,ownerTurn(turnId,m));if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);const surface=m.a2uiSource==='agent'&&window.hsRenderA2ui?.(m.a2ui,m.a2uiSource);if(surface){ownerTurn(turnId,m).response.appendChild(surface);animateArrival(surface,animateNew);}continue; }
         const action=m.proposal.action==='publish'?'发布作业':m.proposal.action==='save_draft'?'保存作业草稿':m.proposal.tool+'.'+m.proposal.action;
         const bubble=addMsg('assistant',m.applied?'已执行：'+action:'建议'+action+'，等待你的确认。',turnId,animateNew,m);turns.set(m.id,ownerTurn(turnId,m));
         if(m.proposal.action==='save_draft'){
@@ -171,7 +171,7 @@ async function loadHistory(onlyReplies=false,forceFollow=false) {
         };
         bubble.appendChild(button);
       } else if (m.role === 'tool') {
-        try { const t=JSON.parse(m.content);addToolResult(TOOL_LABEL[t.tool]||t.tool,t.result,{workflow:m.workflow,tool:t.tool,action:t.action,artifact:m.artifact,messageId:turnId,classId:m.classId,className:m.className,conversationId:m.conversationId,animate:animateNew}); } catch { /* 损坏记录 */ }
+        try { const t=JSON.parse(m.content);addToolResult(TOOL_LABEL[t.tool]||t.tool,t.result,{workflow:m.workflow,tool:t.tool,action:t.action,artifact:m.artifact,messageId:turnId,classId:m.classId,className:m.className,conversationId:m.conversationId,animate:animateNew,a2ui:m.a2ui,a2uiSource:m.a2uiSource}); } catch { /* 损坏记录 */ }
       } else if (m.role === 'user') {
         if (m.content){const bubble=userBubble(m.content,m.id,animateNew,m);if(m.delivery==='local')updateJob(m.id,'local');if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);}
         if(!m.content&&m.attachments?.length)currentTurn=newTurn(m.id,m);if(m.conversationId)lastTurnByConversation.set(m.conversationId,m.id);if(m.workflow?.jobId&&m.workflow.jobId!==m.id){turns.set(m.workflow.jobId,ownerTurn(m.id,m));if(statusById.has(m.id))statusById.set(m.workflow.jobId,statusById.get(m.id));}
@@ -359,7 +359,9 @@ function addToolResult(command, result, meta={}) {
         link=['/dashboard.html?classId='+encodeURIComponent(turn.classId||'')+(result.assignmentId?'&assignmentId='+encodeURIComponent(result.assignmentId):''),'打开检查批改看板'];
       }
     }
-    if(lines.length){for(const text of lines){const row=document.createElement('div');row.textContent=text;body.appendChild(row);}if(link)appendLink(body,...link);}
+    const surface=meta.a2uiSource==='tool'&&window.hsRenderA2ui?.(meta.a2ui,meta.a2uiSource);
+    if(surface){body.appendChild(surface);if(link)appendLink(body,...link);}
+    else if(lines.length){for(const text of lines){const row=document.createElement('div');row.textContent=text;body.appendChild(row);}if(link)appendLink(body,...link);}
     else appendDiagnostic(body,result,'查看工具结果详情');
   }
   div.appendChild(body);addStep(turn,div);if(!failed)showArtifact(turn,result,meta.artifact,meta.animate);scrollBottom();

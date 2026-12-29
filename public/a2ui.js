@@ -111,7 +111,7 @@
   const asText=x=>scalar(x)&&x!==null?String(x):'';
   function renderSurface(s,source,serial){
     const frame=el('section','a2ui-surface');frame.setAttribute('aria-label',source==='tool'?'结构化工具结果':'AI 生成的交互界面');
-    if(source==='agent')frame.appendChild(el('div','a2ui-source','AI 生成建议 · 非权威数据，请核实'));
+    frame.appendChild(el('div','a2ui-source',source==='agent'?'AI 生成建议 · 非权威数据，请核实':'平台工具结果'));
     if(!s.components.has('root'))return null;
     function read(v){return value(s.model,v);}
     function text(v){return asText(read(v));}

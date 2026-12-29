@@ -77,12 +77,12 @@ await post('reply',{id:bad.id,key:'qa-a2ui-bad',text:envelope([msg('createSurfac
 await ev(()=>loadHistory(true,true));await waitFor(()=>document.querySelector('#messages').textContent.includes('安全文字回退'));assert.equal((await cards()).length,2);assert.equal(db.prepare('SELECT count(*) n FROM assignments').get().n,beforePublish);
 await sendText('给二班展示讲评图表');const review=(await post('poll',{})).event;assert(review&&review.conversationId===b.conversationId);
 await post('reply',{id:review.id,key:'qa-a2ui-review',text:JSON.stringify({type:'homework.tool_call',version:1,tool:'homework_check',action:'review_summary',params:{}})});
-await ev(()=>loadHistory(true,true));await waitFor(()=>document.querySelector('.msg.tool .a2ui-host'));
-assert(await ev(()=>{const tool=document.querySelector('.msg.tool .a2ui-host');return tool.textContent.includes('本次讲评统计')&&tool.textContent.includes('应交人数')&&tool.textContent.includes('1')&&!tool.querySelector('.a2ui-source')}));
-assert(await ev(()=>document.querySelector('.msg.tool').textContent.includes('打开检查批改看板')));
+await ev(()=>loadHistory(true,true));await waitFor(()=>[...document.querySelectorAll('#messages .a2ui-host')].find(n=>n.textContent.includes('本次讲评统计')));
+assert(await ev(()=>{const tool=[...document.querySelectorAll('#messages .a2ui-host')].find(n=>n.textContent.includes('本次讲评统计'));return tool.textContent.includes('本次讲评统计')&&tool.textContent.includes('应交人数')&&tool.textContent.includes('1')&&tool.querySelector('.a2ui-source').textContent==='平台工具结果'&&!tool.closest('.turn-steps')&&tool.getBoundingClientRect().height>0}));
+assert(await ev(()=>[...document.querySelectorAll('#messages .a2ui-host')].find(n=>n.textContent.includes('本次讲评统计')).textContent.includes('打开检查批改看板')&&!!document.querySelector('.msg.tool .tool-diagnostic')));
 assert.equal(db.prepare('SELECT count(*) n FROM assignments').get().n,beforePublish);
 await send('Page.navigate',{url:url+'/teacher.html'});await waitFor(()=>document.querySelectorAll('#messages .a2ui-host').length===3);
-assert.equal((await cards()).length,3);
+assert.equal((await cards()).length,3);assert(await ev(()=>[...document.querySelectorAll('#messages .a2ui-host')].find(n=>n.textContent.includes('本次讲评统计')).getBoundingClientRect().height>0));
 }finally{if(ws)ws.close();c.kill();server.close();db.close();}
 });
 

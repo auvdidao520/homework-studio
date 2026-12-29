@@ -324,7 +324,7 @@ function addToolResult(command, result, meta={}) {
   $('welcome')?.remove();
   const div=document.createElement('div'); div.className='msg tool';
   const head=document.createElement('div'); head.className='tool-head'; head.textContent='工具结果 · '+command; div.appendChild(head);
-  const body=document.createElement('div');
+  const body=document.createElement('div');let visibleSurface=null;
   const jobId=meta.workflow?.jobId;const turn=ownerTurn(jobId||meta.messageId,meta);
   const key=jobId&&meta.tool&&meta.action?jobId+'\u0000'+meta.tool+'\u0000'+meta.action:null;
   const failed=result&&typeof result==='object'&&!!result.error;
@@ -360,11 +360,11 @@ function addToolResult(command, result, meta={}) {
       }
     }
     const surface=meta.a2uiSource==='tool'&&window.hsRenderA2ui?.(meta.a2ui,meta.a2uiSource);
-    if(surface){body.appendChild(surface);if(link)appendLink(body,...link);}
+    if(surface){visibleSurface=surface;if(link)appendLink(surface,...link);appendDiagnostic(body,result,'查看原始工具结果');}
     else if(lines.length){for(const text of lines){const row=document.createElement('div');row.textContent=text;body.appendChild(row);}if(link)appendLink(body,...link);}
     else appendDiagnostic(body,result,'查看工具结果详情');
   }
-  div.appendChild(body);addStep(turn,div);if(!failed)showArtifact(turn,result,meta.artifact,meta.animate);scrollBottom();
+  div.appendChild(body);addStep(turn,div);if(visibleSurface){turn.response.appendChild(visibleSurface);animateArrival(visibleSurface,meta.animate);}if(!failed)showArtifact(turn,result,meta.artifact,meta.animate);scrollBottom();
   return div;
 }
 

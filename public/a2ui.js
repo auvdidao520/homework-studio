@@ -35,7 +35,7 @@
   }
   function setValue(root,path,newVal){
     const keys=pointer(path);
-    if(!keys.length){check(newVal===null||rec(newVal));return newVal===null?Object.create(null):copy(newVal);}
+    if(!keys.length){check(rec(newVal));return copy(newVal);}
     let cur=root;
     for(const k of keys.slice(0,-1)){check(rec(cur)||Array.isArray(cur));if(Array.isArray(cur))check(/^(0|[1-9]\d*)$/.test(k)&&Number(k)<MAX_ROWS);
       if(!owns(cur,k))cur[k]=Object.create(null);cur=cur[k];}
@@ -101,10 +101,10 @@
       const s={components:new Map(),model:p.dataModel===undefined?Object.create(null):p.dataModel};check(rec(s.model));
       if(p.components!==undefined)componentUpdates(s,p.components);validateGraph(s);states.set(p.surfaceId,s);return;
     }
-    const s=states.get(p.surfaceId);check(!!s);
     if(type==='deleteSurface'){check(Object.keys(p).length===1);states.delete(p.surfaceId);return;}
+    const s=states.get(p.surfaceId);check(!!s);
     if(type==='updateComponents'){check(Object.keys(p).every(k=>['surfaceId','components'].includes(k)));componentUpdates(s,p.components);}
-    else{check(Object.keys(p).every(k=>['surfaceId','path','value'].includes(k))&&owns(p,'value'));s.model=setValue(s.model,p.path??'/',p.value);}
+    else{check(Object.keys(p).every(k=>['surfaceId','path','value'].includes(k))&&owns(p,'value'));s.model=setValue(s.model,owns(p,'path')?p.path:'/',p.value);}
     validateGraph(s);
   }
   const el=(name,cls,text)=>{const n=document.createElement(name);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;};

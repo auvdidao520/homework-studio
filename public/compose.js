@@ -32,7 +32,42 @@ function itemRow(it, i) {
   </div>`;
 }
 
-function updateComposeBadge(){const badge=$('composeSelectedCount');if(badge)badge.textContent=String(editingDraft?draftRows.length:items.length);}
+
+const bankOrigin=new WeakMap();
+let visibleBankQuestions=[],selectionDialogGoingToEditor=false;
+const currentRows=()=>editingDraft?draftRows:items;
+function bankAlreadySelected(q){
+  return currentRows().some(row=>bankOrigin.get(row)===q.id||(String(row.prompt).trim()===String(q.prompt).trim()&&(row.variantKey||'base')==='base'));
+}
+function syncBankSelection(){
+  const list=$('bankList');if(!list)return;
+  for(const b of list.querySelectorAll('[data-add]')){
+    const q=visibleBankQuestions.find(q=>q.id===b.dataset.add);if(!q)continue;
+    const selected=bankAlreadySelected(q);b.disabled=selected;b.textContent=selected?'✓ 已选':'添加';b.setAttribute('aria-label',selected?'已选入当前卷面':'加入当前卷面');
+    b.classList.toggle('bank-added',selected);
+  }
+}
+function updateComposeBadge(){
+  const count=String(currentRows().length);
+  const badge=$('composeSelectedCount');if(badge)badge.textContent=count;
+  const quick=$('bankSelectedCount');if(quick)quick.textContent=count;
+  syncBankSelection();
+  if($('bankSelectedDialog')?.open)renderSelectionSummary();
+}
+function renderSelectionSummary(){
+  const rows=currentRows(),root=$('bankSelectedList');
+  $('bankSelectedTitle').textContent='已选题目 · '+rows.length;
+  root.innerHTML=rows.map((row,i)=>'<article class="selection-row"><div class="selection-copy"><span class="selection-index">'+(i+1).toString().padStart(2,'0')+'</span><div><p>'+hsEsc(row.prompt||'（未填写题面）')+'</p><small>'+hsEsc(row.difficulty||'未分类')+' · '+hsEsc(row.itemType||'题目')+'</small></div></div><button type="button" class="ghost small" data-remove-selected="'+i+'" aria-label="移除第 '+(i+1)+' 题">移除</button></article>').join('')||'<p class="muted selection-empty">还未选择题目。在题库中点击添加即可。</p>';
+  for(const button of root.querySelectorAll('[data-remove-selected]'))button.onclick=()=>{
+    if(savingContent||savingNewDraft||publishing||previewing)return;
+    const i=Number(button.dataset.removeSelected);currentRows().splice(i,1);
+    if(editingDraft){markDraftDirty();renderDraftRows();}else renderItems();
+    const remain=root.querySelectorAll('[data-remove-selected]');(remain[Math.min(i,remain.length-1)]||$('bankSelectedClose')).focus();
+  };
+  const counts=$('bankSelectedMix');
+  counts.textContent=DIFFS.map(d=>d+' '+rows.filter(r=>r.difficulty===d).length).join(' · ');
+}
+
 function switchComposeTab(tab,focus=false){
   const bank=tab==='bank';
   for(const [key,on] of [['bank',bank],['editor',!bank]]){const button=$('composeTab-'+key),panel=$('composePanel-'+key);button.setAttribute('aria-selected',String(on));button.tabIndex=on?0:-1;panel.hidden=!on;if(on&&focus)button.focus();}
@@ -83,7 +118,7 @@ async function loadBank() {
   renderBank(questions);
 }
 function renderBank(questions) {
-  const view=hsPageSlice(questions,bankPage,18);bankPage=view.page;
+  const view=hsPageSlice(questions,bankPage,18);bankPage=view.page;visibleBankQuestions=view.rows;
   $('bankList').classList.toggle('bank-short',view.rows.length<=3);
   $('bankList').innerHTML = view.rows.map((q) => `<div class="bank-item">
       <div class="bank-prompt bank-preview">${renderBankPrompt(q.prompt,true)}</div>
@@ -102,14 +137,17 @@ function renderBank(questions) {
   $('bankList').querySelectorAll('[data-add]').forEach((b) => {
     b.onclick = () => {
       const q = questions.find((x) => x.id === b.dataset.add);
+      if(!q||bankAlreadySelected(q)||savingNewDraft)return;
       const row={
         prompt: q.prompt, itemType: q.itemType, difficulty: q.difficulty,
         examMethod: q.examMethod || '', hint: q.hint || '', referenceAnswer:q.referenceAnswer||'', variantKey: 'base', goalId: '',
       };
-      if(editingDraft){if(savingContent||publishing)return;draftRows.push(row);markDraftDirty();renderDraftRows();}else{items.push(row);renderItems();}
+      bankOrigin.set(row,q.id);
+      if(editingDraft){if(savingContent||publishing||previewing)return;draftRows.push(row);markDraftDirty();renderDraftRows();}else{items.push(row);renderItems();}
       hsToast('已添加到当前卷面');
     };
   });
+  syncBankSelection();
   hsRenderPager($('bankPager'),view,page=>{bankPage=page;renderBank(questions);const pane=$('bankList').closest('.bank-scroll');if(pane&&pane.scrollHeight>pane.clientHeight&&getComputedStyle(pane).overflowY==='auto'){pane.scrollTop=0;}else if($('bankList').getBoundingClientRect().top<0){$('bankList').scrollIntoView({block:'start'});}});
   // 题库管理（I-31）：编辑回填下方表单；删除两步确认（与草稿删除同式）
   $('bankList').querySelectorAll('[data-edit]').forEach((b) => {
@@ -465,7 +503,7 @@ async function openDraft(id) {
 }
 
 function renderCompose() {
-  $('composeRoot').innerHTML = `<div class="compose-segment" role="tablist" aria-label="出题功能"><button type="button" id="composeTab-bank" role="tab" aria-controls="composePanel-bank" aria-selected="true">题库</button><button type="button" id="composeTab-editor" role="tab" aria-controls="composePanel-editor" aria-selected="false" tabindex="-1">组卷 <span id="composeSelectedCount" class="segment-count">0</span></button></div><div class="compose-cols"><section id="composePanel-bank" class="compose-bank" role="tabpanel" aria-labelledby="composeTab-bank"><div class="bank-scroll"><div class="bank-heading"><h2>题库 <span id="bankCount" class="muted"></span></h2></div><div class="bank-filter-panel"><div class="toolbar-filters"><select id="bankUnit"><option value="">全部单元</option></select>
+  $('composeRoot').innerHTML = `<div class="compose-segment" role="tablist" aria-label="出题功能"><button type="button" id="composeTab-bank" role="tab" aria-controls="composePanel-bank" aria-selected="true">题库</button><button type="button" id="composeTab-editor" role="tab" aria-controls="composePanel-editor" aria-selected="false" tabindex="-1">组卷 <span id="composeSelectedCount" class="segment-count">0</span></button></div><div class="compose-cols"><section id="composePanel-bank" class="compose-bank" role="tabpanel" aria-labelledby="composeTab-bank"><div class="bank-scroll"><div class="bank-heading"><h2>题库 <span id="bankCount" class="muted"></span></h2><button id="bankSelectedOpen" type="button" class="bank-selection-trigger" aria-haspopup="dialog"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="4" width="14" height="16" rx="3"/><path d="M9 9h6M9 13h6M9 17h3"/></svg>已选题目 <span id="bankSelectedCount" class="segment-count">0</span></button></div><div class="bank-filter-panel"><div class="toolbar-filters"><select id="bankUnit"><option value="">全部单元</option></select>
           <select id="bankDiff"><option value="">全部难度</option>${DIFFS.map((d) => `<option>${d}</option>`).join('')}</select>
           <input id="bankQ" placeholder="关键词" aria-label="题目搜索">
         </div></div><details class="bank-form card" id="bankForm"><summary>＋ 新增个人题目 / 编辑题目</summary><div class="bank-form-body">
@@ -541,7 +579,8 @@ function renderCompose() {
             </div>
           </div>
         </div>
-        </section></div>`;
+        </section></div><dialog id="bankSelectedDialog" class="selected-dialog" aria-labelledby="bankSelectedTitle"><div class="selection-head"><div><h2 id="bankSelectedTitle">已选题目</h2><p id="bankSelectedMix" class="muted"></p></div><button id="bankSelectedClose" type="button" class="ghost" aria-label="关闭已选题目">×</button></div><div id="bankSelectedList" class="selection-list"></div><div class="selection-footer"><button id="bankSelectedContinue" type="button" class="secondary">继续选题</button><button id="bankSelectedGo" type="button">进入组卷 →</button></div></dialog>`;
+    {const dialog=$('bankSelectedDialog'),trigger=$('bankSelectedOpen');trigger.onclick=()=>{selectionDialogGoingToEditor=false;renderSelectionSummary();dialog.showModal();$('bankSelectedClose').focus();};const closeSummary=()=>{dialog.close();trigger.focus({preventScroll:true});};$('bankSelectedClose').onclick=$('bankSelectedContinue').onclick=closeSummary;dialog.addEventListener('cancel',e=>{e.preventDefault();closeSummary();});$('bankSelectedGo').onclick=()=>{selectionDialogGoingToEditor=true;dialog.close();switchComposeTab('editor',true);};dialog.addEventListener('close',()=>{if(!selectionDialogGoingToEditor)trigger.focus({preventScroll:true});});dialog.addEventListener('click',e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeSummary();}});}
     for(const key of ['bank','editor']){const button=$('composeTab-'+key);button.onclick=()=>switchComposeTab(key);button.onkeydown=e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();switchComposeTab(e.key==='Home'?'bank':e.key==='End'?'editor':key==='bank'?'editor':'bank',true);}};}
     $('bankFSave').onclick = async () => {
       const body = {

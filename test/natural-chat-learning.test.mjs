@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {openDb} from '../src/db.mjs';
+import * as A from '../src/accounts.mjs';
+import {createAppServer} from '../src/server.mjs';
+import {bridgeConfig} from '../src/vika.mjs';
+import {learningRank} from '../src/learning-rank.mjs';
+const token='synthetic-natural-chat-token-for-tests-only';
+const invocation=(tool,action,params)=>JSON.stringify({type:'homework.tool_call',version:1,tool,action,params});
+async function fixture(t){
+ const db=openDb(':memory:');const teacher=A.createUser(db,{role:'teacher',username:'owner',displayName:'Owner',password:'pw'}),stranger=A.createUser(db,{role:'teacher',username:'stranger',displayName:'Stranger',password:'pw'});
+ const a=A.createClass(db,teacher.id,'算法训练一班'),b=A.createClass(db,teacher.id,'算法训练二班'),x=A.createClass(db,stranger.id,'外部实验班');
+ const students=['低甲','低乙','高丙','缺证据'].map((displayName,i)=>A.createUser(db,{role:'student',username:'student-'+i,displayName,password:'pw'}));
+ const outside=A.createUser(db,{role:'student',username:'outside-student',displayName:'外班不可见',password:'pw'});
+ students.forEach(s=>A.addExistingStudent(db,teacher.id,a.id,s.id));A.addExistingStudent(db,teacher.id,b.id,students[0].id);A.addExistingStudent(db,stranger.id,x.id,outside.id);
+ const at=new Date(Date.now()-60000).toISOString();
+ db.prepare("INSERT INTO goals(id,unit,name,kind,created_at) VALUES('g','unit','循环次数','observation',?)").run(at);
+ function paper(id,cls,owner,stu,verdict){
+   db.prepare('INSERT INTO assignments(id,class_id,teacher_id,title,unit,created_at,published_at) VALUES(?,?,?,?,?,?,?)').run(id,cls.id,owner.id,id,'unit',at,at);
+   db.prepare("INSERT INTO assignment_items(id,assignment_id,ordinal,prompt,item_type,difficulty,goal_id) VALUES(?,?,1,?,'解答','基础','g')").run(id+'i',id,id+' prompt');
+   db.prepare('INSERT INTO assignment_recipients(id,assignment_id,student_id) VALUES(?,?,?)').run(id+'r',id,stu.id);
+   db.prepare("INSERT INTO submissions(id,assignment_id,student_id,kind,received_at) VALUES(?,?,?,'initial',?)").run(id+'s',id,stu.id,at);
+   db.prepare('INSERT INTO answers(id,submission_id,assignment_item_id,text,created_at) VALUES(?,?,?,?,?)').run(id+'a',id+'s',id+'i','SECRET RAW ANSWER '+stu.username,at);
+   if(verdict)db.prepare("INSERT INTO judgments(id,answer_id,source,verdict,created_at) VALUES(?,?,'teacher',?,?)").run(id+'j',id+'a',verdict,at);
+ }
+ paper('a1',a,teacher,students[0],'wrong');paper('a2',a,teacher,students[1],'wrong');paper('a3',a,teacher,students[2],'correct');paper('a4',a,teacher,students[3],'partial');
+ paper('b1',b,teacher,students[0],'correct');paper('x1',x,stranger,outside,'correct');
+ const cfg={token,teacher:teacher.id,classroom:a.id,classrooms:[a.id,b.id],classScopeMode:'synthetic-demo',autoDraft:true,personalLearning:true,generalChat:true};
+ const app=createAppServer({db,vika:cfg});await new Promise(r=>app.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+app.address().port;
+ t.after(async()=>{app.closeAllConnections();await new Promise(r=>app.close(r));db.close()});
+ const api=async(path,auth,body)=>{const r=await fetch(base+path,{method:body===undefined?'GET':'POST',headers:{'content-type':'application/json',...(auth?{authorization:'Bearer '+auth}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});return {status:r.status,data:await r.json()}};
+ const auth=(await api('/api/login',null,{username:'owner',password:'pw'})).data.token,other=(await api('/api/login',null,{username:'stranger',password:'pw'})).data.token,student=(await api('/api/login',null,{username:'student-0',password:'pw'})).data.token;
+ const resolve=(content,user=auth)=>api('/api/teacher/chat/resolve',user,{content});
+ const send=(content,classId,user=auth)=>api('/api/teacher/chat/messages',user,{content,classId});
+ const poll=async()=> (await api('/api/vika/poll',token,{})).data.event;
+ const reply=(id,text)=>api('/api/vika/reply',token,{id,key:'key-'+id,text});
+ const count=tables=>tables.map(t=>db.prepare('SELECT count(*) n FROM '+t).get().n);
+ return {db,teacher,stranger,a,b,x,students,auth,other,student,api,resolve,send,poll,reply,count};
+}
+test('named learning ranking is limited, comparable, scoped, and uses same mastery evidence without raw answers',async t=>{
+ const f=await fixture(t);const baseline=f.count(['assignments','drafts','submissions','judgments']);
+ const r=learningRank(f.db,f.teacher,f.a.id,{limit:1});
+ assert.equal(r.status,'ok');assert.equal(r.studentCount,4);assert.equal(r.assessedCount,3);assert.equal(r.insufficientCount,1);assert.equal(r.lowestTieCount,2);assert.equal(r.returnedCount,1);assert.equal(r.students[0].score,0);assert.equal(r.students[0].preliminaryGoalCount,1);assert.equal(r.students[0].weakGoals[0].goal,'循环次数');
+ const s=JSON.stringify(r);for(const bad of ['SECRET RAW ANSWER','student-','外班不可见',f.students[0].id])assert.ok(!s.includes(bad),bad);
+ assert.equal(learningRank(f.db,f.teacher,f.a.id,{studentName:'低甲'}).student.weakGoals[0].score,0);
+ assert.equal(learningRank(f.db,f.teacher,f.b.id,{studentName:'低甲'}).student.weakGoals[0].score,20);
+ assert.throws(()=>learningRank(f.db,f.teacher,f.x.id,{}),e=>e.code==='forbidden');
+ assert.throws(()=>learningRank(f.db,f.teacher,f.a.id,{classId:f.b.id}),e=>e.code==='invalid_params');
+ assert.equal(learningRank(f.db,f.teacher,f.a.id,{studentName:'外班不可见'}).status,'not_found');
+ assert.deepEqual(f.count(['assignments','drafts','submissions','judgments']),baseline);
+});
+test('general text, recent class inference, independent class evidence, scope refusal and no mutation',async t=>{
+ const f=await fixture(t);const before=f.count(['assignments','drafts','submissions','judgments']);
+ assert.equal((await f.resolve('你好老吴')).data.status,'general');
+ assert.equal((await f.resolve('这个班谁最菜')).data.status,'needs_class');
+ assert.equal((await f.send('你好老吴',f.a.id)).status,400);
+ const chat=await f.send('你好老吴',null);assert.equal(chat.status,202);assert.equal(chat.data.classId,null);assert.equal(chat.data.scope,'general');
+ const event=await f.poll();assert.equal(event.id,chat.data.messageId);assert.equal(event.automation,false);assert.match(event.text,/没有班级业务范围/);
+ const b=await f.send('算法训练一班：谁的掌握度最低？',f.a.id);assert.equal(b.status,202);
+ assert.equal(await f.poll(),null); // no overtaking active general root
+ const fake=await f.reply(event.id,invocation('homework_check','learning_rank',{}));assert.equal(fake.status,200);
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM vika_tool_steps').get().n,0);
+ const be=await f.poll();assert.equal(be.id,b.data.messageId);assert.match(be.text,/learning_rank/);
+ const ret=await f.reply(be.id,invocation('homework_check','learning_rank',{limit:5}));assert.equal(ret.status,200);
+ const result=await f.poll();const data=JSON.parse(result.text);assert.equal(data.ok,true);assert.equal(data.result.lowestTieCount,2);assert.ok(!result.text.includes('SECRET RAW ANSWER'));assert.ok(!result.text.includes('外班不可见'));
+ const finished=await f.reply(result.id,'最低两位并列，均为初步判断。');assert.equal(finished.status,200);
+ const follow=(await f.resolve('你觉得这个班谁最菜？')).data;assert.equal(follow.status,'resolved');assert.equal(follow.classId,f.a.id);assert.equal(follow.inferred,true);
+ assert.equal((await f.resolve('请分析算法训练二班的学情')).data.classId,f.b.id);
+ assert.equal((await f.resolve('一班和二班谁最菜')).data.status,'ambiguous');
+ assert.equal((await f.resolve('你今天好吗')).data.status,'general');
+ assert.notEqual((await f.resolve('发布')).data.status,'general');
+ const history=(await f.api('/api/teacher/chat/messages?after=0',f.auth)).data;assert.ok(history.messages.some(m=>m.scope==='general'&&m.classId===null));assert.ok(history.messages.some(m=>m.scope==='class'&&m.classId===f.a.id));assert.ok(history.messages.filter(m=>m.scope==='general').every(m=>!m.proposal));
+ const local=await f.send('你好',null,f.other);assert.equal(local.status,200);assert.equal(local.data.routed,'stored');assert.equal(await f.poll(),null);
+ const otherHistory=(await f.api('/api/teacher/chat/messages?after=0',f.other)).data;assert.equal(otherHistory.messages.length,1);assert.ok(otherHistory.messages.every(m=>m.classId===null));
+ assert.equal((await f.send('你好',null,f.student)).status,403);
+ assert.deepEqual(f.count(['assignments','drafts','submissions','judgments']),before);
+});
+test('personal config requires explicit synthetic allowlist and defaults closed',()=>{
+ const base={HS_VIKA_TOKEN:token,HS_VIKA_TEACHER:'teacher',HS_VIKA_CLASS:'a'};
+ assert.throws(()=>bridgeConfig({...base,HS_VIKA_PERSONAL_LEARNING:'1'}),/synthetic-demo/);
+ const c=bridgeConfig({...base,HS_VIKA_CLASSES:'["a"]',HS_VIKA_CLASS_SCOPE_MODE:'synthetic-demo',HS_VIKA_PERSONAL_LEARNING:'1',HS_VIKA_GENERAL_CHAT:'1'});assert.equal(c.personalLearning,true);assert.equal(c.generalChat,true);
+ assert.equal(bridgeConfig(base).personalLearning,false);
+});

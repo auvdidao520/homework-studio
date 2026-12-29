@@ -191,8 +191,8 @@ function storedArtifact(db,user,conv,m){
   catch{return undefined;}
 }
 function ownedChatConversations(db,teacherId){
-  return db.prepare(`SELECT c.* FROM conversations c WHERE c.teacher_id=? AND EXISTS(
-    SELECT 1 FROM classes k WHERE k.id=c.class_id AND k.teacher_id=c.teacher_id) ORDER BY c.created_at,c.rowid`).all(teacherId);
+  return db.prepare(`SELECT c.* FROM conversations c WHERE c.teacher_id=? AND (EXISTS(
+    SELECT 1 FROM classes k WHERE k.id=c.class_id AND k.teacher_id=c.teacher_id) OR (c.class_id IS NULL AND c.id=(SELECT value FROM settings WHERE key=?))) ORDER BY c.created_at,c.rowid`).all(teacherId,`general-chat:${teacherId}`);
 }
 function chatClasses(db,bridge,teacherId){
   return A.listTeacherClasses(db,teacherId).map(c=>({id:c.id,name:c.name,aiAvailable:bridge.scope(teacherId,c.id)}));
@@ -201,9 +201,9 @@ function readChatHistory(db,bridge,user,conversations,cursor,{repliesOnly=false,
   const convById=new Map(conversations.map(c=>[c.id,c]));
   const classNames=new Map(A.listTeacherClasses(db,user.id).map(c=>[c.id,c.name]));
   const where=single?'m.conversation_id=?':allOwned?
-    'm.conversation_id IN (SELECT c.id FROM conversations c WHERE c.teacher_id=? AND EXISTS(SELECT 1 FROM classes k WHERE k.id=c.class_id AND k.teacher_id=c.teacher_id))':
+    'm.conversation_id IN (SELECT c.id FROM conversations c WHERE c.teacher_id=? AND (EXISTS(SELECT 1 FROM classes k WHERE k.id=c.class_id AND k.teacher_id=c.teacher_id) OR (c.class_id IS NULL AND c.id=(SELECT value FROM settings WHERE key=?))))':
     'm.conversation_id IN (SELECT id FROM conversations WHERE teacher_id=? AND class_id IS ?)';
-  const args=single?[conversations[0].id,cursor]:allOwned?[user.id,cursor]:[user.id,classId,cursor];
+  const args=single?[conversations[0].id,cursor]:allOwned?[user.id,`general-chat:${user.id}`,cursor]:[user.id,classId,cursor];
   const rows=db.prepare(`SELECT m.*,m.rowid AS seq,j.applied,j.id AS reply_job_id,j.reply_input AS reply_input,
       s.job_id AS tool_job_id,s.ordinal AS tool_ordinal,w.reply_id AS tool_job_reply_id,root.id AS root_job_id,
       CASE WHEN m.role='tool' AND s.job_id IS NULL THEN
@@ -217,7 +217,7 @@ function readChatHistory(db,bridge,user,conversations,cursor,{repliesOnly=false,
     WHERE ${where} AND m.rowid>? ${repliesOnly ? "AND (m.role='assistant' OR s.result_message_id IS NOT NULL)" : ''}
     ORDER BY m.rowid`).all(...args);
   const delivery=conversations.map(c=>{
-    const d=bridge.delivery(c),scope={classId:c.class_id??null,className:classNames.get(c.class_id)??null,conversationId:c.id};
+    const d=bridge.delivery(c),scope={classId:c.class_id??null,className:classNames.get(c.class_id)??null,scope:c.class_id===null?'general':'class',conversationId:c.id};
     return {...d,jobs:d.jobs.map(j=>({...j,...scope})),expired:d.expired.map(j=>({...j,...scope}))};
   });
   const messages=rows.filter(m=>convById.has(m.conversation_id)).map(m=>{
@@ -228,14 +228,14 @@ function readChatHistory(db,bridge,user,conversations,cursor,{repliesOnly=false,
     const recordedUI=agentUI?.messages&&m.content==='AI 建议：'+agentUI.text?agentUI.messages:null;
     const a2ui=recordedUI??toolUI;
     return {
-      id:m.id,conversationId:m.conversation_id,classId:conv.class_id??null,className:classNames.get(conv.class_id)??null,seq:m.seq,role:m.role,content:m.content,
+      id:m.id,conversationId:m.conversation_id,classId:conv.class_id??null,className:classNames.get(conv.class_id)??null,scope:conv.class_id===null?'general':'class',seq:m.seq,role:m.role,content:m.content,
       ...(a2ui?{a2ui,a2uiSource:recordedUI?'agent':'tool'}:{}),
       artifact:storedArtifact(db,user,conv,m),attachments:JSON.parse(m.attachments||'[]'),createdAt:m.created_at,
       ...(m.local_parent_id?{parentMessageId:m.local_parent_id}:{}),
       ...(m.role==='user'&&!m.root_job_id&&m.content.trim()&&!m.content.trim().startsWith('/')?{delivery:'local'}:{}),
       ...(m.tool_job_id?{workflow:{jobId:m.tool_job_id,ordinal:m.tool_ordinal,completed:!!m.tool_job_reply_id}}:
         m.reply_job_id?{workflow:{jobId:m.reply_job_id,completed:true}}:{}),
-      ...(m.role==='assistant'?{proposal:proposal(m.content),publication:bridge.publication(user,conv,proposal(m.content)),applied:!!m.applied&&m.applied!=='pending'}:{}),
+      ...(m.role==='assistant'?{proposal:conv.class_id===null?null:proposal(m.content),publication:conv.class_id===null?null:bridge.publication(user,conv,proposal(m.content)),applied:!!m.applied&&m.applied!=='pending'}:{}),
       ...(special?{revisionProposal:{id:special.id,draftId:special.draftId,state:special.state}}:{})
     };
   });
@@ -256,6 +256,39 @@ function canonicalChatConversation(db,user,classId,{ownTransaction=true}={}){
     if(ownTransaction)db.exec('COMMIT');return conv;
   }catch(e){if(ownTransaction)db.exec('ROLLBACK');throw e;}
 }
+// General chat is a separate, server-created null-scope conversation; it is
+// never a default classroom or an implicit authorization for data tools.
+function canonicalGeneralConversation(db,bridge,user) {
+  if(!bridge.generalEnabled())throw new ToolError('forbidden','当前未授权普通会话');
+  const key='general-chat:'+user.id,id=bridge.generalId(user.id);
+  const previous=id&&db.prepare('SELECT * FROM conversations WHERE id=? AND teacher_id=? AND class_id IS NULL').get(id,user.id);
+  if(previous)return previous;
+  const conv={id:randomUUID(),teacher_id:user.id,class_id:null,title:'通用教师会话',created_at:new Date().toISOString()};
+  db.prepare('INSERT INTO conversations(id,teacher_id,class_id,title,created_at) VALUES(?,?,?,?,?)').run(conv.id,conv.teacher_id,null,conv.title,conv.created_at);
+  db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key,conv.id);
+  return conv;
+}
+function contextualChatRoute(db,bridge,teacherId,content){
+  const classes=chatClasses(db,bridge,teacherId);
+  const route=resolveChatRoute(classes,content);
+  if(route.status!=='needs_class'||!bridge.generalEnabled())return route;
+  const body=content.normalize('NFKC').trim();
+  // Selecting a classroom never authorizes publication; do not infer its target.
+  if(body.startsWith('/')||/(?:发布|分发|发下去|布置|发给)/u.test(body))return route;
+  const reference=/(?:这个班|那个班|本班|该班|刚才(?:那个)?班|这个班级|哪个学生|哪位学生|哪些学生|那个学生|哪个同学|哪些同学|那个同学|谁最菜|谁掌握|掌握度最低|掌握度最差|谁最低|最弱的学生|(?:学生|同学).*(?:掌握|学情|薄弱|怎么样))/u.test(body);
+  const dataRequest=reference||/(?:哪个班|哪些班|跨班)/u.test(body)||/(?:学情|掌握度|错题|成绩|排名|批改记录|学生名单|收件人|作答记录|草稿|题库|作业)/u.test(body)&&/(?:请|帮|看|查|分析|统计|找|读|审|汇总|生成|修改|删除|关闭|打开|讲评|复盘|谁|哪|列|展示|最低|最差)/u.test(body);
+  if(reference&&/(?:另一个班|前一个班|之前那个班|前面那个班|对比|相比|跨班|其他班)/u.test(body))return {...route,status:'ambiguous',message:'你指的是哪个班？请明确一个班级；多班查询需分别进行。'};
+  if(reference){
+    const recent=db.prepare(`SELECT c.class_id,m.created_at FROM messages m JOIN conversations c ON c.id=m.conversation_id
+      WHERE c.teacher_id=? AND m.role='user' AND (c.class_id IS NULL AND c.id=(SELECT value FROM settings WHERE key=?) OR c.class_id IS NOT NULL)
+      ORDER BY m.rowid DESC LIMIT 1`).get(teacherId,'general-chat:'+teacherId);
+    const found=recent&&classes.find(c=>c.id===recent.class_id);
+    const age=recent&&Date.now()-Date.parse(recent.created_at);
+    if(found&&age>=0&&age<=30*60*1000)return {...route,status:'resolved',classId:found.id,candidates:[found],inferred:true,message:'沿用本次最近明确的班级。'};
+  }
+  if(dataRequest)return {...route,message:'你想查询或处理哪个班？请告诉我班级名称。'};
+  return {...route,status:'general',classId:null,message:'普通会话，可以直接发送。'};
+}
 function safeChatContent(body,keys){
   return body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).every(k=>keys.includes(k))&&
     typeof body.content==='string'&&body.content.trim()&&body.content.length<=6000;
@@ -264,7 +297,8 @@ function safeChatContent(body,keys){
 // context comes from the actual authorized conversation, never a model argument.
 function submitChatMessage(db,bridge,dispatcher,user,conv,content,attachments=[],{ownTransaction=true}={}){
   if(conv.teacher_id!==user.id||(conv.class_id&&!A.isClassTeacher(db,conv.class_id,user.id)))throw new ToolError('forbidden','无权访问该班级会话');
-  const id=randomUUID(),canQueue=!content.trim().startsWith('/')&&bridge.scope(user.id,conv.class_id);
+  if(conv.class_id===null&&bridge.generalId(user.id)===conv.id&&(!Array.isArray(attachments)||attachments.length))throw new ToolError('invalid_params','普通会话不接收附件，请明确班级');
+  const id=randomUUID(),canQueue=!content.trim().startsWith('/')&&bridge.chatScope(user.id,conv.class_id,conv.id);
   if(canQueue&&(!content.trim()||content.length>6000))return [400,{error:'消息需为 1–6000 字符'}];
   if(canQueue){
     if(ownTransaction)db.exec('BEGIN IMMEDIATE');
@@ -275,6 +309,7 @@ function submitChatMessage(db,bridge,dispatcher,user,conv,content,attachments=[]
   }
   let call=null;
   if(content.trim().startsWith('/')){
+    if(conv.class_id===null&&bridge.generalId(user.id)===conv.id)throw new ToolError('invalid_params','普通会话没有班级范围，不能运行教学命令');
     call=parseSlashCommand(content);
     // Even same-owner resource IDs must agree with an explicitly scoped task.
     if(conv.class_id){
@@ -797,16 +832,27 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
         if(req.method==='POST'&&path==='/api/teacher/chat/resolve'){
           const body=actorBody;
           if(!safeChatContent(body,['content']))return sendJson(res,400,{error:'消息需为 1–6000 字符',code:'invalid_content'});
-          return sendJson(res,200,resolveChatRoute(chatClasses(db,bridge,user.id),body.content));
+          return sendJson(res,200,contextualChatRoute(db,bridge,user.id,body.content));
         }
         if(req.method==='POST'&&path==='/api/teacher/chat/messages'){
           const body=actorBody;
           if(!safeChatContent(body,['classId','content']))return sendJson(res,400,{error:'消息需为 1–6000 字符',code:'invalid_content'});
-          const route=resolveChatRoute(chatClasses(db,bridge,user.id),body.content);
+          const route=contextualChatRoute(db,bridge,user.id,body.content);
           if(typeof body.classId==='string'&&body.classId&&!A.isClassTeacher(db,body.classId,user.id))return sendJson(res,403,{error:'无权操作该班级',code:'forbidden'});
           // A confirmed class does not authorize direct publication. All
           // publication requests require a separate preview and confirmation.
           if(isDirectChatPublication(body.content))return sendJson(res,400,{error:CHAT_PUBLICATION_CONFIRMATION,code:'publication_requires_confirmation',route});
+          if(route.status==='general'){
+            if(body.classId!==null&&body.classId!==undefined)return sendJson(res,400,{error:'普通会话不绑定先前班级',code:'route_conflict',route});
+            db.exec('BEGIN IMMEDIATE');
+            try{
+              const conv=canonicalGeneralConversation(db,bridge,user);
+              const [status,out]=submitChatMessage(db,bridge,dispatcher,user,conv,body.content,[],{ownTransaction:false});
+              if(status>=400){db.exec('ROLLBACK');return sendJson(res,status,out);}
+              db.exec('COMMIT');
+              return sendJson(res,status,{...out,classId:null,scope:'general',conversationId:conv.id});
+            }catch(e){db.exec('ROLLBACK');throw e;}
+          }
           if(typeof body.classId!=='string'||!body.classId)return sendJson(res,400,{error:'请先确认任务班级',code:'needs_class',route});
           if(route.status==='ambiguous'||route.status==='unknown'||(route.status==='resolved'&&route.classId!==body.classId))
             return sendJson(res,400,{error:route.status==='resolved'?'任务文字中的班级与确认目标不同':route.message,code:'route_conflict',route});
@@ -889,6 +935,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           const conv = db.prepare('SELECT * FROM conversations WHERE id = ? AND teacher_id = ?').get(attMatch[1], user.id);
           if (!conv) return sendJson(res, 404, { error: '会话不存在' });
           if(conv.class_id&&!A.isClassTeacher(db,conv.class_id,user.id))return sendJson(res,403,{error:'无权访问该班级会话'});
+          if(conv.class_id===null&&bridge.generalId(user.id)===conv.id)return sendJson(res,400,{error:'普通会话不接收附件，请明确班级'});
           const body = actorBody;
           if(!body||typeof body.name!=='string'||!body.name.trim()||body.name.length>150||
             typeof body.contentBase64!=='string'||body.contentBase64.length>Math.ceil(8*1024*1024/3)*4||

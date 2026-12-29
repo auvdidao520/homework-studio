@@ -6,6 +6,7 @@ import { MAX_DRAFT_ITEMS } from './build.mjs';
 import {trustedBankRows} from './curated-bank.mjs';
 import {getQuotas,QuotaValidationError} from './config.mjs';
 import {canUseGoal} from './criteria.mjs';
+import {learningRank} from './learning-rank.mjs';
 export const MAX_STEPS = 4;
 export const CALL_TYPE = 'homework.tool_call';
 const bad = message => { throw new ToolError('invalid_workflow',message); };
@@ -50,12 +51,17 @@ export function workflowCall(text) {
   try { const p=JSON.parse(text); return object(p)&&p.type===CALL_TYPE?p:null; } catch { return null; }
 }
 
-export function executeWorkflow(db, dispatcher, actor, classId, steps, call) {
+export function executeWorkflow(db, dispatcher, actor, classId, steps, call, {personalLearning=false}={}) {
   if (!exact(call,['type','version','tool','action','params'])||call.version!==1||!short(call.tool,60)||!short(call.action,60)||!object(call.params)) bad('无效教学工具协议');
   const p=call.params;
   const name=call.tool+'.'+call.action;
   const previous = steps.filter(s=>s.status==='done').map(s=>({id:s.result_id,...JSON.parse(s.result_json)}));
   const checked=previous.find(s=>s.ok && s.tool==='homework_check' && s.action==='review_summary');
+  if(name==='homework_check.learning_rank'){
+    if(!personalLearning||steps.length)bad('个人学情查询未明确授权，或本次请求已有工具调用');
+    return learningRank(db,actor,classId,p);
+  }
+  if(previous.some(s=>s.tool==='homework_check'&&s.action==='learning_rank'))bad('个人学情是独立只读流程，不允许续作业或其他业务操作');
   const saved=previous.some(s=>s.ok && s.tool==='homework_build' && s.action==='save_draft');
   if(saved) bad('此请求已有草稿；不重复保存');
   if(name==='homework_check.review_summary') {

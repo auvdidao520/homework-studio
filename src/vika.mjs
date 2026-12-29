@@ -15,6 +15,9 @@ export {DELIVERY_WINDOW_MS,DEFAULT_QUEUE_WAIT_MS,DEFAULT_QUEUE_CAPACITY} from '.
 export function bridgeConfig(env) {
   const fields = [env.HS_VIKA_TOKEN, env.HS_VIKA_TEACHER, env.HS_VIKA_CLASS];
   const auto=env.HS_VIKA_AUTO_DRAFT;
+  const personal=env.HS_VIKA_PERSONAL_LEARNING;
+  for(const [key,value] of [['HS_VIKA_PERSONAL_LEARNING',personal],['HS_VIKA_GENERAL_CHAT',env.HS_VIKA_GENERAL_CHAT]])
+    if(value!==undefined&&!['','0','1'].includes(value))throw Error(key+' must be 0 or 1');
   const classScopeMode=env.HS_VIKA_CLASS_SCOPE_MODE;
   const rawClasses=env.HS_VIKA_CLASSES;
   let classrooms;
@@ -23,6 +26,7 @@ export function bridgeConfig(env) {
     try{classrooms=JSON.parse(rawClasses);}catch{throw Error('Invalid HS_VIKA_CLASSES JSON');}
     if(!validClassrooms(classrooms,fields[2]))throw Error('HS_VIKA_CLASSES must list distinct explicit class IDs including HS_VIKA_CLASS');
   }
+  if(personal==='1'&&classScopeMode!=='synthetic-demo')throw Error('Personal learning requires explicit synthetic-demo classroom mode');
   const revision=env.HS_VIKA_REVISION_PROPOSALS,proposalScope=env.HS_VIKA_PROPOSAL_DATA_MODE;
   if(revision!==undefined&&!['','0','1'].includes(revision))throw Error('HS_VIKA_REVISION_PROPOSALS must be 0 or 1');
   if(revision==='1'&&proposalScope!=='synthetic-demo')throw Error('Revision proposals need explicit synthetic-demo data mode');
@@ -33,9 +37,9 @@ export function bridgeConfig(env) {
   }
   const limits=queueLimits({queueWaitMs:waitSetting===undefined||waitSetting===''?undefined:Number(waitSetting)*60000,
     queueCapacity:capacitySetting===undefined||capacitySetting===''?undefined:Number(capacitySetting)});
-  if (!fields.some(Boolean) && auto!=='1'&&revision!=='1'&&!classrooms&&!waitSetting&&!capacitySetting) return null;
+  if (!fields.some(Boolean) && auto!=='1'&&revision!=='1'&&!classrooms&&!waitSetting&&!capacitySetting&&personal!=='1'&&env.HS_VIKA_GENERAL_CHAT!=='1') return null;
   if (!/^[!-~]{32,512}$/.test(fields[0] || '') || !fields[1] || !fields[2]) throw Error('Incomplete HS_VIKA_* configuration');
-  return { token:fields[0],teacher:fields[1],classroom:fields[2],autoDraft:auto==='1',revisionProposals:revision==='1',proposalScope,
+  return { token:fields[0],teacher:fields[1],classroom:fields[2],autoDraft:auto==='1',revisionProposals:revision==='1',proposalScope,personalLearning:personal==='1',generalChat:env.HS_VIKA_GENERAL_CHAT==='1',
     ...(classrooms?{classrooms,classScopeMode}:{}),...limits };
 }
 function validClassrooms(classes,primary){
@@ -72,6 +76,14 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
   const scope=(teacher,classroom)=>validConfig&&teacher===cfg.teacher&&allowed.includes(classroom)&&
     !!db.prepare("SELECT 1 FROM users u JOIN classes k ON k.teacher_id=u.id WHERE u.id=? AND u.role='teacher' AND k.id=?").get(teacher,classroom);
   const anyScope=()=>validConfig&&allowed.some(c=>scope(cfg.teacher,c));
+  const canPersonal=(teacher,classroom)=>cfg?.personalLearning===true&&cfg.classScopeMode==='synthetic-demo'&&scope(teacher,classroom);
+  const personalIntent=text=>/(?:最菜|谁.*(?:最低|最差|薄弱|掌握)|(?:最低|排名|最差).*(?:掌握|学生|同学)|掌握度.*(?:最低|最差|排名)|(?:哪个|哪位|哪些|个人).*(?:学情|掌握|薄弱|参考分|成绩))/.test(text)||/(?:查|看|分析|了解|问|讲).*(?:同学|学生).*(?:学情|掌握|薄弱|参考分|成绩)/u.test(text)&&!/(?:生成|设计|构建|布置).*(?:草稿|练习|作业)/u.test(text)||/(?:同学|学生).*(?:掌握|学情).*(?:如何|怎样|怎么样)/u.test(text);
+  const generalKey=teacher=>'general-chat:'+teacher;
+  const generalEnabled=()=>cfg?.generalChat===true;
+  const canGeneral=teacher=>generalEnabled()&&teacher===cfg.teacher&&anyScope();
+  const generalId=teacher=>db.prepare('SELECT value FROM settings WHERE key=?').get(generalKey(teacher))?.value??null;
+  const generalScope=(teacher,classId,convId)=>classId===null&&canGeneral(teacher)&&convId===generalId(teacher)&&!!convId;
+  const chatScope=(teacher,classId,convId)=>scope(teacher,classId)||generalScope(teacher,classId,convId);
   const canRevision=(teacher,classroom)=>scope(teacher,classroom)&&cfg.revisionProposals===true&&cfg.proposalScope==='synthetic-demo';
   const authorized = value => {
     if (!cfg || typeof value !== 'string') return false;
@@ -84,13 +96,20 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
   const boundArgs=()=>[cfg.teacher,...allowed];
   const replyMessage = db.prepare('INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES(?,?,?,?,?)');
   const stepsFor=id=>db.prepare('SELECT * FROM vika_tool_steps WHERE job_id=? ORDER BY ordinal').all(id);
-  const rootFor=id=>db.prepare('SELECT j.*,m.conversation_id,m.content,m.created_at,c.teacher_id,c.class_id FROM vika_jobs j'+boundScopeSql+' AND j.id=?').get(...boundArgs(),id);
+  const rootFor=id=>{
+    const scoped=db.prepare('SELECT j.*,m.conversation_id,m.content,m.created_at,c.teacher_id,c.class_id FROM vika_jobs j'+boundScopeSql+' AND j.id=?').get(...boundArgs(),id);
+    if(scoped)return scoped;
+    if(!canGeneral(cfg.teacher))return null;
+    const convId=generalId(cfg.teacher);
+    if(!convId)return null;
+    return db.prepare("SELECT j.*,m.conversation_id,m.content,m.created_at,c.teacher_id,c.class_id FROM vika_jobs j JOIN messages m ON m.id=j.id JOIN conversations c ON c.id=m.conversation_id JOIN users u ON u.id=c.teacher_id AND u.role='teacher' WHERE j.id=? AND c.id=? AND c.teacher_id=? AND c.class_id IS NULL").get(id,convId,cfg.teacher)??null;
+  };
   // This database has a single configured Core connector; vika_jobs carries
   // no independent connector ID. A root issued by a previous owner/config may
   // still execute there. The global fence needs only lifecycle metadata,
   // never the old message/reply content. Actual event/reply uses rootFor's
   // strict current-scope join; no old principal data can cross the bridge.
-  const openRoots=()=>db.prepare(`SELECT j.id,j.lease_until,j.first_delivered_at,j.queue_expires_at,j.terminal_state,j.terminal_at,j.legacy_deadline_at,m.created_at,c.teacher_id,c.class_id,
+  const openRoots=()=>db.prepare(`SELECT j.id,j.lease_until,j.first_delivered_at,j.queue_expires_at,j.terminal_state,j.terminal_at,j.legacy_deadline_at,m.created_at,m.conversation_id,c.teacher_id,c.class_id,
     EXISTS(SELECT 1 FROM vika_tool_steps s WHERE s.job_id=j.id) AS has_steps
     FROM vika_jobs j JOIN messages m ON m.id=j.id JOIN conversations c ON c.id=m.conversation_id
     WHERE j.reply IS NULL AND j.terminal_state IS NULL ORDER BY m.rowid`).all();
@@ -104,7 +123,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
     for(const row of openRoots()){
       const life=jobLifecycle(row,at);persistExpiration(row,life);
       if(terminalState(life.state))continue;
-      if(!scope(row.teacher_id,row.class_id)){
+      if(!chatScope(row.teacher_id,row.class_id,row.conversation_id)){
         if(life.state==='queued'){
           // A valid active configuration observed scope removal/revocation.
           // An untouched root may never silently reappear after re-authorization.
@@ -147,20 +166,20 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
     return [200,{message_id:rid}];
   }
   return {
-    scope, authorized,canRevision,
+    scope, authorized,canRevision,generalEnabled,canGeneral,generalId,chatScope,
     queue(id) {
-      const row=db.prepare("SELECT c.teacher_id,c.class_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.id=? AND m.role='user'").get(id);
-      if(!row||!scope(row.teacher_id,row.class_id))throw new ToolError('forbidden','消息不在已授权的教学班级');
+      const row=db.prepare("SELECT c.teacher_id,c.class_id,m.conversation_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.id=? AND m.role='user'").get(id);
+      if(!row||!chatScope(row.teacher_id,row.class_id,row.conversation_id))throw new ToolError('forbidden','消息不在已授权的教学班级');
       const at=now();
       // The HTTP and revision paths call queue inside the same DB transaction
       // as the new user message. Rejection therefore leaves no partial turn.
-      const outstanding=activeRoots(at).filter(({row,life})=>life.state==='delivered'||scope(row.teacher_id,row.class_id));
+      const outstanding=activeRoots(at).filter(({row,life})=>life.state==='delivered'||chatScope(row.teacher_id,row.class_id,row.conversation_id));
       if(outstanding.length>=queueCapacity)throw new ToolError('queue_full','AI 任务队列已满，消息未提交，请稍后重试');
       db.prepare('INSERT INTO vika_jobs(id,queue_expires_at) VALUES(?,?)').run(id,at+queueWaitMs);
       return lastPoll!==0&&at-lastPoll<15000;
     },
     delivery(conv) {
-      const at=now(),active=scope(conv.teacher_id,conv.class_id);
+      const at=now(),active=chatScope(conv.teacher_id,conv.class_id,conv.id);
       const rows=db.prepare('SELECT j.*,m.content,m.created_at FROM vika_jobs j JOIN messages m ON m.id=j.id WHERE m.conversation_id=? AND j.reply IS NULL ORDER BY m.rowid').all(conv.id);
       const states=rows.map(row=>{
         const life=jobLifecycle(row,at);
@@ -191,8 +210,8 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
         // including different classes. Otherwise a newer message may invalidate the Core's
         // freshness fence before its prior tool call has been answered.
         const active=activeRoots(lastPoll);
-        const next=active.find(x=>x.life.state==='delivered')??active.find(x=>scope(x.row.teacher_id,x.row.class_id));
-        if(!next||!scope(next.row.teacher_id,next.row.class_id))return [200,{event:null}];
+        const next=active.find(x=>x.life.state==='delivered')??active.find(x=>chatScope(x.row.teacher_id,x.row.class_id,x.row.conversation_id));
+        if(!next||!chatScope(next.row.teacher_id,next.row.class_id,next.row.conversation_id))return [200,{event:null}];
         const row=rootFor(next.row.id);
         if(!row)return [200,{event:null}];
         if(row.local_stop_at!==null)return [200,{event:null}];
@@ -226,8 +245,11 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
         const first=claimRoot(row,lastPoll);
         // Protocol event freshness begins at the stable first actual delivery,
         // not when the teacher queued the message (which remains in history).
-        return [200,{event:{id:row.id,text:requestA2UI(row.content),at:first,
-          conversationId:row.conversation_id,teacherId:row.teacher_id,automation:cfg.autoDraft===true}}];
+        const general=row.class_id===null;
+        const personal=cfg.autoDraft===true&&canPersonal(row.teacher_id,row.class_id)&&personalIntent(row.content);
+        const capability=general?'\n[Homework Studio service: 本轮是普通对话，没有班级业务范围。仅回复普通文本；需要班级学情或业务工具时请先询问具体班级，不得发工具调用、操作提案或宣称已执行。]':personal?'\n[Homework Studio service: 本轮已授权当前合成班级的必要个人学情查询。仅在教师要求个人掌握情况时，可调用 {"type":"homework.tool_call","version":1,"tool":"homework_check","action":"learning_rank","params":{}}；可选 studentName（本人班唯一姓名）、goalName（目标名称）、limit（1–10）。只读返回必要姓名、参考分和薄弱目标，非全量名单，不含原答，认清证据不足及并列。应自然理解“最菜”为最低掌握参考分，不贴标签；如需具体学生请准确引用，不猜分。此能力与聚合错题出题分开，不允许继续创建或发布作业。]':'';
+        return [200,{event:{id:row.id,text:general?row.content+capability:requestA2UI(row.content)+capability,at:first,
+          conversationId:row.conversation_id,teacherId:row.teacher_id,automation:!general&&cfg.autoDraft===true}}];
       }
       if (path !== 'reply') return [404,{}];
       const {id,key,text}=data;
@@ -274,16 +296,24 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       const steps=stepsFor(row.id);
       if(id!==(steps.at(-1)?.result_id??row.id)) return [409,{error:'请求已进入下一轮'}];
       const call=workflowCall(text);
+      const personalQuery=cfg.autoDraft===true&&canPersonal(row.teacher_id,row.class_id)&&personalIntent(row.content);
       if(late){
         if(call||proposal(text))return finish(row,id,key,'工作台：任务已超时，未执行此迟到工具或操作提案；此前执行结果未知，请核对工作台，不要自动重做。',text);
         const ui=parseA2UIReply(text);
         return finish(row,id,key,'工作台：以下为迟到回复；任务执行结果未知，此文本不证明执行成功，也不是操作授权。\n'+(ui?.text??text),text);
       }
+      if(row.class_id===null){
+        if(call||proposal(text))return finish(row,id,key,'本轮尚未明确班级，未执行任何业务操作。需要学情或作业数据时请说明班级。',text);
+        const ui=parseA2UIReply(text);
+        return finish(row,id,key,ui?.text??text,text);
+      }
       if(!call) {
         const ui=parseA2UIReply(text);
         // UI fallback is permanently non-executable prose, never a proposal.
+        if((personalQuery||steps.some(x=>{try{const r=JSON.parse(x.result_json);return r.tool==='homework_check'&&r.action==='learning_rank'}catch{return false}}))&&proposal(text))return finish(row,id,key,'个人学情仅为只读查询，未生成或执行任何业务提案。',text);
         return ui?finish(row,id,key,'AI 建议：'+ui.text,text):finish(row,id,key,text);
       }
+      if(personalQuery&&(call.tool!=='homework_check'||call.action!=='learning_rank'))return finish(row,id,key,'本轮个人学情查询仅允许只读 learning_rank；未执行其他业务操作。',text);
       if(!cfg.autoDraft||!dispatcher||steps.length>=MAX_STEPS) {
         return finish(row,id,key,'工作台：自动工具流程已停用、超时或达到轮次上限；未执行此操作。',text);
       }
@@ -298,7 +328,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       try {
         const actor=db.prepare("SELECT id,role FROM users WHERE id=? AND role='teacher'").get(row.teacher_id);
         if(!actor||!scope(row.teacher_id,row.class_id))throw new ToolError('forbidden','该任务班级已撤销授权');
-        const result=executeWorkflow(db,dispatcher,actor,row.class_id,steps,call);
+        const result=executeWorkflow(db,dispatcher,actor,row.class_id,steps,call,{personalLearning:personalQuery});
         outcome={ok:true,result};
       } catch(e) {
         if(!(e instanceof ToolError)) throw e; // reserved pending, outcome unknown

@@ -1,5 +1,6 @@
 /* A restricted, local renderer for Homework Studio's A2UI 1.0 catalog.
-   It interprets data, not markup/code. No network, URLs, arbitrary functions or write actions. */
+   It interprets data, not markup/code. No network, URLs or arbitrary functions.
+   An optional message action callback only receives persisted component IDs. */
 (() => {
   'use strict';
   const CATALOG = 'https://homework-studio.local/a2ui/v1/catalog';
@@ -10,6 +11,7 @@
   const check = (condition) => { if(!condition) throw Error('Unsupported or invalid A2UI message'); };
   const id = s => typeof s==='string' && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(s) && !blocked.has(s);
   const string = x => typeof x==='string' && x.length<=MAX_TEXT;
+  const buttonText=x=>typeof x==='string'&&x.length<=200&&x===x.trim()&&!!x&&!x.startsWith('/')&&!/(?:[a-z][a-z0-9+.-]*:\/\/|mailto:|tel:|data:|javascript:|[<>]|\$\{|[\u0000-\u001f\u007f])/i.test(x);
   const scalar = x => x===null || string(x) || typeof x==='boolean' || (typeof x==='number' && Number.isFinite(x)&&Math.abs(x)<=1e12);
   function copy(x, depth=0, budget={n:0}){
     check(++budget.n<=16000 && depth<=24);
@@ -51,7 +53,7 @@
   const properties={
     Text:['text','variant'],Row:['children','align','justify'],Column:['children','align','justify'],Card:['child'],
     Divider:['axis'],Metric:['label','value'],Badge:['text'],BarChart:['label','items'],Table:['columns','rows'],
-    Disclosure:['label','child'],List:['children']
+    Disclosure:['label','child'],List:['children'],Button:['label','action']
   };
   function barItems(a){return Array.isArray(a)&&a.length<=16&&a.every(v=>rec(v)&&Object.keys(v).every(k=>['label','value'].includes(k))&&string(v.label)&&typeof v.value==='number'&&Number.isFinite(v.value)&&v.value>=0&&v.value<=1e12);}
   function tableRows(a){return Array.isArray(a)&&a.length<=32&&a.every(v=>rec(v)&&Object.values(v).every(scalar));}
@@ -66,6 +68,7 @@
       case 'Divider':check(enums(c.axis,['horizontal','vertical']));break;
       case 'Metric':check(label(c.label)&&subvalue(c.value));break;
       case 'Badge':check(label(c.text));break;
+      case 'Button':check(buttonText(c.label)&&rec(c.action)&&Object.keys(c.action).length===2&&c.action.type==='message'&&c.action.content===c.label);break;
       case 'BarChart':check(label(c.label)&&binding(c.items,barItems));break;
       case 'Table':check(Array.isArray(c.columns)&&c.columns.length>0&&c.columns.length<=8&&c.columns.every(v=>rec(v)&&Object.keys(v).every(k=>['label','key'].includes(k))&&string(v.label)&&id(v.key))&&new Set(c.columns.map(v=>v.key)).size===c.columns.length&&binding(c.rows,tableRows));break;
 
@@ -109,7 +112,7 @@
   }
   const el=(name,cls,text)=>{const n=document.createElement(name);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;};
   const asText=x=>scalar(x)&&x!==null?String(x):'';
-  function renderSurface(s,source,serial){
+  function renderSurface(s,source,serial,surfaceId,actions){
     const frame=el('section','a2ui-surface');frame.setAttribute('aria-label',source==='tool'?'结构化工具结果':'AI 生成的交互界面');
     frame.appendChild(el('div','a2ui-source',source==='agent'?'AI 生成建议 · 非权威数据，请核实':'平台工具结果'));
     if(!s.components.has('root'))return null;
@@ -129,6 +132,26 @@
         case 'Divider':n=el('hr','a2ui-divider'+(c.axis==='vertical'?' a2ui-vertical':''));break;
         case 'Metric':n=el('div','a2ui-metric');n.appendChild(el('div','a2ui-metric-label',text(c.label)));n.appendChild(el('strong','a2ui-metric-value',text(c.value)));break;
         case 'Badge':n=el('span','a2ui-badge',text(c.text));break;
+        case 'Button':{
+          n=el('button','a2ui-action-button',c.label);n.type='button';
+          const used=Array.isArray(actions?.used)&&actions.used.some(x=>x.surfaceId===surfaceId&&x.componentId===c.id);
+          const enabled=source==='agent'&&actions?.enabled===true&&typeof actions.onAction==='function';
+          n.disabled=!enabled||used;
+          if(used){n.textContent=c.label+'（已发送）';n.setAttribute('data-action-state','sent');}
+          if(enabled&&!used)n.onclick=async()=>{
+            if(n.disabled)return;
+            n.disabled=true;n.setAttribute('aria-busy','true');
+            n.textContent=c.label+'（发送中…）';
+            let outcome;
+            try{outcome=await actions.onAction({surfaceId,componentId:c.id});}catch{outcome={uncertain:true};}
+            n.removeAttribute('aria-busy');
+            if(outcome?.ok){n.textContent=c.label+'（已发送）';n.setAttribute('data-action-state','sent');}
+            else if(outcome?.uncertain){n.textContent=c.label+'（结果待核实）';n.setAttribute('data-action-state','uncertain');}
+            else if(outcome?.retry){n.textContent=c.label;n.disabled=false;}
+            else{n.textContent=c.label+'（不可用）';n.setAttribute('data-action-state','rejected');}
+          };
+          break;}
+
         case 'Disclosure':n=el('details','a2ui-disclosure');n.appendChild(el('summary','',text(c.label)));add(n,[c.child]);break;
         case 'Table':{
           n=el('div','a2ui-table-scroll');n.tabIndex=0;n.setAttribute('aria-label','数据表（可横向滚动）');const table=el('table','a2ui-table'),head=el('thead'),tr=el('tr');
@@ -162,7 +185,7 @@
   let serial=0;
   // Each renderer belongs to exactly one persisted history message; no global surface registry.
   // Batch application is transactional. Invalid input never partially changes existing DOM.
-  window.hsCreateA2uiRenderer=function(host,source){
+  window.hsCreateA2uiRenderer=function(host,source,actions){
     check(source==='agent'||source==='tool');let states=new Map();
     return { update(batch,{complete=false}={}){
       try{
@@ -170,14 +193,14 @@
         check(new TextEncoder().encode(JSON.stringify(batch)).length<=32768);
         const next=new Map(Array.from(states,([k,s])=>[k,{components:new Map(s.components),model:copy(s.model)}]));
         for(const msg of batch)apply(next,msg);
-        const rendered=[];for(const [key,s] of next){if(complete)validateGraph(s,true);const frame=renderSurface(s,source,++serial);if(frame){frame.setAttribute('data-a2ui-surface',key);rendered.push(frame);}}
+        const rendered=[];for(const [key,s] of next){if(complete)validateGraph(s,true);const frame=renderSurface(s,source,++serial,key,actions);if(frame){frame.setAttribute('data-a2ui-surface',key);rendered.push(frame);}}
         host.replaceChildren(...rendered);states=next;return {ok:true,visible:rendered.length>0};
       }catch{return {ok:false,visible:false};}
     }};
   };
-  window.hsRenderA2ui=function(batch,source){
+  window.hsRenderA2ui=function(batch,source,actions){
     if(!Array.isArray(batch)||!['agent','tool'].includes(source))return null;
-    const host=el('div','a2ui-host');const result=window.hsCreateA2uiRenderer(host,source).update(batch,{complete:true});
+    const host=el('div','a2ui-host');const result=window.hsCreateA2uiRenderer(host,source,actions).update(batch,{complete:true});
     return result.ok&&result.visible?host:null;
   };
 })();

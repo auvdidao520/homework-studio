@@ -48,3 +48,6 @@
 .a2ui-pager .a2ui-page-button{padding:6px 8px;font-size:12px;font-weight:550;min-height:35px;background:transparent;color:#356eaa;border:0;box-shadow:none}
 .a2ui-pager .a2ui-page-button:disabled{color:#8da0af;opacity:.65;cursor:default}
 
+
+.a2ui-action-button{align-self:flex-start;max-width:100%;min-height:44px;white-space:normal;text-align:center;overflow-wrap:anywhere;}
+.a2ui-action-button:disabled{opacity:.62;cursor:default;}

@@ -145,7 +145,7 @@ async function loadHistory(onlyReplies=false,forceFollow=false) {
       const turnId=m.role==='user'?m.id:m.workflow?.jobId||m.parentMessageId||(m.conversationId?lastTurnByConversation.get(m.conversationId):null)||m.id;
       if (m.role === 'assistant') {
         if(m.workflow?.jobId){finishWorkflow(m.workflow.jobId);updateJob(m.workflow.jobId,'replied',true,m.classId);}
-        if (!m.proposal||m.scope==='general'&&m.classId===null) { const bubble=addMsg('assistant',m.content,turnId,animateNew,m);turns.set(m.id,ownerTurn(turnId,m));if(m.revisionProposal&&m.classId)attachRevisionLink(bubble,m.revisionProposal);const surface=m.a2uiSource==='agent'&&window.hsRenderA2ui?.(m.a2ui,m.a2uiSource);if(surface){ownerTurn(turnId,m).response.appendChild(surface);animateArrival(surface,animateNew);}continue; }
+        if (!m.proposal||m.scope==='general'&&m.classId===null) { const bubble=addMsg('assistant',m.content,turnId,animateNew,m);turns.set(m.id,ownerTurn(turnId,m));if(m.revisionProposal&&m.classId)attachRevisionLink(bubble,m.revisionProposal);const surface=m.a2uiSource==='agent'&&window.hsRenderA2ui?.(m.a2ui,m.a2uiSource,{enabled:m.a2uiActions?.enabled===true,used:m.a2uiActions?.used,onAction:action=>sendA2uiAction(m.id,action,view)});if(surface){ownerTurn(turnId,m).response.appendChild(surface);animateArrival(surface,animateNew);}continue; }
         const action=m.proposal.action==='publish'?'发布作业':m.proposal.action==='save_draft'?'保存作业草稿':m.proposal.tool+'.'+m.proposal.action;
         const bubble=addMsg('assistant',m.applied?'已执行：'+action:'建议'+action+'，等待你的确认。',turnId,animateNew,m);turns.set(m.id,ownerTurn(turnId,m));
         if(m.proposal.action==='save_draft'){
@@ -229,7 +229,7 @@ function newTurn(id=null,meta={}) {
   const root=document.createElement('section');root.className='chat-turn';
   const response=document.createElement('div');response.className='turn-response';
   root.appendChild(response);$('messages').appendChild(root);
-  const turn={root,response,steps:null,stepCount:0,artifacts:new Set()};stampTurn(turn,meta,meta.role!=='user');
+  const turn={root,response,steps:null,stepCount:0,artifacts:new Map()};stampTurn(turn,meta,meta.role!=='user');
   if(id)turns.set(id,turn);
   return turn;
 }
@@ -293,12 +293,16 @@ function updateStepSummary(turn){
   turn.steps.failure.hidden=!reasons.length;
   turn.steps.failure.textContent=reasons.join('\n');
 }
-function showArtifact(turn,result,artifact,animate=false) {
-  if(!result?.draftId||turn.artifacts.has(result.draftId))return;
-  turn.artifacts.add(result.draftId);
+function showArtifact(turn,result,artifact,animate=false,publication=false) {
+  const assignmentId=artifact?.assignmentId||(publication?result?.assignmentId:null);
+  const draftId=artifact?.draftId||result?.draftId;
+  const published=artifact?.status==='published'||publication&&!!assignmentId;
+  const key=draftId||(published?assignmentId:null);
+  if(!key)return;
+  const prior=turn.artifacts.get(key);if(prior&&(!published||prior.published))return;
   const card=document.createElement('div');card.className='draft-artifact';
-  const label=document.createElement('div');label.className='artifact-label';label.textContent=!artifact?'历史草稿记录':artifact.status==='published'?'已发布的作业':'草稿已保存';card.appendChild(label);
-  const title=document.createElement('strong');title.textContent=artifact?.title||'作业草稿';card.appendChild(title);
+  const label=document.createElement('div');label.className='artifact-label';label.textContent=published?'已发布的作业':!artifact?'历史草稿记录':'草稿已保存';card.appendChild(label);
+  const title=document.createElement('strong');title.textContent=artifact?.title||(published?'作业已发布':'作业草稿');card.appendChild(title);
   if(artifact){
     const detail=document.createElement('div');detail.className='artifact-detail';
     const tiers=artifact.papers.map(p=>(p.variant==='base'?'基础卷':p.variant+' 层')+' '+p.count+' 题');
@@ -306,8 +310,10 @@ function showArtifact(turn,result,artifact,animate=false) {
     card.appendChild(detail);
     const total=document.createElement('div');total.className='artifact-total';total.textContent='题库共 '+artifact.itemCount+' 条';card.appendChild(total);
   }
-  if(artifact?.assignmentId)appendLink(card,'/assignments.html?classId='+encodeURIComponent(turn.classId||'')+'&assignmentId='+encodeURIComponent(artifact.assignmentId),'查看已发布作业');else if(artifact?.status==='draft')appendLink(card,'/compose.html?draftId='+encodeURIComponent(result.draftId),'查看草稿并编辑');else if(artifact)appendLink(card,'/assignments.html?classId='+encodeURIComponent(turn.classId||''),'查看已发布作业');else{const unavailable=document.createElement('div');unavailable.textContent='当前草稿不可访问或不存在。';card.appendChild(unavailable);}
-  turn.response.appendChild(card);animateArrival(card,animate);
+  if(published&&Number.isSafeInteger(result?.recipientCount)){const delivered=document.createElement('div');delivered.className='artifact-detail';delivered.textContent='已发布给 '+result.recipientCount+' 人';card.appendChild(delivered);if(result.variantCounts&&typeof result.variantCounts==='object'){const summary=Object.entries(result.variantCounts).filter(([,n])=>Number.isSafeInteger(n)&&n>=0).map(([variant,n])=>variant+' '+n+' 人');if(summary.length){const breakdown=document.createElement('div');breakdown.className='artifact-detail';breakdown.textContent=summary.join(' · ');card.appendChild(breakdown);}}}
+  if(assignmentId)appendLink(card,'/assignments.html?classId='+encodeURIComponent(turn.classId||'')+'&assignmentId='+encodeURIComponent(assignmentId),'查看已发布作业');else if(artifact?.status==='draft')appendLink(card,'/compose.html?draftId='+encodeURIComponent(draftId),'查看草稿并编辑');else if(artifact)appendLink(card,'/assignments.html?classId='+encodeURIComponent(turn.classId||''),'查看已发布作业');else{const unavailable=document.createElement('div');unavailable.textContent='当前草稿不可访问或不存在。';card.appendChild(unavailable);}
+  if(prior){turn.response.insertBefore(card,prior.card);prior.card.remove();}else turn.response.appendChild(card);
+  turn.artifacts.set(key,{card,published});animateArrival(card,animate);
 }
 const TOOL_LABEL = { homework_check: '/check 检查批改', homework_build: '/build 构建分层作业', homework_assign: '/assign 分发作业' };
 
@@ -346,6 +352,7 @@ function addToolResult(command, result, meta={}) {
   const jobId=meta.workflow?.jobId;const turn=ownerTurn(jobId||meta.messageId,meta);
   const key=jobId&&meta.tool&&meta.action?jobId+'\u0000'+meta.tool+'\u0000'+meta.action:null;
   const failed=result&&typeof result==='object'&&!!result.error;
+  const publication=!failed&&typeof result?.assignmentId==='string'&&((meta.tool==='homework_assign'&&meta.action==='publish')||meta.artifact?.status==='published');
   if(failed) {
     const summary=document.createElement('div'); body.appendChild(summary);
     const details=appendDiagnostic(body,result);
@@ -361,8 +368,12 @@ function addToolResult(command, result, meta={}) {
     const lines=[];
     let link=null;
     if(result&&typeof result==='object'){
-      if(result.draftId){
-        lines.push('草稿已保存；是否发布请在草稿页查看。');
+      if(publication){
+        lines.push('已发布：题目与评价版本已冻结。');
+        if(Number.isSafeInteger(result.recipientCount))lines.push('已分发给 '+result.recipientCount+' 人。');
+        link=['/assignments.html?classId='+encodeURIComponent(turn.classId||'')+'&assignmentId='+encodeURIComponent(result.assignmentId),'查看已发布作业'];
+      }else if(result.draftId){
+        lines.push(agentChat?'草稿已保存；可在此继续指示后续工作。':'草稿已保存；是否发布请在草稿页查看。');
         if(Number.isSafeInteger(result.itemCount))lines.push('本次共保存 '+result.itemCount+' 条题库题目（含公共题与各层专属题）。');
       }else if('recipientCount' in result){
         lines.push('应交 '+result.recipientCount+' 人 · 已交 '+(result.submittedCount??0)+' 人');
@@ -382,7 +393,7 @@ function addToolResult(command, result, meta={}) {
     else if(lines.length){for(const text of lines){const row=document.createElement('div');row.textContent=text;body.appendChild(row);}if(link)appendLink(body,...link);}
     else appendDiagnostic(body,result,'查看工具结果详情');
   }
-  div.appendChild(body);addStep(turn,div);if(visibleSurface){turn.response.appendChild(visibleSurface);animateArrival(visibleSurface,meta.animate);}if(!failed)showArtifact(turn,result,meta.artifact,meta.animate);scrollBottom();
+  div.appendChild(body);addStep(turn,div);if(visibleSurface){turn.response.appendChild(visibleSurface);animateArrival(visibleSurface,meta.animate);}if(!failed)showArtifact(turn,result,meta.artifact,meta.animate,publication);scrollBottom();
   return div;
 }
 
@@ -396,6 +407,26 @@ function isClassOnlyAnswer(content){
     // A short opaque class name may be unknown. Let the server reject it
     // without dropping the pending task; ordinary sentences remain new messages.
     (/^[\p{L}\p{N}_-]{1,20}班$/u.test(clean)&&!/(?:我|你|他|她|想|要|请|帮|查|看|找|一个|这个|那个|哪个|什么|所有|每个|全班|有班|没有|处理|生成|作业|练习|上课|和|与|以及|还是)/u.test(clean));
+}
+// The renderer supplies only persisted IDs. The service verifies that exact
+// message, surface and visible button, and admits the original teacher text.
+async function sendA2uiAction(messageId,action,view){
+  if(!sameView(view)||!scopeReady||uncertainSend||operationBusy())return {retry:true};
+  sending=true;setComposerBusy(true);$('sendStatus').textContent='正在发送操作…';
+  try{
+    const data=await api('/api/teacher/chat/a2ui-action',{method:'POST',body:JSON.stringify({messageId,surfaceId:action.surfaceId,componentId:action.componentId})});
+    if(!sameView(view))return {uncertain:true};
+    if(!data.ok||!data.messageId)throw new Error('操作未确认');
+    if(data.routed==='queued'){sendEpoch++;waiting=true;}
+    $('sendStatus').textContent='';await syncAfterSend(view);
+    return {ok:true};
+  }catch(e){
+    if(!sameView(view))return {uncertain:true};
+    const uncertain=!e.status||e.status>=500;
+    if(uncertain){uncertainSend=true;$('conversationStatus').textContent='操作结果待核实';$('retryChatScope').hidden=false;}
+    $('sendStatus').textContent=uncertain?'操作结果待核实，请先刷新记录。':'操作未提交：'+e.message;
+    return uncertain?{uncertain:true}:{retry:e.code==='queue_full'||e.status===429};
+  }finally{if(sameView(view)){sending=false;setComposerBusy(false);}}
 }
 async function send(){
   let submittedInput=$('input').value,content=submittedInput.trim();

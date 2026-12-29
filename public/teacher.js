@@ -28,22 +28,22 @@ function updateTargetOptions(classes){
 function clearClarification(){clarification=null;$('chatClarification').hidden=true;$('chatClarification').innerHTML='';}
 function showClarification(route,submittedInput,kind='message'){
   clearClarification();const active=clarification={route,submittedInput,kind};const box=$('chatClarification');
-  const title=document.createElement('div');title.className='clarify-heading';title.textContent=kind==='attachment'?'确认附件所属班级':route.status==='needs_draft'?'确认具体草稿':route.status==='ambiguous'||route.status==='unknown'?'请先明确班级':'确认本轮任务对象';box.appendChild(title);
-  const copy=document.createElement('p');copy.className='clarify-copy';copy.textContent=route.message||(kind==='attachment'?'请选择附件所属班级，附件仅本地保存。':'这条消息尚未发送，请确认任务对象。');box.appendChild(copy);
+  const title=document.createElement('div');title.className='clarify-heading';title.textContent=kind==='attachment'?'确认附件所属班级':route.status==='needs_draft'?'确认具体草稿':route.status==='needs_class'?'想处理哪个班级？':'请先明确班级';box.appendChild(title);
+  const copy=document.createElement('p');copy.className='clarify-copy';copy.textContent=route.message||(kind==='attachment'?'请选择附件所属班级，附件仅本地保存。':'这条消息尚未发送，请明确任务对象。');box.appendChild(copy);
+  if(kind==='message'&&route.status==='needs_class'){const hint=document.createElement('p');hint.className='clarify-copy clarify-original';hint.textContent='待发送：'+submittedInput+'\n可直接回复班级名称，或在原消息里补充班级。';box.appendChild(hint);}
   const controls=document.createElement('div');controls.className='clarify-controls';box.appendChild(controls);
-  if(route.status==='needs_class'){
+  if(kind==='attachment'&&route.status==='needs_class'){
     const candidates=(route.candidates?.length?route.candidates:authorizedClasses).filter(c=>classRecord(c.id));
     const sel=document.createElement('select');sel.setAttribute('id','clarifyTarget');sel.setAttribute('aria-label','确认本轮班级');sel.innerHTML='<option value="">请选择班级</option>'+candidates.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
-    const confirm=document.createElement('button');confirm.type='button';confirm.setAttribute('id','clarifyConfirm');confirm.textContent=kind==='attachment'?'确认并选择附件':'确认发送';confirm.disabled=true;
+    const confirm=document.createElement('button');confirm.type='button';confirm.setAttribute('id','clarifyConfirm');confirm.textContent='确认并选择附件';confirm.disabled=true;
     sel.onchange=()=>{confirm.disabled=!sel.value||operationBusy();};
     confirm.onclick=()=>{const state=clarification,chosen=sel.value;if(state!==active||!classRecord(chosen)||operationBusy())return;
-      if(state.kind==='message'&&$('input').value!==state.submittedInput){clearClarification();return;}
       clearClarification();
-      if(state.kind==='attachment')openAttachmentPicker(chosen);else return send(chosen);
+      openAttachmentPicker(chosen);
     };
     controls.appendChild(sel);controls.appendChild(confirm);
   }
-  const edit=document.createElement('button');edit.type='button';edit.className='ghost small';edit.textContent=kind==='attachment'?'取消':'修改消息';edit.onclick=()=>{clearClarification();$('input').focus();};controls.appendChild(edit);
+  const edit=document.createElement('button');edit.type='button';edit.className='ghost small';edit.textContent=kind==='attachment'?'取消':route.status==='needs_class'?'取消待发送任务':'修改消息';edit.onclick=()=>{const old=clarification;clearClarification();if(old?.kind==='message'&&old.route.status==='needs_class'&&$('input').value===old.submittedInput){$('input').value='';fitComposer();$('sendStatus').textContent='';}$('input').focus();};controls.appendChild(edit);
   box.hidden=false;
 }
 async function api(path, options = {}) {
@@ -63,7 +63,7 @@ async function boot(){
   viewEpoch++;replyCursor=0;waiting=false;loadingReplies=false;sendEpoch=0;scopeReady=false;scopeLoading=true;uncertainSend=false;
   if(window.hsVikaPoll){clearTimeout(window.hsVikaPoll);window.hsVikaPoll=null;}
   seenMessages.clear();shownExpired.clear();statusById.clear();turns.clear();workflowErrors.clear();lastTurnByConversation.clear();currentTurn=null;
-  $('messages').innerHTML='<div class="welcome" id="welcome"><div class="logo">分</div><h2>今天想处理什么作业？</h2></div>';
+  $('messages').innerHTML='<div class="welcome" id="welcome"><div class="logo">分</div><h2>今天想聊点什么？</h2></div>';
   updateTargetOptions(shell.classes||[]);clearClarification();
   $('retryChatScope').onclick=()=>{if(!operationBusy())void openTimeline();};
   setComposerBusy(true);const initialLoad=openTimeline();
@@ -71,8 +71,8 @@ async function boot(){
   await initialLoad;
 }
 function setComposerBusy(busy=false){
-  const disabled=busy||scopeLoading||!scopeReady||!authorizedClasses.length||operationBusy();
-  $('sendBtn').disabled=disabled||uncertainSend;$('attachBtn').disabled=disabled;$('input').disabled=disabled;
+  const disabled=busy||scopeLoading||!scopeReady||operationBusy();
+  $('sendBtn').disabled=disabled||uncertainSend;$('attachBtn').disabled=disabled||!authorizedClasses.length;$('input').disabled=disabled;
   const c=$('clarifyConfirm'),sel=$('clarifyTarget');if(c&&sel){sel.disabled=disabled;c.disabled=disabled||uncertainSend||!sel.value;}
   for(const b of document.querySelectorAll('#quickChips button'))b.disabled=disabled;
 }
@@ -91,8 +91,8 @@ function updateJob(id,state,connected=true,classId=null) {
   const status=statusById.get(id);if(!status||classId&&status.getAttribute('data-class-id')&&status.getAttribute('data-class-id')!==classId)return;
   const label=state==='queued'?(connected?'排队中，尚未执行':'排队中，连接暂时离线；尚未执行'):
     state==='delivered'?(connected?'已领取，等待回复':'已领取，连接暂时离线；结果尚未确认'):
-    state==='scope_unavailable_queued'?'当前班级接入不可用，尚未领取；恢复仍受原等待期限限制。':
-    state==='scope_unavailable_delivered'?'当前班级接入不可用，已领取任务结果尚未确认；恢复仍受原执行期限限制。':
+    state==='scope_unavailable_queued'?'当前接入不可用，尚未领取；恢复仍受原等待期限限制。':
+    state==='scope_unavailable_delivered'?'当前接入不可用，已领取任务结果尚未确认；恢复仍受原执行期限限制。':
     state==='local'?'已本地保存，未发送 AI。':
     state==='never_started'?'等待已结束，AI 未领取；本任务明确未执行。':
     state==='outcome_unknown'||state==='expired'?'执行等待已结束，结果未知。不会自动重做；刷新可查看迟到回复。':'';
@@ -136,7 +136,7 @@ async function loadHistory(onlyReplies=false,forceFollow=false) {
     const {messages,pending,expired=[],jobs=[],connected,classes}=await api('/api/teacher/chat/messages?after='+cursor);
     if(!sameView(view))return false;
     if(epoch===sendEpoch) waiting=pending;
-    updateTargetOptions(classes);if(!uncertainSend||scopeLoading){$('conversationStatus').textContent=authorizedClasses.length?'':'请先创建班级，之后可通过会话布置作业。';$('retryChatScope').hidden=true;}
+    updateTargetOptions(classes);if(!uncertainSend||scopeLoading){$('conversationStatus').textContent='';$('retryChatScope').hidden=true;}
     followMessages=forceFollow||!onlyReplies||nearBottom();
     const animateNew=onlyReplies&&followMessages;
     for (const m of messages) {
@@ -144,7 +144,7 @@ async function loadHistory(onlyReplies=false,forceFollow=false) {
       const turnId=m.role==='user'?m.id:m.workflow?.jobId||m.parentMessageId||(m.conversationId?lastTurnByConversation.get(m.conversationId):null)||m.id;
       if (m.role === 'assistant') {
         if(m.workflow?.jobId){finishWorkflow(m.workflow.jobId);updateJob(m.workflow.jobId,'replied',true,m.classId);}
-        if (!m.proposal) { const bubble=addMsg('assistant',m.content,turnId,animateNew,m);turns.set(m.id,ownerTurn(turnId,m));if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);const surface=m.a2uiSource==='agent'&&window.hsRenderA2ui?.(m.a2ui,m.a2uiSource);if(surface){ownerTurn(turnId,m).response.appendChild(surface);animateArrival(surface,animateNew);}continue; }
+        if (!m.proposal||m.scope==='general'&&m.classId===null) { const bubble=addMsg('assistant',m.content,turnId,animateNew,m);turns.set(m.id,ownerTurn(turnId,m));if(m.revisionProposal&&m.classId)attachRevisionLink(bubble,m.revisionProposal);const surface=m.a2uiSource==='agent'&&window.hsRenderA2ui?.(m.a2ui,m.a2uiSource);if(surface){ownerTurn(turnId,m).response.appendChild(surface);animateArrival(surface,animateNew);}continue; }
         const action=m.proposal.action==='publish'?'发布作业':m.proposal.action==='save_draft'?'保存作业草稿':m.proposal.tool+'.'+m.proposal.action;
         const bubble=addMsg('assistant',m.applied?'已执行：'+action:'建议'+action+'，等待你的确认。',turnId,animateNew,m);turns.set(m.id,ownerTurn(turnId,m));
         if(m.proposal.action==='save_draft'){
@@ -207,9 +207,10 @@ function scrollBottom(force=false){
   if(force||followMessages){const m=$('messages');m.scrollTop=m.scrollHeight;}
 }
 function stampTurn(turn,meta={},orphan=false){
-  if(!meta.classId||turn.classId&&turn.classId!==meta.classId)return turn;
-  turn.classId=meta.classId;turn.conversationId=meta.conversationId||turn.conversationId;
-  const name=meta.className||classRecord(meta.classId)?.name;if(name&&!turn.badge){const badge=document.createElement('span');badge.className='chat-target-badge'+(orphan?' orphan':'');badge.textContent=name;turn.root.insertBefore(badge,turn.response);turn.badge=badge;}return turn;
+  const general=meta.scope==='general'&&meta.classId===null;
+  if((!general&&!meta.classId)||(turn.classId&&turn.classId!==meta.classId)||(turn.scope==='general'&&!general))return turn;
+  turn.classId=meta.classId;turn.scope=general?'general':'class';turn.conversationId=meta.conversationId||turn.conversationId;
+  const name=general?'普通对话':meta.className||classRecord(meta.classId)?.name;if(name&&!turn.badge){const badge=document.createElement('span');badge.className='chat-target-badge'+(general?' general':orphan?' orphan':'');badge.textContent=name;turn.root.insertBefore(badge,turn.response);turn.badge=badge;}return turn;
 }
 function newTurn(id=null,meta={}) {
   $('welcome')?.remove();
@@ -374,15 +375,43 @@ function addToolResult(command, result, meta={}) {
 }
 
 function barePublish(content){if(/^\/assign\s+publish(?:\s|$)/iu.test(content.trim()))return true;return /^(?:(?:确认|直接)?发布(?:吧|了|这份草稿|这个作业|这份作业)?|发下去|发出去|布置吧)[。！!，,\s]*$/u.test(content.normalize('NFKC').trim());}
-async function send(confirmedClassId=null){
-  const submittedInput=$('input').value,content=submittedInput.trim();if(!scopeReady||!content||operationBusy()||uncertainSend)return;
+// Only a standalone class-name answer may complete an unsent task. A full
+// new instruction always goes through the server independently.
+function isClassOnlyAnswer(content){
+  const clean=content.normalize('NFKC').trim().replace(/^(?:是|给|选)\s*/u,'').replace(/(?:吧|就行)?[。！!？?\s]*$/u,'').replace(/\s+/gu,'');
+  return /^(?:第)?[0-9零〇一二两三四五六七八九十]+班$/u.test(clean)||
+    authorizedClasses.some(c=>c.name.normalize('NFKC').replace(/\s+/gu,'')===clean);
+}
+async function send(){
+  let submittedInput=$('input').value,content=submittedInput.trim();
+  if(!scopeReady||!content||operationBusy()||uncertainSend)return;
   if(barePublish(content)){showClarification({status:'needs_draft',message:'请在具体草稿卡片中查看并确认发布，不能仅凭这一句选择最近草稿。消息尚未发送。'},submittedInput);$('sendStatus').textContent='发布对象尚未确认';return;}
-  const view=viewEpoch;let target=confirmedClassId,dispatched=false;clearClarification();sending=true;setComposerBusy(true);$('sendStatus').textContent='正在确认本轮对象…';
+  const view=viewEpoch,previous=clarification;
+  const canComplete=previous?.kind==='message'&&previous.route.status==='needs_class'&&submittedInput!==previous.submittedInput&&isClassOnlyAnswer(content);
+  let target=null,dispatched=false;clearClarification();sending=true;setComposerBusy(true);$('sendStatus').textContent='正在提交…';
   try{
-    if(!target){const route=await api('/api/teacher/chat/resolve',{method:'POST',body:JSON.stringify({content})});
-      if(!sameView(view))return;updateTargetOptions(route.classes);if(route.status!=='resolved'||!route.classId){$('sendStatus').textContent='消息尚未发送';showClarification(route.message?.includes('草稿卡片')?{...route,status:'needs_draft'}:route,submittedInput);return;}target=route.classId;}
-    if(!classRecord(target))throw new Error('班级不可用，请重新确认');
-    $('sendStatus').textContent='正在提交…';dispatched=true;
+    const route=await api('/api/teacher/chat/resolve',{method:'POST',body:JSON.stringify({content})});
+    if(!sameView(view))return;
+    updateTargetOptions(route.classes);
+    if(canComplete){
+      if(route.status!=='resolved'||!route.classId||route.inferred){
+        $('input').value=previous.submittedInput;fitComposer();
+        showClarification({...previous.route,message:route.message||'请给出一个明确班级。'},previous.submittedInput);
+        $('sendStatus').textContent='原任务尚未发送';return;
+      }
+      // Keep the exact original request; the server revalidates the explicit
+      // class against it before admitting any write. Never concatenate names.
+      target=route.classId;submittedInput=previous.submittedInput;content=submittedInput.trim();
+      $('input').value=submittedInput;fitComposer();
+    }else if(route.status==='resolved'&&route.classId){target=route.classId;}
+    else if(route.status==='general'&&route.classId===null){target=null;}
+    else{
+      $('sendStatus').textContent='消息尚未发送';
+      showClarification(route.message?.includes('草稿卡片')?{...route,status:'needs_draft'}:route,submittedInput);
+      return;
+    }
+    if(target&&!classRecord(target))throw new Error('班级不可用，请重新确认');
+    dispatched=true;
     const data=await api('/api/teacher/chat/messages',{method:'POST',body:JSON.stringify({classId:target,content})});
     if(!sameView(view))return;
     if($('input').value===submittedInput){$('input').value='';fitComposer();}
@@ -395,14 +424,14 @@ async function send(confirmedClassId=null){
     else if(e.code==='queue_full')$('sendStatus').textContent='AI 任务队列已满，消息未提交。内容已保留，请稍后重试。';
     else if(e.route){updateTargetOptions(e.route.classes);showClarification({...e.route,message:e.message||e.route.message},submittedInput);$('sendStatus').textContent='消息尚未发送';}
     else{if(dispatched&&(!e.status||e.status>=500)){uncertainSend=true;$('conversationStatus').textContent='发送结果待核实';$('retryChatScope').hidden=false;}$('sendStatus').textContent='发送未确认：'+e.message+'。内容已保留；请先刷新记录核实，再决定是否重试。';}
-  }finally{if(sameView(view)){sending=false;setComposerBusy(false);if(confirmedClassId&&!clarification&&!$('input').disabled)$('input').focus();}}
+  }finally{if(sameView(view)){sending=false;setComposerBusy(false);if(!$('input').disabled)$('input').focus();}}
 }
 $('sendBtn').onclick = ()=>send();
 function fitComposer(){
   const input=$('input');input.style.height='auto';
   if(Number.isFinite(input.scrollHeight))input.style.height=Math.min(160,Math.max(46,input.scrollHeight))+'px';
 }
-$('input').addEventListener('input',()=>{fitComposer();if(clarification?.kind==='message')clearClarification();});
+$('input').addEventListener('input',()=>{fitComposer();if(clarification?.kind==='message'&&clarification.route.status!=='needs_class')clearClarification();});
 $('input').addEventListener('compositionstart',()=>{composing=true;});
 $('input').addEventListener('compositionend',()=>{composing=false;});
 $('input').addEventListener('keydown', (e) => {
@@ -413,7 +442,7 @@ document.querySelectorAll('#quickChips button').forEach((b) => {
 });
 
 function openAttachmentPicker(classId){if(scopeReady&&!operationBusy()&&classRecord(classId)){attachIntent={view:viewEpoch,classId};$('attach').click();}}
-$('attachBtn').onclick=()=>{if(!scopeReady||operationBusy())return;showClarification({status:'needs_class',candidates:authorizedClasses,message:'请选择附件所属班级，附件仅本地保存，AI 不会读取。'},$('input').value,'attachment');};
+$('attachBtn').onclick=()=>{if(!scopeReady||operationBusy()||!authorizedClasses.length)return;showClarification({status:'needs_class',candidates:authorizedClasses,message:'请选择附件所属班级，附件仅本地保存，AI 不会读取。'},$('input').value,'attachment');};
 $('attach').onchange=async(e)=>{
   const file=e.target.files[0],intent=attachIntent;attachIntent=null;
   if(!intent||!scopeReady||!file||operationBusy()||!sameView(intent.view)||!classRecord(intent.classId)){e.target.value='';return;}

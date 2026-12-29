@@ -639,7 +639,7 @@ async function chooseChatTarget($,id){
   const sel=$('clarifyTarget');assert.ok(sel);sel.value=id;sel.onchange();return $('clarifyConfirm').onclick();
 }
 async function sendChatTo($,id){
-  await $('sendBtn').onclick();if($('clarifyTarget'))await chooseChatTarget($,id);
+  await $('sendBtn').onclick();if(!$('chatClarification').hidden&&$('chatClarification').querySelector('.clarify-original')){$('input').value='一班';await $('sendBtn').onclick();}
 }
 test('教师聊天真实页面：发送、查看 AI 建议、确认保存草稿而不发布',async()=>{
   const token='dedicated-test-connector-token-not-production';
@@ -678,7 +678,7 @@ test('教师聊天真实页面：发送、查看 AI 建议、确认保存草稿�
     assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE id=?").get(draftId).status,'draft');
     await publishButton.onclick();
     assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE id=?").get(draftId).status,'published');
-    $('input').value='一个无回执请求';await sendChatTo($,fx.cls.id);
+    $('input').value='给一班发一个无回执请求';await sendChatTo($,fx.cls.id);
     const missing=(await post('poll',{})).event;
     fx.db.prepare('UPDATE vika_jobs SET first_delivered_at=? WHERE id=?').run(Date.now()-6*60*1000,missing.id);
     for(let i=0;i<100&&!$('messages').textContent.includes('结果未知');i++) await sleep(60);
@@ -977,7 +977,8 @@ test('会话发送期间的新输入不会被异步成功响应清空,失去班�
     const original=sandbox.fetch;
     let release;const gate=new Promise(r=>release=r);
     sandbox.fetch=async(url,opts)=>{if(String(url).includes('/messages')&&opts?.method==='POST')await gate;return original(url,opts);};
-    $('input').value='原来的发送内容';await $('sendBtn').onclick();const sending=chooseChatTarget($,fx.cls.id);
+    $('input').value='给一班发送原来的内容';const sending=$('sendBtn').onclick();
+    for(let i=0;i<80&&!$('input').disabled;i++)await sleep(10);
     assert.ok($('input').disabled);
     $('input').value='异步期间新输入';release();await sending;
     assert.equal($('input').value,'异步期间新输入');
@@ -988,7 +989,7 @@ test('会话发送期间的新输入不会被异步成功响应清空,失去班�
     const active=fx.db.prepare('SELECT id FROM conversations WHERE class_id=?').get(fx.cls.id).id;
     const history=await fetch(fx.base+'/api/conversations/'+active+'/messages',{headers:{authorization:'Bearer '+fx.tokT}});
     assert.equal(history.status,403);const aggregate=await fetch(fx.base+'/api/teacher/conversation/messages?classId='+fx.cls.id,{headers:{authorization:'Bearer '+fx.tokT}});assert.equal(aggregate.status,403);
-    await vm.runInContext('loadHistory(true)',sandbox);assert.ok(!$('messages').textContent.includes('原来的发送内容'));assert.equal($('sendBtn').disabled,true);
+    await vm.runInContext('loadHistory(true)',sandbox);assert.ok(!$('messages').textContent.includes('给一班发送原来的内容'));assert.equal($('sendBtn').disabled,false);assert.equal($('attachBtn').disabled,true);
     // Stop the browser timer; no real model called.
     clearTimeout(sandbox.hsVikaPoll);sandbox.hsVikaPoll=null;
   }finally{fx.server.close();}
@@ -1203,7 +1204,7 @@ test('统一会话启动不建空会话；无班级任务只澄清，选本轮�
     multiple.$('input').value='一份未发送草稿';
     assert.equal(fx.db.prepare('SELECT count(*) n FROM conversations').get().n,0);
     multiple.$('input').value='继续处理作业';await multiple.$('sendBtn').onclick();assert.equal(fx.db.prepare('SELECT count(*) n FROM conversations').get().n,0);
-    multiple.$('clarifyTarget').value=other.id;multiple.$('clarifyTarget').onchange();await multiple.$('clarifyConfirm').onclick();
+    assert.equal(multiple.$('clarifyTarget'),null);multiple.$('input').value=other.name;await multiple.$('sendBtn').onclick();
     assert.equal(fx.db.prepare('SELECT class_id FROM conversations').get().class_id,other.id);
     assert.equal(fx.db.prepare('SELECT count(*) n FROM messages').get().n,1);
     assert.match(multiple.$('messages').textContent,/继续处理作业/);
@@ -1333,16 +1334,16 @@ test('统一会话选择本轮对象不清历史；发送失败先核实、附�
   assert.equal($('chatTargetSelect'),null);
   const original=sandbox.fetch;let failRelease,failStarted;const gate=new Promise(r=>failRelease=r),started=new Promise(r=>failStarted=r);let target;
   sandbox.fetch=async(url,opts)=>{if(String(url).endsWith('/api/teacher/chat/messages')&&opts?.method==='POST'){target=JSON.parse(opts.body).classId;failStarted();await gate;return new Response(JSON.stringify({error:'合成发送失败'}),{status:500});}return original(url,opts);};
-  $('input').value='保留未确认发送';await $('sendBtn').onclick();const sending=chooseChatTarget($,fx.cls.id);await started;assert.equal($('input').disabled,true);assert.equal(target,fx.cls.id);
-  failRelease();await sending;assert.equal($('input').value,'保留未确认发送');assert.ok($('sendStatus').textContent.includes('发送未确认'));assert.equal($('sendBtn').disabled,true);
+  $('input').value='给一班保留未确认发送';const sending=$('sendBtn').onclick();await started;assert.equal($('input').disabled,true);assert.equal(target,fx.cls.id);
+  failRelease();await sending;assert.equal($('input').value,'给一班保留未确认发送');assert.ok($('sendStatus').textContent.includes('发送未确认'));assert.equal($('sendBtn').disabled,true);
   assert.match($('messages').textContent,/历史A/);assert.match($('messages').textContent,/历史B/);
-  sandbox.fetch=original;await vm.runInContext('openTimeline()',sandbox);assert.equal($('sendBtn').disabled,false);assert.equal($('input').value,'保留未确认发送');
+  sandbox.fetch=original;await vm.runInContext('openTimeline()',sandbox);assert.equal($('sendBtn').disabled,false);assert.equal($('input').value,'给一班保留未确认发送');
   let bufRelease,bufStarted;const bufGate=new Promise(r=>bufRelease=r),bufReady=new Promise(r=>bufStarted=r);let attachPath;
   sandbox.fetch=async(url,opts)=>{if(String(url).endsWith('/attachments')){attachPath=String(url);return new Response(JSON.stringify({error:'合成拒绝附件'}),{status:500});}return original(url,opts);};
   $('attachBtn').onclick();await chooseChatTarget($,other.id);const uploading=$('attach').onchange({target:{files:[{name:'fixture.txt',type:'text/plain',size:1,arrayBuffer:async()=>{bufStarted();await bufGate;return new Uint8Array([65]).buffer;}}],value:'fixture'}});
   await bufReady;assert.equal($('input').disabled,true);bufRelease();await uploading;
   assert.ok(attachPath.includes('/api/conversations/'+b+'/attachments'));assert.ok($('sendStatus').textContent.includes('附件上传失败'));
-  assert.equal($('input').value,'保留未确认发送');assert.match($('messages').textContent,/历史A/);assert.match($('messages').textContent,/历史B/);assert.equal(fx.db.prepare('SELECT count(*) n FROM messages').get().n,2);
+  assert.equal($('input').value,'给一班保留未确认发送');assert.match($('messages').textContent,/历史A/);assert.match($('messages').textContent,/历史B/);assert.equal(fx.db.prepare('SELECT count(*) n FROM messages').get().n,2);
  }finally{fx.server.close();}
 });
 

@@ -8,6 +8,21 @@ import {getQuotas,QuotaValidationError} from './config.mjs';
 import {canUseGoal} from './criteria.mjs';
 import {learningRank} from './learning-rank.mjs';
 export const MAX_STEPS = 4;
+export const MAX_READ_RECOVERIES = 2;
+const evidenceAvailable = result => Array.isArray(result?.items) && result.items.some(i=>i.wrongCount+i.partialCount>0);
+// Keep the original budget for mutations, permission failures and all unknown
+// outcomes. Only an authenticated, completed read that requires recovery can
+// use the extra bounded allowance; durable attempts are never removed.
+export function workflowBudgetExhausted(steps) {
+  const recoveries=steps.filter(s=>{
+    if(s.status!=='done')return false;
+    const r=JSON.parse(s.result_json);
+    return (r.tool==='homework_build'&&r.action==='search_bank'&&!r.ok&&r.error==='review_required')||
+      (r.tool==='homework_check'&&r.action==='review_summary'&&r.ok&&!evidenceAvailable(r.result));
+  }).length;
+  return steps.length>=MAX_STEPS+MAX_READ_RECOVERIES||
+    steps.length-Math.min(recoveries,MAX_READ_RECOVERIES)>=MAX_STEPS;
+}
 export const CALL_TYPE = 'homework.tool_call';
 const bad = message => { throw new ToolError('invalid_workflow',message); };
 const object = v => v!==null && typeof v==='object' && !Array.isArray(v);
@@ -56,7 +71,7 @@ export function executeWorkflow(db, dispatcher, actor, classId, steps, call, {pe
   const p=call.params;
   const name=call.tool+'.'+call.action;
   const previous = steps.filter(s=>s.status==='done').map(s=>({id:s.result_id,...JSON.parse(s.result_json)}));
-  const checked=previous.find(s=>s.ok && s.tool==='homework_check' && s.action==='review_summary');
+  const checked=previous.find(s=>s.ok && s.tool==='homework_check' && s.action==='review_summary' && evidenceAvailable(s.result));
   if(name==='homework_check.learning_rank'){
     if(!personalLearning||steps.length)bad('个人学情查询未明确授权，或本次请求已有工具调用');
     return learningRank(db,actor,classId,p);
@@ -84,9 +99,11 @@ export function executeWorkflow(db, dispatcher, actor, classId, steps, call, {pe
       quotas:quotaContract(workflowQuotas(db,classId))};
   }
   if(name==='homework_build.search_bank') {
-    if(!checked||previous.some(s=>s.ok&&s.tool==='homework_build'&&s.action==='search_bank')||
-      !exact(p,['reviewId','difficulties','concepts'])||p.reviewId!==checked.id||!checked.result.items.some(i=>i.wrongCount+i.partialCount>0))
-      bad('检索前须有同一请求的真实错题证据，每次流程只检索一次');
+    if(previous.some(s=>s.ok&&s.tool==='homework_build'&&s.action==='search_bank'))
+      bad('每次流程只允许一次成功的题库检索');
+    if(!exact(p,['reviewId','difficulties','concepts']))bad('题库检索参数无效');
+    if(!checked)throw new ToolError('review_required','本次请求尚无有效错题证据。此只读检索未执行。请立即在同一请求、同一班级调用 homework_check.review_summary（params 可提供 assignmentId，或使用 {} 查询当前作业），等待真实结果取得 resultId 后，以其作为 reviewId 重试 search_bank。若没有错题证据，不得编造或保存草稿。');
+    if(p.reviewId!==checked.id)bad('检索须引用本请求真实有效的 reviewId');
     const r=dispatcher.dispatch(actor,'homework_build','search_bank',{assignmentId:checked.result.assignmentId,difficulties:p.difficulties,concepts:p.concepts},{classId});
     const availableByDifficulty=Object.fromEntries(['基础','中等','困难'].map(k=>[k,r.questions.filter(q=>q.difficulty===k).length]));
     return {...r,reviewId:checked.id,availableByDifficulty,quotas:quotaContract(workflowQuotas(db,classId)),

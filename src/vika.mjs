@@ -3,7 +3,7 @@
 // Never trust IDs supplied by a runtime or the browser to select a principal.
 import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { isClassTeacher } from './accounts.mjs';
-import { workflowCall, executeWorkflow, MAX_STEPS } from './vika-workflow.mjs';
+import { workflowCall, executeWorkflow, workflowBudgetExhausted } from './vika-workflow.mjs';
 import { ToolError } from './tools/dispatch.mjs';
 import {publicationPreview,publicationRecipients} from './publication.mjs';
 import {recommendRecipients} from './recipient-recommendation.mjs';
@@ -391,7 +391,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
           call.params={...call.params,studentName:personal.studentName};
         }else if(Object.hasOwn(call.params,'studentName'))return finish(row,id,key,'本轮要求班级比较，不授权改查指定个人。',text);
       }
-      if(!cfg.autoDraft||!dispatcher||steps.length>=MAX_STEPS) {
+      if(!cfg.autoDraft||!dispatcher||workflowBudgetExhausted(steps)) {
         return finish(row,id,key,'工作台：自动工具流程已停用、超时或达到轮次上限；未执行此操作。',text);
       }
       const step={receipt:randomUUID(),resultId:randomUUID()};

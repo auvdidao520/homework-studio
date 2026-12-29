@@ -304,3 +304,68 @@ test('legacy generated-question workflow projects unusable frozen goal to null a
     assert.equal(db.prepare('SELECT goal_id FROM assignment_items WHERE id=?').get(source).goal_id,foreign.id);
   }finally{db.close()}
 });
+
+test('authenticated job recovers from premature bank search and an empty review, with fixed bounded attempts',()=>{
+  const f=fixture();const {db,teacher,cls,source,dispatcher}=f;
+  try{
+    const bridge=createBridge(db,{teacher:teacher.id,classroom:cls.id,token:'test-only-synthetic',autoDraft:true},{dispatcher});
+    const now=new Date().toISOString();
+    db.prepare('INSERT INTO conversations(id,teacher_id,class_id,title,created_at) VALUES(?,?,?,?,?)').run('recover-conv',teacher.id,cls.id,'fixture',now);
+    const queue=id=>{
+      db.prepare('INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES(?,?,?,?,?)').run(id,'recover-conv','user','Build personalized practice from these data',now);
+      bridge.queue(id);
+    };
+    const next=()=>bridge.handle('poll',{})[1].event;
+    const reply=(e,tool,action,params)=>{
+      const input={id:e.id,key:'key-'+e.id,text:JSON.stringify(envelope(tool,action,params))};
+      const r=bridge.handle('reply',input);assert.equal(r[0],200);
+      assert.deepEqual(bridge.handle('reply',input),r,'identical delivery must not reserve again');
+      return JSON.parse(next().text);
+    };
+    const noWork=dispatcher.dispatch(teacher,'homework_build','save_draft',{title:'Empty assignment',unit,items:Array.from({length:8},(_,i)=>({prompt:'Empty task '+i,itemType:'解答',difficulty:'基础'}))},{classId:cls.id});
+    const empty=dispatcher.dispatch(teacher,'homework_assign','publish',{draftId:noWork.draftId},{classId:cls.id}).assignmentId;
+    queue('recover-root');
+    let e=next();
+    const premature=reply(e,'homework_build','search_bank',{reviewId:'stale-id'});
+    assert.equal(premature.error,'review_required');
+    assert.match(premature.message,/homework_check.review_summary/);
+    assert.match(premature.message,/resultId/);
+    const emptyReview=reply({id:premature.resultId},'homework_check','review_summary',{assignmentId:empty});
+    assert.equal(emptyReview.ok,true);
+    assert.ok(emptyReview.result.items.every(i=>i.wrongCount+i.partialCount===0));
+    const review=reply({id:emptyReview.resultId},'homework_check','review_summary',{assignmentId:f.assignmentId});
+    assert.equal(review.ok,true);
+    assert.equal(review.result.assignmentId,f.assignmentId);
+    assert.doesNotMatch(JSON.stringify(review),/PRIVATE-/);
+    const bank=reply({id:review.resultId},'homework_build','search_bank',{reviewId:review.resultId});
+    assert.equal(bank.ok,true);assert.equal(bank.result.questions.length,24);
+    const items=bank.result.questions.map(q=>({bankId:q.bankId,sourceItemId:source,variantKey:({'基础':'foundation','中等':'consolidation','困难':'challenge'})[q.difficulty]}));
+    const saved=reply({id:bank.resultId},'homework_build','save_draft',{reviewId:review.resultId,title:'Recovered personalized draft',items});
+    assert.equal(saved.ok,true);assert.equal(saved.result.published,false);
+    assert.equal(db.prepare('SELECT count(*) n FROM assignments WHERE draft_id=?').get(saved.result.draftId).n,0);
+    const repeat=reply({id:saved.resultId},'homework_build','save_draft',{reviewId:review.resultId,title:'Recovered personalized draft',items});
+    assert.equal(repeat.ok,false);
+    assert.equal(db.prepare("SELECT count(*) n FROM drafts WHERE title='Recovered personalized draft'").get().n,1);
+    assert.equal(bridge.handle('reply',{id:repeat.resultId,key:'finish-'+repeat.resultId,text:'Draft saved, awaits review.'})[0],200);
+    assert.equal(next(),null);
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM vika_tool_steps WHERE job_id='recover-root'").get().n,6);
+    queue('bound-root');e=next();
+    for(let i=0;i<6;i++){
+      const result=reply(e,'homework_build','search_bank',{});
+      assert.equal(result.error,'review_required');e={id:result.resultId};
+    }
+    assert.equal(bridge.handle('reply',{id:e.id,key:'limit-'+e.id,text:JSON.stringify(envelope('homework_check','review_summary',{}))})[0],200);
+    assert.equal(next(),null);
+    assert.equal(db.prepare("SELECT count(*) n FROM vika_tool_steps WHERE job_id='bound-root'").get().n,6);
+    assert.match(db.prepare("SELECT reply FROM vika_jobs WHERE id='bound-root'").get().reply,/轮次上限/);
+    queue('foreign-root');e=next();
+    const foreign=reply(e,'homework_check','review_summary',{assignmentId:f.foreign});
+    assert.equal(foreign.ok,false);
+    assert.notEqual(foreign.error,'review_required');
+    const noEvidence=reply({id:foreign.resultId},'homework_build','search_bank',{reviewId:foreign.resultId});
+    assert.equal(noEvidence.error,'review_required');
+    const forged=reply({id:noEvidence.resultId},'homework_build','save_draft',{reviewId:noEvidence.resultId,title:'Forged',items});
+    assert.equal(forged.ok,false);
+    assert.equal(db.prepare("SELECT count(*) n FROM drafts WHERE title='Forged'").get().n,0);
+  }finally{db.close();}
+});

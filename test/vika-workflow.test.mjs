@@ -187,8 +187,11 @@ test('bounded workflow rejects cross-class, empty/malformed evidence, excess cal
   const disabledRoot=poll();answer(disabledRoot,call('homework_check','review_summary',{}));
   bridge=createBridge(db,{...cfg,autoDraft:false},{now:()=>clock,dispatcher});
   assert.equal(poll(),null,'disable prevents disclosure of queued aggregate result');
-  assert.match(db.prepare("SELECT reply FROM vika_jobs WHERE id='disabled'").get().reply,/停用自动流程/);
-  queue('manual-only');const manual=poll();
+  const disabled=db.prepare("SELECT reply,local_stop_at FROM vika_jobs WHERE id='disabled'").get();
+  assert.equal(disabled.reply,null);assert.equal(disabled.local_stop_at,clock);
+  queue('manual-only');assert.equal(poll(),null,'locally stopped root retains its original Core fence');
+  clock+=DELIVERY_WINDOW_MS;const manual=poll();assert.equal(manual.id,'manual-only');
+  assert.equal(db.prepare("SELECT terminal_state FROM vika_jobs WHERE id='disabled'").get().terminal_state,'outcome_unknown');
   const attempted=call('homework_check','review_summary',{});
   const declined=answer(manual,attempted);
   assert.deepEqual(answer(manual,attempted),declined);

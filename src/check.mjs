@@ -34,19 +34,51 @@ function latestSubmissionByStudent(db, assignmentId) {
   return map;
 }
 
+// Load the current submission's answers and effective judgments once for all
+// students. Teacher judgments always win; otherwise latest non-superseded auto.
+function latestEvidenceBySubmission(db,assignmentId) {
+  const rows=db.prepare(`
+    WITH latest AS (
+      SELECT id,ROW_NUMBER() OVER(PARTITION BY student_id ORDER BY received_at DESC,rowid DESC) AS rn
+      FROM submissions WHERE assignment_id=?
+    )
+    SELECT an.id,an.submission_id,an.assignment_item_id,an.text,
+           j.id AS judgment_id,j.verdict,j.cause,
+           CASE WHEN j.verdict='unjudgeable' THEN EXISTS(
+             SELECT 1 FROM corrections c WHERE c.answer_id=an.id
+           ) ELSE 0 END AS corrected
+    FROM latest l JOIN answers an ON an.submission_id=l.id
+    LEFT JOIN judgments j ON j.id=(
+      SELECT je.id FROM judgments je WHERE je.answer_id=an.id AND
+      (je.source='teacher' OR (je.source='auto' AND je.superseded=0))
+      ORDER BY (je.source='teacher') DESC,je.created_at DESC,je.rowid DESC LIMIT 1
+    )
+    WHERE l.rn=1
+  `).all(assignmentId);
+  const bySubmission=new Map();
+  for(const answer of rows){
+    if(!bySubmission.has(answer.submission_id))bySubmission.set(answer.submission_id,new Map());
+    bySubmission.get(answer.submission_id).set(answer.assignment_item_id,{
+      answer,judgment:answer.judgment_id?{verdict:answer.verdict,cause:answer.cause}:null,
+      corrected:!!answer.corrected
+    });
+  }
+  return bySubmission;
+}
+
 function reviewSummary(ctx, { assignmentId } = {}) {
   const db = ctx.db;
   const a = resolveAssignment(ctx, assignmentId);
   const recipients = db.prepare('SELECT student_id FROM assignment_recipients WHERE assignment_id = ?').all(a.id);
   const latest = latestSubmissionByStudent(db, a.id);
+  const evidenceBySubmission=latestEvidenceBySubmission(db,a.id);
   const items = db.prepare('SELECT * FROM assignment_items WHERE assignment_id = ? ORDER BY ordinal').all(a.id);
 
   const itemSummaries = items.map((item) => {
     const answers = [];
     for (const sub of latest.values()) {
-      const ans = db.prepare('SELECT * FROM answers WHERE submission_id = ? AND assignment_item_id = ?')
-        .get(sub.id, item.id);
-      if (ans) answers.push({ studentId: sub.student_id, answer: ans, judgment: getEffectiveJudgment(db, ans.id) });
+      const evidence=evidenceBySubmission.get(sub.id)?.get(item.id);
+      if(evidence)answers.push({studentId:sub.student_id,...evidence});
     }
     const blank = answers.filter((x) => !x.answer.text.trim()).length;
     const pending = answers.filter((x) => x.answer.text.trim() && !x.judgment).length;
@@ -81,13 +113,9 @@ function reviewSummary(ctx, { assignmentId } = {}) {
   const priority = [];
   for (const item of items) {
     for (const sub of latest.values()) {
-      const ans = db.prepare('SELECT * FROM answers WHERE submission_id = ? AND assignment_item_id = ?')
-        .get(sub.id, item.id);
-      if (!ans) continue;
-      const j = getEffectiveJudgment(db, ans.id);
-      const corrected = db.prepare('SELECT id FROM corrections WHERE answer_id = ? LIMIT 1').get(ans.id);
-      if (j?.verdict === 'unjudgeable' && !corrected) {
-        priority.push({ answerId: ans.id, itemId: item.id, studentId: sub.student_id, text: ans.text });
+      const evidence=evidenceBySubmission.get(sub.id)?.get(item.id);
+      if(evidence?.judgment?.verdict==='unjudgeable'&&!evidence.corrected){
+        priority.push({answerId:evidence.answer.id,itemId:item.id,studentId:sub.student_id,text:evidence.answer.text});
       }
       if (priority.length >= 5) break;
     }
@@ -109,19 +137,24 @@ function submissions(ctx, { assignmentId }) {
     `SELECT r.student_id, r.variant_key, u.display_name FROM assignment_recipients r
      JOIN users u ON u.id = r.student_id WHERE r.assignment_id = ?`,
   ).all(a.id);
+  const submissionRows=db.prepare('SELECT id,student_id,kind,received_at FROM submissions WHERE assignment_id=? ORDER BY received_at,rowid').all(a.id);
+  const byStudent=new Map();
+  for(const sub of submissionRows){
+    if(!byStudent.has(sub.student_id))byStudent.set(sub.student_id,[]);
+    byStudent.get(sub.student_id).push(sub);
+  }
+  const evidenceBySubmission=latestEvidenceBySubmission(db,a.id);
   return {
-    assignmentId: a.id,
-    students: recipients.map((r) => {
-      const subs = db.prepare(
-        'SELECT * FROM submissions WHERE assignment_id = ? AND student_id = ? ORDER BY received_at,rowid',
-      ).all(a.id, r.student_id);
-      const initial = subs.find((s) => s.kind === 'initial');
-      const latest = subs.at(-1);
-      const answers = latest ? db.prepare('SELECT id,text FROM answers WHERE submission_id=?').all(latest.id) : [];
-      let pendingCount=0, reviewCount=0, judgedCount=0;
-      for(const ans of answers) {
-        if(!ans.text.trim()) continue;
-        const judgment=getEffectiveJudgment(db,ans.id);
+    assignmentId:a.id,
+    students:recipients.map(r=>{
+      const subs=byStudent.get(r.student_id)??[];
+      const initial=subs.find(s=>s.kind==='initial');
+      const latest=subs.at(-1);
+      const answers=evidenceBySubmission.get(latest?.id)?.values()??[];
+      let pendingCount=0,reviewCount=0,judgedCount=0;
+      for(const evidence of answers){
+        if(!evidence.answer.text.trim())continue;
+        const judgment=evidence.judgment;
         if(!judgment) pendingCount++;
         else if(judgment.verdict==='unjudgeable') reviewCount++;
         else judgedCount++;

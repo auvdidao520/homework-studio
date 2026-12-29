@@ -152,3 +152,28 @@ test('稀疏订正不能让上一轮遗漏答案伪装成当前作答',()=>{
   assert.equal(review.items[0].answeredCount,0);
   assert.equal(review.items[1].answeredCount,1);
 });
+test('review and roster batch queries retain latest sparse revision and effective judgments without per-answer prepares',()=>{
+  const fx=fixture(),pub=fx.publish('批量讲评');
+  const paper=submitAndGrade(fx,pub,fx.students[0],'首次判错','wrong','错误');
+  const answer=fx.db.prepare('SELECT id FROM answers WHERE assignment_item_id=?').get(paper[0].id);
+  fx.d.dispatch(fx.t,'homework_check','correct',{answerId:answer.id,verdict:'correct',reason:'复核'},fx.ctx);
+  submitAndGrade(fx,pub,fx.students[1],'另一个同学错答','wrong','错误');
+  setRevisionOpen(fx.db,fx.t.id,pub.assignmentId,true);
+  submitAnswers(fx.db,fx.students[0].id,pub.assignmentId,{[paper[1].id]:'订正未判'},{kind:'revision'});
+  let count=0;
+  const db={prepare(sql){count++;return fx.db.prepare(sql)}};
+  const ctx={db,actor:fx.t,classId:fx.cls.id};
+  const review=checkHandlers().homework_check.review_summary(ctx,{assignmentId:pub.assignmentId});
+  assert.equal(count,6);
+  assert.equal(review.submittedCount,2);
+  assert.equal(review.items[0].answeredCount,1);
+  assert.equal(review.items[0].wrongCount,1);
+  assert.equal(review.items[1].pending,1);
+  count=0;
+  const roster=checkHandlers().homework_check.submissions(ctx,{assignmentId:pub.assignmentId});
+  assert.equal(count,5);
+  assert.equal(roster.students.find(x=>x.studentId===fx.students[0].id).pendingCount,1);
+  assert.equal(roster.students.find(x=>x.studentId===fx.students[0].id).rounds,2);
+  assert.equal(roster.students.find(x=>x.studentId===fx.students[1].id).judgedCount,1);
+  fx.db.close();
+});

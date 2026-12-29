@@ -380,7 +380,10 @@ function barePublish(content){if(/^\/assign\s+publish(?:\s|$)/iu.test(content.tr
 function isClassOnlyAnswer(content){
   const clean=content.normalize('NFKC').trim().replace(/^(?:是|给|选)\s*/u,'').replace(/(?:吧|就行)?[。！!？?\s]*$/u,'').replace(/\s+/gu,'');
   return /^(?:第)?[0-9零〇一二两三四五六七八九十]+班$/u.test(clean)||
-    authorizedClasses.some(c=>c.name.normalize('NFKC').replace(/\s+/gu,'')===clean);
+    authorizedClasses.some(c=>c.name.normalize('NFKC').replace(/\s+/gu,'')===clean)||
+    // A short opaque class name may be unknown. Let the server reject it
+    // without dropping the pending task; ordinary sentences remain new messages.
+    (/^[\p{L}\p{N}_-]{1,20}班$/u.test(clean)&&!/(?:我|你|他|她|想|要|请|帮|查|看|找|一个|这个|那个|哪个|什么|所有|每个|全班|有班|没有|处理|生成|作业|练习|上课|和|与|以及|还是)/u.test(clean));
 }
 async function send(){
   let submittedInput=$('input').value,content=submittedInput.trim();

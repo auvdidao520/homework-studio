@@ -65,6 +65,7 @@ await send('Page.navigate',{url:url+'/teacher.html'});await waitFor(()=>document
 await ev(()=>loadHistory(true));assert.equal(await ev(()=>document.querySelectorAll('.draft-artifact').length),refreshed.length);
 const before=count();await sendText('生成新的练习');assert.equal(count(),before);assert(await ev(()=>!document.querySelector('#chatClarification').hidden&&!!document.querySelector('.clarify-original')&&!document.querySelector('#clarifyTarget')));assert.equal(await ev(()=>document.querySelector('#input').value),'生成新的练习');
 await sendText('九班');assert.equal(count(),before);assert(await ev(()=>document.querySelector('.clarify-original').textContent.includes('生成新的练习')));assert.equal(await ev(()=>document.querySelector('#input').value),'生成新的练习');
+await sendText('火箭班');assert.equal(count(),before);assert(await ev(()=>document.querySelector('.clarify-original').textContent.includes('生成新的练习')));assert.equal(await ev(()=>document.querySelector('#input').value),'生成新的练习');
 await sendText('二班');
 assert(await ev(()=>document.activeElement.id==='input'&&document.querySelector('#chatClarification').hidden));
 const pendingJob=(await post('poll',{})).event;assert(pendingJob&&pendingJob.conversationId===b.conversationId);assert.equal(count(),before+1);

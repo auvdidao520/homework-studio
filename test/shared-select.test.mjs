@@ -57,6 +57,18 @@ test('isolated Chrome: shared single-select keeps the native data, validation an
  await run('document.querySelector("#scope .hs-select-trigger").click()');await run('[...document.querySelectorAll(".hs-option")].find(n=>n.textContent==="New").click()');
  assert.equal(await run('document.querySelector("#scope select").value'),'x');
  assert.equal(await run('document.querySelector("#scope .hs-select-caption").textContent'),'Old');
+ await run('document.querySelector("#s").setAttribute("data-native-select","")');await wait('!document.querySelector("#s + .hs-select-trigger")');
+ await run('document.querySelector("#s").removeAttribute("data-native-select")');await wait('!!document.querySelector("#s + .hs-select-trigger")');
+ await run('document.querySelector("#s + .hs-select-trigger").click()');await wait('!!document.querySelector(".hs-select-popup")');
+ await run('document.querySelector("#f").hidden=true');await wait('!document.querySelector(".hs-select-popup")');await run('document.querySelector("#f").hidden=false');
+ await run('const fs=document.createElement("fieldset");fs.id="qaFieldset";fs.innerHTML="<select id=fieldS><option>A</option><option>B</option></select>";document.body.append(fs)');
+ await wait('!!document.querySelector("#fieldS + .hs-select-trigger")');await run('document.querySelector("#fieldS + .hs-select-trigger").click()');await wait('!!document.querySelector(".hs-select-popup")');await run('document.querySelector("#qaFieldset").disabled=true');await wait('!document.querySelector(".hs-select-popup")&&document.querySelector("#fieldS + .hs-select-trigger").getAttribute("aria-disabled")==="true"');
+ await run('document.querySelector("#qaFieldset").disabled=false');await wait('document.querySelector("#fieldS + .hs-select-trigger").getAttribute("aria-disabled")==="false"');await run('document.querySelector("#fieldS + .hs-select-trigger").click()');await run('document.querySelector("#qaFieldset").inert=true');await wait('!document.querySelector(".hs-select-popup")');await run('document.querySelector("#qaFieldset").remove()');
+ await run('const d=document.createElement("dialog");d.id="mod";d.innerHTML="<button tabindex=1>First</button><select id=modalS tabindex=2>"+Array.from({length:12},(_,i)=>"<option>"+i+"</option>").join("")+"</select><button id=modalNext>Next modal</button><button inert tabindex=3>Skip</button>";document.body.append(d);d.showModal()');
+ await wait('!!document.querySelector("#modalS + .hs-select-trigger")');
+ await run('document.querySelector("#modalS + .hs-select-trigger").click()');await wait('document.activeElement.classList.contains("hs-select-search")');
+ await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+ assert.equal(await run('document.activeElement.id'),'modalNext');await run('document.querySelector("#mod").close()');
  await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
  await run('const x=document.createElement("div");x.style.cssText="position:fixed;bottom:4px;left:4px;width:150px";x.innerHTML="<select id=low><option>A</option><option>B</option><option>C</option></select>";document.body.append(x)');
  await wait('!!document.querySelector("#low + .hs-select-trigger")');

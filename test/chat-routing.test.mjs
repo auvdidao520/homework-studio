@@ -62,5 +62,5 @@ test('讲评谓词识别本人班级，否定、陌生、多班与直接发布�
   result('请讲评一下三班','resolved','c3');
   result('讲评数学二班','unknown');
   result('讲评算法训练十一班','unknown');
-  for(const s of ['不要讲评二班','不讲评算法训练一班','别讲评二班','算法训练一班先不讲评','讲评一班和二班','请讲评所有班级','/assign publish'])result(s,'ambiguous');
+  for(const s of ['不要讲评二班','不要讲评一下二班','不讲评算法训练一班','别讲评二班','别讲评下算法训练一班','算法训练一班不讲评','算法训练一班先不讲评','讲评一班和二班','请讲评所有班级','/assign publish'])result(s,'ambiguous');
 });

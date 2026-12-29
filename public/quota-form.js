@@ -29,9 +29,10 @@ function hsMountQuotaForm(root, { getClassId, onChanged=()=>{} }) {
     loaded=null;busy(true);field('quotaErr').textContent='';field('quotaSaved').textContent='';
     if(!cid){field('quotaErr').textContent='请先选择班级。';return;}
     try{
-      const {quotas}=await hsApi('/api/teacher/quotas?classId='+encodeURIComponent(cid));
+      const {quotas,warning}=await hsApi('/api/teacher/quotas?classId='+encodeURIComponent(cid));
       if(version!==epoch||cid!==getClassId())return;
       loaded={cid,quotas};fill(quotas);onChanged(quotas);busy(saving);
+      if(warning)field('quotaErr').textContent=warning;
     }catch(e){if(version===epoch)field('quotaErr').textContent='加载失败：'+e.message;}
   }
   field('saveBtn').onclick=async()=>{

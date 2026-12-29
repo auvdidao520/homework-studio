@@ -1367,3 +1367,18 @@ test('统一会话加载失败禁输入且可重试；旧会话人工确认不�
   assert.ok($('messages').textContent.includes('合成确认草稿'));
  }finally{fx.server.close();}
 });
+
+test('历史错误配额在共享编辑器明确提示，修正前不写入',async()=>{
+  const fx=await fixture();
+  try{
+    const key='quotas:'+fx.cls.id,raw='{"minItems":10}';
+    fx.db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key,raw);
+    const {$}=await runPage(fx,{page:'quotas',scripts:TEACHER_SCRIPTS('quotas'),ready:({$})=>$('totalIn')?.value==='8'&&$('minIn').value==='10'});
+    assert.match($('quotaErr').textContent,/历史配额无效/);
+    assert.equal(fx.db.prepare('SELECT value FROM settings WHERE key=?').get(key).value,raw);
+    await $('saveBtn').onclick();assert.match($('quotaErr').textContent,/总题量须在题量上下限之间/);
+    assert.equal(fx.db.prepare('SELECT value FROM settings WHERE key=?').get(key).value,raw);
+    $('totalIn').value='10';await $('saveBtn').onclick();
+    assert.match($('quotaSaved').textContent,/已保存/);assert.equal($('quotaErr').textContent,'');
+  }finally{fx.server.close();}
+});

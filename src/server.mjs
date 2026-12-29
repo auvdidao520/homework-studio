@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import * as A from './accounts.mjs';
 import {loadTeacherAccountAdminIds,createTeacherAccountAdminCapability} from './account-admin.mjs';
 import * as C from './criteria.mjs';
-import { getQuotas, setQuotas, validateQuotas, LOGIN_THROTTLE } from './config.mjs';
+import { getQuotaState, setQuotas, QuotaValidationError, LOGIN_THROTTLE } from './config.mjs';
 import { createLoginThrottle } from './login-throttle.mjs';
 import { getStudentPaper, submitAnswers, setRevisionOpen,lookupSubmissionReceipt } from './submissions.mjs';
 import { listNotifications, markNotificationsRead } from './notifications.mjs';
@@ -417,21 +417,17 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           if (!classId || !A.isClassTeacher(db, classId, user.id)) {
             return sendJson(res, 403, { error: '无权访问该班级' });
           }
-          return sendJson(res, 200, { quotas: getQuotas(db, classId) });
+          const {quotas,errors}=getQuotaState(db,classId);
+          return sendJson(res, 200, { quotas, ...(errors.length ? {warning: '历史配额无效，请检查后重新保存：'+errors.join('；')} : {}) });
         }
         if (req.method === 'PUT' && path === '/api/teacher/quotas') {
           const body = await readJson(req);
           if (!body.classId || !A.isClassTeacher(db, body.classId, user.id)) {
             return sendJson(res, 403, { error: '无权访问该班级' });
           }
-          const incoming = body.quotas ?? {};
-          const errors = validateQuotas(incoming);
-          if (errors.length) return sendJson(res, 400, { error: errors.join('；') });
-          const clean = {};
-          for (const k of ['total', 'minItems', 'maxItems', 'difficultyMix', 'typeMix']) {
-            if (incoming[k] !== undefined) clean[k] = incoming[k];
-          }
-          return sendJson(res, 200, { quotas: setQuotas(db, body.classId, clean) });
+          // An empty object (or omitted/null legacy value) explicitly resets defaults.
+          try { return sendJson(res,200,{quotas:setQuotas(db,body.classId,body.quotas ?? {})}); }
+          catch(e){if(e instanceof QuotaValidationError)return sendJson(res,400,{error:e.message});throw e;}
         }
         if (req.method === 'GET' && path === '/api/teacher/drafts') {
           const classId = url.searchParams.get('classId');

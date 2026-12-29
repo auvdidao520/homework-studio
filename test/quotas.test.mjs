@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { openDb } from '../src/db.mjs';
 import * as A from '../src/accounts.mjs';
 import { createAppServer } from '../src/server.mjs';
+import {DEFAULT_QUOTAS,setQuotas,QuotaValidationError} from '../src/config.mjs';
 
 async function fixture() {
   const db = openDb(':memory:');
@@ -94,4 +95,69 @@ test('Q4 越权被拒：他人班级、缺 classId 均为 403', async () => {
     const noClass = await call(fx.base, 'GET', '/api/teacher/quotas', fx.tokT);
     assert.equal(noClass.status, 403);
   } finally { fx.server.close(); }
+});
+
+test('Q5 partial overrides replace stored override and validate the effective defaults; rejected writes are zero changes',async()=>{
+  const fx=await fixture();
+  try {
+    const put=quotas=>call(fx.base,'PUT','/api/teacher/quotas',fx.tokT,{classId:fx.cls.id,quotas});
+    const get=()=>call(fx.base,'GET','/api/teacher/quotas?classId='+fx.cls.id,fx.tokT);
+    const key='quotas:'+fx.cls.id;
+    const stored=()=>fx.db.prepare('SELECT value FROM settings WHERE key=?').get(key)?.value;
+    for(const bad of [{minItems:10},{maxItems:4},{total:5},{unknown:1},[],false,'',12,{difficultyMix:null},{typeMix:[]},{minItems:null},{difficultyMix:{unknown:1}}]){
+      assert.equal((await put(bad)).status,400,JSON.stringify(bad));
+      assert.equal(stored(),undefined);
+    }
+    const complete=await put({total:12,minItems:10,maxItems:20,difficultyMix:{基础:5,中等:4,困难:3},typeMix:{解答:6}});
+    assert.equal(complete.status,200);
+    const before=stored();
+    assert.equal((await put({minItems:10})).status,400,'must not merge previous total=12');
+    assert.equal(stored(),before);
+    const partial=await put({total:10,difficultyMix:{基础:7}});
+    assert.equal(partial.status,200);
+    assert.deepEqual(partial.data.quotas,{total:10,minItems:8,maxItems:60,difficultyMix:{基础:7,中等:3,困难:1},typeMix:{}});
+    assert.deepEqual((await get()).data,partial.data);
+    for(const reset of [{},null,undefined]){
+      assert.equal((await put({total:10})).status,200);
+      assert.deepEqual((await put(reset)).data.quotas,DEFAULT_QUOTAS);
+    }
+    assert.throws(()=>setQuotas(fx.db,fx.cls.id,{maxItems:4}),QuotaValidationError);
+    assert.equal(stored(),'{}');
+  } finally {fx.server.closeAllConnections();fx.server.close();fx.db.close();}
+});
+
+test('Q6 historical invalid or malformed override stays unchanged until an explicit valid replacement; old drafts and assignments remain frozen',async()=>{
+  const fx=await fixture();
+  try{
+    const key='quotas:'+fx.cls.id;
+    const put=quotas=>call(fx.base,'PUT','/api/teacher/quotas',fx.tokT,{classId:fx.cls.id,quotas});
+    const get=()=>call(fx.base,'GET','/api/teacher/quotas?classId='+fx.cls.id,fx.tokT);
+    const save=title=>call(fx.base,'POST','/api/teacher/drafts',fx.tokT,{title,classId:fx.cls.id,items:Array.from({length:8},(_,i)=>({prompt:title+i,itemType:'解答',difficulty:'基础'}))});
+    const draft=(await save('Frozen draft')).data.draftId;
+    const pubDraft=(await save('Frozen assignment')).data.draftId;
+    const actor=fx.db.prepare("SELECT id FROM users WHERE username='t1'").get();
+    A.importStudents(fx.db,actor.id,fx.cls.id,[{username:'s1',displayName:'Student',password:'pw'}]);
+    const publication=await call(fx.base,'POST','/api/teacher/drafts/'+pubDraft+'/publish',fx.tokT,{});
+    assert.equal(publication.status,200);
+    const snapshots=()=>({
+      drafts:fx.db.prepare('SELECT * FROM drafts ORDER BY id').all(),
+      assignments:fx.db.prepare('SELECT * FROM assignments ORDER BY id').all(),
+      draftItems:fx.db.prepare('SELECT * FROM draft_items ORDER BY id').all(),
+      assignmentItems:fx.db.prepare('SELECT * FROM assignment_items ORDER BY id').all(),
+    });
+    assert.ok(draft);
+    const before=snapshots();
+    for(const raw of ['{"minItems":10}','{"maxItems":4}','not json','null','{"difficultyMix":null}']){
+      fx.db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key,raw);
+      const legacy=await get();
+      assert.equal(legacy.status,200);assert.match(legacy.data.warning,/历史配额无效/);
+      assert.equal(fx.db.prepare('SELECT value FROM settings WHERE key=?').get(key).value,raw);
+      assert.equal((await put({maxItems:4})).status,400);
+      assert.equal(fx.db.prepare('SELECT value FROM settings WHERE key=?').get(key).value,raw);
+      assert.deepEqual(snapshots(),before);
+    }
+    const fixed=await put({total:10,minItems:10,maxItems:20});
+    assert.equal(fixed.status,200);assert.equal((await get()).data.warning,undefined);
+    assert.deepEqual(snapshots(),before);
+  }finally{fx.server.closeAllConnections();fx.server.close();fx.db.close();}
 });

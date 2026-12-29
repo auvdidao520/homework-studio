@@ -23,6 +23,25 @@
   .dashboard-switcher button { min-width:0; flex:1; padding:8px 5px; font-size:12px; }
   .topbar #assignmentSelect { width:auto!important; min-width:0; flex:1 1 170px; }
 }
+
+.dashboard-summary {display:flex;align-items:center;justify-content:space-between;gap:22px;margin:0 0 14px;padding:12px 16px;border:1px solid #dce8f4;border-radius:14px;background:#ffffffd9;box-shadow:0 3px 12px #315d8210;}
+.dashboard-summary[hidden]{display:none!important;}
+.summary-submission{min-width:0;flex:1;display:flex;align-items:center;gap:14px;flex-wrap:wrap;}
+.summary-main{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;}
+.summary-label{font-size:12px;color:#67829d;font-weight:550;white-space:nowrap;}
+.summary-ratio{font-size:13px;color:#52718e;white-space:nowrap;}
+.summary-ratio strong,.summary-metric strong{font-size:23px;line-height:1;font-weight:700;color:#235889;font-variant-numeric:tabular-nums;letter-spacing:-.5px;}
+.summary-ratio b{font-size:17px;color:#426987;font-variant-numeric:tabular-nums;}
+.summary-separator{color:#a1b7cc;padding:0 3px;}
+.summary-rate{font-size:12px;color:#3975b0;white-space:nowrap;}
+.summary-track{height:4px;flex:1;min-width:60px;max-width:140px;overflow:hidden;border-radius:8px;background:#e5eff9;}
+.summary-track span{display:block;height:100%;border-radius:8px;background:#64a7e6;transition:width .2s ease;}
+.summary-queue{display:flex;align-items:center;justify-content:flex-end;gap:26px;flex:none;}
+.summary-metric{display:flex;align-items:baseline;gap:5px;white-space:nowrap;}
+.summary-metric .summary-unit{font-size:11px;color:#7a8fa4;}
+@media(max-width:900px){.dashboard-summary{flex-wrap:wrap;gap:12px;}.summary-submission{flex-basis:100%;}.summary-queue{width:100%;justify-content:flex-start;gap:24px;}}
+@media(max-width:560px){.dashboard-summary{padding:11px 12px;gap:10px;}.summary-main{gap:6px;}.summary-submission{display:block;}.summary-main>.summary-label{flex-basis:100%;}.summary-track{max-width:none;margin-top:6px;}.summary-queue{gap:18px;flex-wrap:wrap;}.summary-ratio strong,.summary-metric strong{font-size:20px;}.summary-rate{margin-left:auto;}}
+@media(prefers-reduced-motion:reduce){.summary-track span{transition:none;}}
 </style>
 </head>
 <body>
@@ -49,7 +68,7 @@
           <button type="button" id="dashboardTabLearning" role="tab" aria-controls="dashboardPanelLearning" aria-selected="false" tabindex="-1">学情矩阵</button>
         </div>
       </div>
-      <div class="stats" id="statRow" style="margin-bottom:14px" hidden></div>
+      <div class="dashboard-summary" id="statRow" aria-label="作业概况" hidden></div>
       <div id="boardEmpty" hidden role="status"></div>
       <div class="dashboard-panel" id="dashboardPanelReview" role="tabpanel" aria-labelledby="dashboardTabReview" hidden>
 

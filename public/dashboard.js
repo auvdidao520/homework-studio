@@ -90,10 +90,9 @@ async function loadAssignments() {
   await load(sel.value || assignments[0].id);
 }
 
-function statCard(k, v, d = '') {
-  return `<div class="stat"><div class="k">${k}</div><div class="v num">${v}</div>${d ? `<div class="d">${d}</div>` : ''}</div>`;
+function renderSummaryStrip(summary,pct,pendingTotal){
+  return `<div class="summary-submission"><div class="summary-main"><span class="summary-label">提交进度</span><span class="summary-ratio">已交 <strong>${summary.submittedCount}</strong><span class="summary-separator"> / </span>应交 <b>${summary.recipientCount}</b> 人</span><span class="summary-rate">完成率 ${pct}%</span></div><div class="summary-track" role="progressbar" aria-label="提交完成率" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span style="width:${Math.max(0,Math.min(100,pct))}%"></span></div></div><div class="summary-queue"><div class="summary-metric" title="已收答、尚无判断"><span class="summary-label">待批改</span><strong>${pendingTotal}</strong><span class="summary-unit">份作答</span></div><div class="summary-metric" title="暂无法判断，需教师先看"><span class="summary-label">优先核对</span><strong>${summary.priorityReview.length}</strong><span class="summary-unit">份</span></div></div>`;
 }
-
 async function load(assignmentId,{preserveDrawer=false}={}) {
   const epoch=++loadEpoch, intendedClass=classId;
   if(!preserveDrawer)++drawerEpoch;
@@ -106,11 +105,7 @@ async function load(assignmentId,{preserveDrawer=false}={}) {
   nameByStudent = new Map(submissions.map((s) => [s.studentId, s.displayName]));
   const pct = summary.recipientCount ? Math.round((summary.submittedCount / summary.recipientCount) * 100) : 0;
   const pendingTotal = summary.items.reduce((n, i) => n + (i.pending || 0), 0);
-  $('statRow').innerHTML =
-    statCard('应交', `${summary.recipientCount}<small> 人</small>`, '本作业收件人')
-    + statCard('已交', `${summary.submittedCount}<small> 人</small>`, `完成率 ${pct}%`)
-    + statCard('待批改', `${pendingTotal}<small> 份作答</small>`, '已收答、尚无判断')
-    + statCard('优先核对', `${summary.priorityReview.length}<small> 份</small>`, '暂无法判断，需教师先看');
+  $('statRow').innerHTML = renderSummaryStrip(summary,pct,pendingTotal);
 
   $('progressBar').style.width = `${pct}%`;
   $('progressText').textContent = `已交 ${summary.submittedCount} / 应交 ${summary.recipientCount}（${pct}%）`

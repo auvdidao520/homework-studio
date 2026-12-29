@@ -6,7 +6,15 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
 }[c]));
 let token = localStorage.getItem('hs_student_token') || '';
 let assignmentPage=1,notifPage=1,notifEpoch=0;
-let me = null;
+let me = null,knownStudentId=null,authEpoch=0,detailEpoch=0,listEpoch=0,loginBusy=false;
+const authSnapshot=()=>({epoch:authEpoch,token,studentId:knownStudentId});
+const sameAuth=auth=>auth.epoch===authEpoch&&auth.token===token&&(!auth.studentId||auth.studentId===knownStudentId);
+const sameDetail=route=>sameAuth(route.auth)&&detailEpoch===route.epoch;
+function matchesDetail(route,data){
+  if(!sameDetail(route)||data?.assignment?.id!==route.id||typeof data.studentId!=='string'||(knownStudentId&&knownStudentId!==data.studentId))return false;
+  if(!knownStudentId)knownStudentId=data.studentId;
+  return true;
+}
 const localDate=value=>value?new Date(value).toLocaleString('zh-CN',{hour12:false}):'';
 // Persist only a request key, intended operation, and SHA-256 of the payload.
 // Raw student answers stay in the current page or server, never in browser storage.
@@ -35,20 +43,37 @@ function toast(msg) {
   el._t = setTimeout(() => el.classList.remove('show'), 2600);
 }
 
-async function api(path, options = {}) {
+async function api(path, options = {}, auth=authSnapshot()) {
   const res = await fetch(path, {
     ...options,
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, ...(options.headers || {}) },
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${auth.token}`, ...(options.headers || {}) },
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok){const err=new Error(data.error||`请求失败 ${res.status}`);err.status=res.status;throw err;}
   return data;
 }
 
+function clearDetail(){
+  ++detailEpoch;$('detailView').hidden=true;$('detailBody').innerHTML='';
+}
+function clearSession(){
+  const old=token;++authEpoch;++listEpoch;++notifEpoch;clearDetail();
+  token='';me=null;knownStudentId=null;assignmentPage=notifPage=1;notifCache=[];loginBusy=false;
+  if(localStorage.getItem('hs_student_token')===old){localStorage.removeItem('hs_student_token');localStorage.removeItem('hs_student_name');}
+  $('listView').innerHTML='';$('notifList').innerHTML='';
+  $('notifBtn').textContent='通知';$('loginBtn').disabled=false;$('stuChangeBtn').disabled=false;
+  for(const id of ['password','username','stuCurPass','stuNewPass','stuNewPass2'])$(id).value='';
+  $('stuPwErr').textContent='';$('stuPwOk').textContent='';$('loginError').textContent='';
+  const message=document.querySelector('.toast');if(message){clearTimeout(message._t);message.textContent='';message.classList.remove('show');}
+  showLogin();
+}
 async function boot() {
   if (!token) return showLogin();
+  const auth=authSnapshot(),epoch=++listEpoch;
+  clearDetail();
   try {
-    const { assignments } = await api('/api/student/assignments');
+    const { assignments } = await api('/api/student/assignments',{},auth);
+    if(!sameAuth(auth)||epoch!==listEpoch)return;
     $('loginView').hidden = true;
     document.body.classList.add('hs-authenticated');
     $('pwView').hidden = false;
@@ -56,11 +81,15 @@ async function boot() {
     $('who').textContent = name ? `${name} · 已登录` : '已登录';
     $('logoutBtn').hidden = false;
     $('notifBtn').hidden = false;
-    renderList(assignments);
-    refreshNotifCount();
-  } catch(e) {if(e.status===401||e.status===403){showLogin();return;}if(!document.body.classList.contains('hs-authenticated')){showLogin();$('loginError').textContent='无法验证登录，请检查网络后重试。';return;}$('listView').hidden=false;$('listView').textContent='无法加载作业，请检查网络后刷新页面。';toast(e.message);}
+    renderList(assignments,auth);
+    refreshNotifCount(auth);
+  } catch(e) {
+    if(!sameAuth(auth)||epoch!==listEpoch)return;
+    if(e.status===401||e.status===403){clearSession();return;}
+    if(!document.body.classList.contains('hs-authenticated')){clearSession();$('loginError').textContent='无法验证登录，请检查网络后重试。';return;}
+    $('listView').hidden=false;$('listView').textContent='无法加载作业，请检查网络后刷新页面。';toast(e.message);
+  }
 }
-
 function showLogin() {
   document.body.classList.remove('hs-authenticated');
   $('loginView').hidden = false;
@@ -75,17 +104,19 @@ function showLogin() {
 
 // 站内通知（I-36）：未读数挂在顶栏入口上，点开看列表，可全部标已读。
 let notifCache = [];
-async function refreshNotifCount() {
+async function refreshNotifCount(auth=authSnapshot()) {
   try {
-    const epoch=++notifEpoch,data=await api('/api/notifications');
-    if(epoch!==notifEpoch)return null;
+    if(!sameAuth(auth)||!auth.token)return null;
+    const epoch=++notifEpoch,data=await api('/api/notifications',{},auth);
+    if(!sameAuth(auth)||epoch!==notifEpoch)return null;
     notifCache=data.notifications;
     $('notifBtn').textContent = data.unreadCount ? `通知（${data.unreadCount}）` : '通知';
     return data;
   } catch { return null; }
 }
 
-function renderNotifs() {
+function renderNotifs(auth=authSnapshot()) {
+  if(!sameAuth(auth)||!auth.token)return;
   const box = $('notifList');
   box.innerHTML = notifCache.length ? '' : '<p class="muted">暂无通知。</p>';
   const view=hsPageSlice(notifCache,notifPage);notifPage=view.page;
@@ -112,29 +143,32 @@ function renderNotifs() {
     if (!n.read) {
       row.title = '点击标为已读';
       row.onclick = async () => {
-        await api('/api/notifications/read', { method: 'POST', body: JSON.stringify({ id: n.id }) });
-        await refreshNotifCount();
-        renderNotifs();
+        if(!sameAuth(auth))return;
+        try{await api('/api/notifications/read', { method: 'POST', body: JSON.stringify({ id: n.id }) },auth);
+          if(sameAuth(auth)&&await refreshNotifCount(auth)&&sameAuth(auth))renderNotifs(auth);
+        }catch(e){if(sameAuth(auth))toast(e.message);}
       };
     }
     box.appendChild(row);
   }
-  if(view.total){const pager=document.createElement('nav');pager.className='roster-pager';pager.setAttribute('aria-label','通知分页');box.appendChild(pager);hsRenderPager(pager,view,page=>{notifPage=page;renderNotifs();});}
+  if(view.total){const pager=document.createElement('nav');pager.className='roster-pager';pager.setAttribute('aria-label','通知分页');box.appendChild(pager);hsRenderPager(pager,view,page=>{if(!sameAuth(auth))return;notifPage=page;renderNotifs(auth);});}
 }
 
 $('notifBtn').onclick = async () => {
-  await refreshNotifCount();
-  renderNotifs();
-  $('notifView').hidden = false;
+  const auth=authSnapshot();
+  if(!auth.token||!await refreshNotifCount(auth)||!sameAuth(auth))return;
+  renderNotifs(auth);$('notifView').hidden=false;
 };
-$('notifCloseBtn').onclick = () => { $('notifView').hidden = true; };
+$('notifCloseBtn').onclick = () => { ++notifEpoch;$('notifView').hidden = true; };
 $('notifReadBtn').onclick = async () => {
-  await api('/api/notifications/read', { method: 'POST', body: '{}' });
-  await refreshNotifCount();
-  renderNotifs();
+  const auth=authSnapshot();if(!auth.token)return;
+  try{await api('/api/notifications/read',{method:'POST',body:'{}'},auth);
+    if(sameAuth(auth)&&await refreshNotifCount(auth)&&sameAuth(auth))renderNotifs(auth);
+  }catch(e){if(sameAuth(auth))toast(e.message);}
 };
 
 $('stuChangeBtn').onclick = async () => {
+  const auth=authSnapshot();if(!auth.token||$('stuChangeBtn').disabled)return;
   const err = $('stuPwErr');
   const ok = $('stuPwOk');
   err.textContent = '';
@@ -145,53 +179,41 @@ $('stuChangeBtn').onclick = async () => {
   if (!cur || !next) { err.textContent = '请把当前密码和新密码都填上'; return; }
   if (next.length < 4) { err.textContent = '新密码至少 4 位'; return; }
   if (next !== next2) { err.textContent = '两次输入的新密码不一致'; return; }
+  $('stuChangeBtn').disabled=true;
   try {
-    await api('/api/student/me/password', {
-      method: 'POST',
-      body: JSON.stringify({ currentPassword: cur, newPassword: next }),
-    });
-    ok.textContent = '密码已修改，正在退出，请用新密码重新登录。';
-    setTimeout(() => {
-      localStorage.removeItem('hs_student_token');
-      localStorage.removeItem('hs_student_name');
-      token = '';
-      me = null;
-      showLogin();
-    }, 1200);
-  } catch (e) { err.textContent = e.message; }
+    await api('/api/student/me/password',{method:'POST',body:JSON.stringify({currentPassword:cur,newPassword:next})},auth);
+    if(!sameAuth(auth))return;
+    clearSession();$('loginError').textContent='密码已修改，请用新密码重新登录。';
+  } catch(e){if(sameAuth(auth))err.textContent=e.message;}
+  finally{if(sameAuth(auth))$('stuChangeBtn').disabled=false;}
 };
 
 $('loginBtn').onclick = async () => {
+  if(loginBusy||token)return;
+  ++authEpoch;const auth=authSnapshot();loginBusy=true;$('loginBtn').disabled=true;
   try {
-    const data = await api('/api/login', {
-      method: 'POST',
-      body: JSON.stringify({ username: $('username').value, password: $('password').value }),
-    });
-    if (data.user.role === 'teacher') {
-      localStorage.setItem('hs_teacher_token', data.token);
-      location.href = '/teacher.html';
-      return;
-    }
-    if (data.user.role !== 'student') throw new Error('不支持的账号类型');
-    token = data.token; me = data.user;assignmentPage=1;notifPage=1;
-    localStorage.setItem('hs_student_token', token);
-    localStorage.setItem('hs_student_name', data.user.displayName || data.user.username);
-    $('loginError').textContent = '';
-    boot();
-  } catch (e) { $('loginError').textContent = e.message; }
+    const data=await api('/api/login',{method:'POST',body:JSON.stringify({username:$('username').value,password:$('password').value})},auth);
+    if(!sameAuth(auth))return;
+    $('password').value='';
+    if(data.user.role==='teacher'){localStorage.setItem('hs_teacher_token',data.token);location.href='/teacher.html';return;}
+    if(data.user.role!=='student')throw new Error('不支持的账号类型');
+    token=data.token;me=data.user;knownStudentId=me.id;assignmentPage=notifPage=1;
+    localStorage.setItem('hs_student_token',token);localStorage.setItem('hs_student_name',me.displayName||me.username);
+    $('loginError').textContent='';loginBusy=false;$('loginBtn').disabled=false;
+    await boot();
+  }catch(e){if(sameAuth(auth))$('loginError').textContent=e.message;}
+  finally{if(sameAuth(auth)){loginBusy=false;$('loginBtn').disabled=false;}}
 };
 $('password').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('loginBtn').click(); });
 
 $('logoutBtn').onclick = async () => {
-  try { await api('/api/logout', { method: 'POST' }); } catch { /* 忽略 */ }
-  localStorage.removeItem('hs_student_token');
-  localStorage.removeItem('hs_student_name');
-  token = '';
-  me = null;assignmentPage=1;notifPage=1;notifCache=[];
-  showLogin();
+  const auth=authSnapshot();if(!auth.token)return;
+  clearSession();
+  try{await api('/api/logout',{method:'POST'},auth);}catch{/* Local session already cleared. */}
 };
-
-function renderList(assignments) {
+function renderList(assignments,auth=authSnapshot()) {
+  if(!sameAuth(auth)||!auth.token)return;
+  clearDetail();
   const view = $('listView');
   view.hidden = false;
   $('detailView').hidden = true;
@@ -200,8 +222,8 @@ function renderList(assignments) {
   for (const a of page.rows) {
     const card = document.createElement('div');
     card.className = 'card item-row';
-    const status = a.expired && !a.submitted
-      ? '<span class="chip red">已过期</span>'
+    const status = (a.expired||a.status==='closed') && !a.submitted
+      ? (a.status==='closed'?'<span class="chip red">已关闭</span>':'<span class="chip red">已过期</span>')
       : a.submitted
         ? (a.revision_open ? '<span class="chip blue">已提交 · 订正开放中</span>' : '<span class="chip blue">已提交</span>')
         : '<span class="chip amber">待完成</span>';
@@ -210,12 +232,12 @@ function renderList(assignments) {
     card.querySelector('strong').textContent = a.title;
     const btn = document.createElement('button');
     btn.className = 'secondary small';
-    btn.textContent = a.submitted ? '查看' : '去完成';
-    btn.onclick = () => openDetail(a.id);
+    btn.textContent = a.submitted||a.expired||a.status==='closed' ? '查看' : '去完成';
+    btn.onclick = () => {if(sameAuth(auth))return openDetail(a.id,auth);};
     card.querySelector('span:last-child').appendChild(btn);
     view.appendChild(card);
   }
-  const pager=document.createElement('nav');pager.className='roster-pager';pager.setAttribute('aria-label','学生作业分页');view.appendChild(pager);hsRenderPager(pager,page,next=>{assignmentPage=next;renderList(assignments);});
+  const pager=document.createElement('nav');pager.className='roster-pager';pager.setAttribute('aria-label','学生作业分页');view.appendChild(pager);hsRenderPager(pager,page,next=>{if(!sameAuth(auth))return;assignmentPage=next;renderList(assignments,auth);});
 }
 
 const VERDICT_TEXT = { correct: '达到要求', wrong: '未达到', partial: '部分达到', unjudgeable: '暂无法判断' };
@@ -271,17 +293,26 @@ function feedbackCard(data) {
   return fb;
 }
 
-async function openDetail(id) {
-  let data=await api(`/api/student/assignments/${id}`);
+async function openDetail(id,auth=authSnapshot()) {
+  if(!sameAuth(auth)||!auth.token)return;
+  const route={auth,id,epoch:++detailEpoch};++listEpoch;
+  let data;
+  try{data=await api(`/api/student/assignments/${encodeURIComponent(id)}`,{},auth);}
+  catch(e){if(sameDetail(route)){if(e.status===401){clearSession();return;}toast('读取作业失败：'+e.message);}return;}
+  if(!matchesDetail(route,data))return;
   const storageKey=pendingStoreKey(data.studentId,id);
   let remembered=rememberedRequest(storageKey),recovered=null;
   if(remembered?.requestKey){
     try{
-      const result=await api(`/api/student/assignments/${id}/receipt/${encodeURIComponent(remembered.requestKey)}`);
+      if(!sameDetail(route))return;
+      const result=await api(`/api/student/assignments/${encodeURIComponent(id)}/receipt/${encodeURIComponent(remembered.requestKey)}`,{},auth);
+      if(!sameDetail(route))return;
       recovered=result.receipt;forgetRequest(storageKey);remembered=null;
-      data=await api(`/api/student/assignments/${id}`);
-    }catch(e){if(e.status!==404)toast('上次回执尚未核实，请不要重复提交');}
+      data=await api(`/api/student/assignments/${encodeURIComponent(id)}`,{},auth);
+      if(!matchesDetail(route,data))return;
+    }catch(e){if(!sameDetail(route))return;if(e.status!==404)toast('上次回执尚未核实，请不要重复提交');}
   }
+  if(!sameDetail(route))return;
   $('listView').hidden = true;
   $('detailView').hidden = false;
   const body = $('detailBody');
@@ -290,7 +321,7 @@ async function openDetail(id) {
   head.className = 'card';
   head.innerHTML = `<h2 style="margin:0 0 4px;font-size:18px"></h2>
     <div class="muted">我的卷面：${esc(data.variantKey)} · ${data.items.length} 题${data.support?.hints ? ' · 本卷附提示支持' : ''}${data.assignment.dueAt ? ` · 截止 ${esc(localDate(data.assignment.dueAt))}` : ''}</div>
-    ${data.assignment.expired ? '<div style="margin-top:8px"><span class="chip red">已过截止时间，不再接受首次提交</span></div>' : ''}`;
+    ${data.assignment.status==='closed'?'<div style="margin-top:8px"><span class="chip red">已关闭，不再接受首次提交</span></div>':data.assignment.expired ? '<div style="margin-top:8px"><span class="chip red">已过截止时间，不再接受首次提交</span></div>' : ''}`;
   head.querySelector('h2').textContent = data.assignment.title;
   body.appendChild(head);
   if(recovered){const recoveredCard=document.createElement('div');recoveredCard.className='card';recoveredCard.textContent='已恢复上次提交回执：'+String(recovered.submissionId).slice(0,8)+' · '+localDate(recovered.receivedAt)+'，无需重复提交。';body.appendChild(recoveredCard);}
@@ -349,16 +380,16 @@ async function openDetail(id) {
   hintLabel.hidden=!data.items.some(i=>i.hint);
   const submitBtn = document.createElement('button');
   submitBtn.textContent = '提交';
-  const canSubmit = (!isRevision || data.assignment.revisionOpen) && !(data.assignment.expired && !isRevision);
+  const canSubmit = isRevision ? data.assignment.revisionOpen : data.assignment.status==='published'&&!data.assignment.expired;
   if (!canSubmit) {
     submitBtn.disabled = true;
     for(const ta of textareas.values())ta.disabled=true;
-    submitBtn.textContent = data.assignment.expired && !isRevision ? '已过截止时间' : '订正尚未开放';
+    submitBtn.textContent = !isRevision?(data.assignment.status==='closed'?'作业已关闭':'已过截止时间'):'订正尚未开放';
   }
   const receiptBox = document.createElement('div');
   receiptBox.style.marginTop = '12px';
   submitBtn.onclick = async () => {
-    if(submitBtn.disabled)return;
+    if(!sameDetail(route)||!canSubmit||submitBtn.disabled)return;
     submitBtn.disabled=true;for(const ta of textareas.values())ta.disabled=true;
     submitBtn.textContent = '正在提交…';
     try {
@@ -366,6 +397,7 @@ async function openDetail(id) {
         const answers={};for(const [itemId,ta] of textareas)answers[itemId]=ta.value;
         const candidate={answers,kind:isRevision?'revision':'initial',hintSeen:hintOpened||(form.querySelector('#hintSeen')?.checked??false)};
         const hash=await payloadHash(candidate);
+        if(!sameDetail(route))return;
         if(remembered&&(remembered.hash!==hash||remembered.kind!==candidate.kind||!hash)){
           receiptBox.textContent='无法核对上次提交：本次作答与上次不同。请恢复原内容或刷新查询回执；不会用旧编号提交不同内容。';
           for(const ta of textareas.values())ta.disabled=false;submitBtn.disabled=false;submitBtn.textContent='核实后重试';return;
@@ -377,22 +409,19 @@ async function openDetail(id) {
           metadataPersisted=rememberRequest(storageKey,remembered);
         }
       }
-      const { receipt } = await api(`/api/student/assignments/${id}/submit`, {
-        method: 'POST',
-        body: JSON.stringify(request),
-      });
+      if(!sameDetail(route))return;
+      const {receipt}=await api(`/api/student/assignments/${encodeURIComponent(id)}/submit`,{method:'POST',body:JSON.stringify(request)},auth);
+      if(!sameDetail(route))return;
       forgetRequest(storageKey);remembered=null;
       receiptBox.innerHTML = `<div class="card" style="background:var(--accent-soft);border-color:var(--accent)">
         <strong>已提交，回执已生成</strong>
         <div class="muted">回执 ${esc(String(receipt.submissionId).slice(0, 8))}… · ${esc(localDate(receipt.receivedAt))} · ${receipt.queuedCount} 道非空作答待批改（目前需教师批改）</div>
         <div style="margin-top:10px"><button class="secondary small" id="backToList">返回作业列表</button></div></div>`;
-      receiptBox.querySelector('#backToList').onclick = async () => {
-        const { assignments } = await api('/api/student/assignments');
-        renderList(assignments);
-      };
+      receiptBox.querySelector('#backToList').onclick = () => {if(sameDetail(route))return boot();};
       toast('已提交');
       submitBtn.textContent = '已提交';
     } catch (e) {
+      if(!sameDetail(route))return;
       const definite=e.status>=400&&e.status<500;
       if(definite){request=null;forgetRequest(storageKey);remembered=null;for(const ta of textareas.values())ta.disabled=false;}
       receiptBox.innerHTML = `<p class="error">${definite?'提交未通过':'提交结果未确认'}：${esc(e.message)}。内容已保留，${definite?'请检查记录后再提交':'重试将使用同一提交编号，不会重复提交'}。${!definite&&!metadataPersisted?'请不要刷新或关闭本页：当前浏览器未能保存回执查询编号。':''}</p>`;

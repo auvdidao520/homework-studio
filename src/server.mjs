@@ -200,8 +200,8 @@ function readChatHistory(db,bridge,user,conversations,cursor,{repliesOnly=false,
 }
 // Preserve the oldest canonical internal thread for each authorized class; no
 // migration, history merging or new thread for an unresolved unified request.
-function canonicalChatConversation(db,user,classId){
-  db.exec('BEGIN IMMEDIATE');
+function canonicalChatConversation(db,user,classId,{ownTransaction=true}={}){
+  if(ownTransaction)db.exec('BEGIN IMMEDIATE');
   try{
     if(classId!==null&&!A.isClassTeacher(db,classId,user.id))throw new ToolError('forbidden','无权访问该班级会话');
     let conv=db.prepare('SELECT * FROM conversations WHERE teacher_id=? AND class_id IS ? ORDER BY created_at,rowid LIMIT 1').get(user.id,classId);
@@ -209,8 +209,8 @@ function canonicalChatConversation(db,user,classId){
       conv={id:randomUUID(),created_at:new Date().toISOString(),class_id:classId,teacher_id:user.id,title:'教师会话'};
       db.prepare('INSERT INTO conversations(id,teacher_id,class_id,title,created_at) VALUES(?,?,?,?,?)').run(conv.id,user.id,classId,conv.title,conv.created_at);
     }
-    db.exec('COMMIT');return conv;
-  }catch(e){db.exec('ROLLBACK');throw e;}
+    if(ownTransaction)db.exec('COMMIT');return conv;
+  }catch(e){if(ownTransaction)db.exec('ROLLBACK');throw e;}
 }
 function safeChatContent(body,keys){
   return body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).every(k=>keys.includes(k))&&
@@ -218,16 +218,16 @@ function safeChatContent(body,keys){
 }
 // The same write path serves both legacy and unified endpoints. All execution
 // context comes from the actual authorized conversation, never a model argument.
-function submitChatMessage(db,bridge,dispatcher,user,conv,content,attachments=[]){
+function submitChatMessage(db,bridge,dispatcher,user,conv,content,attachments=[],{ownTransaction=true}={}){
   if(conv.teacher_id!==user.id||(conv.class_id&&!A.isClassTeacher(db,conv.class_id,user.id)))throw new ToolError('forbidden','无权访问该班级会话');
   const id=randomUUID(),canQueue=!content.trim().startsWith('/')&&bridge.scope(user.id,conv.class_id);
   if(canQueue&&(!content.trim()||content.length>6000))return [400,{error:'消息需为 1–6000 字符'}];
   if(canQueue){
-    db.exec('BEGIN');
+    if(ownTransaction)db.exec('BEGIN IMMEDIATE');
     try{
       db.prepare('INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES(?,?,?,?,?)').run(id,conv.id,'user',content,new Date().toISOString());
-      const connected=bridge.queue(id);db.exec('COMMIT');return [202,{ok:true,routed:'queued',connected,messageId:id}];
-    }catch(e){db.exec('ROLLBACK');throw e;}
+      const connected=bridge.queue(id);if(ownTransaction)db.exec('COMMIT');return [202,{ok:true,routed:'queued',connected,messageId:id}];
+    }catch(e){if(ownTransaction)db.exec('ROLLBACK');throw e;}
   }
   let call=null;
   if(content.trim().startsWith('/')){
@@ -761,6 +761,18 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           if(typeof body.classId!=='string'||!body.classId)return sendJson(res,400,{error:'请先确认任务班级',code:'needs_class',route});
           if(route.status==='ambiguous'||route.status==='unknown'||(route.status==='resolved'&&route.classId!==body.classId))
             return sendJson(res,400,{error:route.status==='resolved'?'任务文字中的班级与确认目标不同':route.message,code:'route_conflict',route});
+          if(!body.content.trim().startsWith('/')&&bridge.scope(user.id,body.classId)){
+            // Canonical thread, user message and queue admission share one
+            // transaction. Full queue must not create an empty new thread.
+            db.exec('BEGIN IMMEDIATE');
+            try{
+              const conv=canonicalChatConversation(db,user,body.classId,{ownTransaction:false});
+              const [status,out]=submitChatMessage(db,bridge,dispatcher,user,conv,body.content,[],{ownTransaction:false});
+              if(status>=400){db.exec('ROLLBACK');return sendJson(res,status,out);}
+              db.exec('COMMIT');
+              return sendJson(res,status,{...out,classId:conv.class_id,conversationId:conv.id});
+            }catch(e){db.exec('ROLLBACK');throw e;}
+          }
           const conv=canonicalChatConversation(db,user,body.classId);
           const [status,out]=submitChatMessage(db,bridge,dispatcher,user,conv,body.content);
           return sendJson(res,status,{...out,classId:conv.class_id,conversationId:conv.id});
@@ -857,7 +869,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
       }
       return sendJson(res, 404, { error: 'not found' });
     } catch (e) {
-      if (e instanceof ToolError) return sendJson(res, 400, { error: e.message, code: e.code });
+      if (e instanceof ToolError) return sendJson(res,e.code==='queue_full'?429:400,{error:e.message,code:e.code});
       return sendJson(res, 500, { error: String(e?.message ?? e) });
     }
   });

@@ -10,7 +10,7 @@ import {randomBytes} from 'node:crypto';
 import {openDb} from '../src/db.mjs';
 import * as A from '../src/accounts.mjs';
 import {createAppServer} from '../src/server.mjs';
-import {bridgeConfig,proposal,createBridge,DELIVERY_WINDOW_MS} from '../src/vika.mjs';
+import {bridgeConfig,proposal,createBridge,DELIVERY_WINDOW_MS,DEFAULT_QUEUE_WAIT_MS} from '../src/vika.mjs';
 
 test('incomplete config and non-whitelisted model operations fail closed',()=>{
   assert.equal(bridgeConfig({}),null);
@@ -162,14 +162,14 @@ test('bounded delivery keeps the original event ID, permits offline recovery and
   assert.equal(bridge.handle('poll',{})[1].event,null);
   clock+=60000;
   assert.deepEqual(bridge.handle('poll',{})[1].event,event);
-  clock=start+DELIVERY_WINDOW_MS;
+  clock=start+60000+DELIVERY_WINDOW_MS;
   assert.equal(bridge.handle('poll',{})[1].event,null);
   assert.equal(bridge.delivery(conv).pending,false);
   assert.equal(bridge.delivery(conv).expired[0].id,'request');
   assert.equal(bridge.handle('reply',{id:'request',key:'result',text:'Late answer'})[0],200);
   assert.deepEqual(bridge.delivery(conv).expired,[]);
   queue('offline');
-  clock+=DELIVERY_WINDOW_MS;
+  clock+=DEFAULT_QUEUE_WAIT_MS;
   assert.equal(bridge.handle('poll',{})[1].event,null);
   assert.equal(bridge.delivery(conv).expired[0].delivered,false);
   assert.equal(bridge.handle('reply',{id:'offline',key:'result',text:'Unexpected'})[0],404);

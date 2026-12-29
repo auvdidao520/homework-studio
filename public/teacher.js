@@ -89,8 +89,13 @@ function userBubble(content,id=null,animate=false,meta={}) {
 }
 function updateJob(id,state,connected=true,classId=null) {
   const status=statusById.get(id);if(!status||classId&&status.getAttribute('data-class-id')&&status.getAttribute('data-class-id')!==classId)return;
-  const pending=state==='queued'||state==='delivered';
-  const label=pending?(connected?'等待回复':'暂时离线，等待连接'):state==='local'?'已本地保存，未发送 AI。':state==='expired'?'等待已停止，结果未知。不会自动重做；刷新可查看迟到回复。':'';
+  const label=state==='queued'?(connected?'排队中，尚未执行':'排队中，连接暂时离线；尚未执行'):
+    state==='delivered'?(connected?'已领取，等待回复':'已领取，连接暂时离线；结果尚未确认'):
+    state==='scope_unavailable_queued'?'当前班级接入不可用，尚未领取；恢复仍受原等待期限限制。':
+    state==='scope_unavailable_delivered'?'当前班级接入不可用，已领取任务结果尚未确认；恢复仍受原执行期限限制。':
+    state==='local'?'已本地保存，未发送 AI。':
+    state==='never_started'?'等待已结束，AI 未领取；本任务明确未执行。':
+    state==='outcome_unknown'||state==='expired'?'执行等待已结束，结果未知。不会自动重做；刷新可查看迟到回复。':'';
   status.setAttribute('data-state',state);
   status.setAttribute('data-connected',String(!!connected));
   status.hidden=!label;
@@ -181,7 +186,7 @@ async function loadHistory(onlyReplies=false,forceFollow=false) {
     for(const j of jobs)updateJob(j.id,j.state,connected,j.classId);
     for(const e of expired) if(!shownExpired.has(e.id)) {
       shownExpired.add(e.id);
-      updateJob(e.id,'expired',connected,e.classId);finishWorkflow(e.id);
+      updateJob(e.id,e.state||'expired',connected,e.classId);finishWorkflow(e.id);
     }
     scrollBottom();return true;
   }catch{if(sameView(view)){$('conversationStatus').textContent='记录同步失败，请刷新重试';$('retryChatScope').hidden=false;}return false;}finally{if(sameView(view))loadingReplies=false;}
@@ -387,6 +392,7 @@ async function send(confirmedClassId=null){
   }catch(e){
     if(!sameView(view))return;
     if(e.code==='publication_requires_confirmation'||e.code==='draft_required'||e.code==='publication_target_required'||e.code==='confirmation_required'){showClarification({status:'needs_draft',message:e.message},submittedInput);$('sendStatus').textContent='发布对象尚未确认';}
+    else if(e.code==='queue_full')$('sendStatus').textContent='AI 任务队列已满，消息未提交。内容已保留，请稍后重试。';
     else if(e.route){updateTargetOptions(e.route.classes);showClarification({...e.route,message:e.message||e.route.message},submittedInput);$('sendStatus').textContent='消息尚未发送';}
     else{if(dispatched&&(!e.status||e.status>=500)){uncertainSend=true;$('conversationStatus').textContent='发送结果待核实';$('retryChatScope').hidden=false;}$('sendStatus').textContent='发送未确认：'+e.message+'。内容已保留；请先刷新记录核实，再决定是否重试。';}
   }finally{if(sameView(view)){sending=false;setComposerBusy(false);if(confirmedClassId&&!clarification&&!$('input').disabled)$('input').focus();}}

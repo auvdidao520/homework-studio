@@ -4,6 +4,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {isClassTeacher} from './accounts.mjs';
 import {validateItems} from './build.mjs';
 import {ToolError} from './tools/dispatch.mjs';
+import {jobLifecycle,terminalState} from './vika-lifecycle.mjs';
 
 const fail=(code,message)=>{throw new ToolError(code,message);};
 const own=(value,keys)=>value!==null&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).every(k=>keys.includes(k));
@@ -31,7 +32,8 @@ export function createRevisionRequest(db,bridge,user,classId,draftId,body) {
   if(draft.revision!==body.revision)fail('stale_draft','草稿版本已变化，请重新打开');
   const ids=new Set(body.itemIds),selected=rows.filter(r=>ids.has(r.id));
   if(selected.length!==ids.size)fail('invalid_params','所选题目不属于此草稿');
-  const exists=db.prepare("SELECT 1 FROM ai_proposal_requests WHERE teacher_id=? AND class_id=? AND target_id=? AND base_version=? AND (state='pending' OR (state='queued' AND created_at>?))").get(user.id,classId,draft.id,draft.revision,new Date(Date.now()-5*60*1000).toISOString());
+  const candidates=db.prepare("SELECT p.state,j.*,m.created_at FROM ai_proposal_requests p JOIN vika_jobs j ON j.id=p.job_id JOIN messages m ON m.id=j.id WHERE p.teacher_id=? AND p.class_id=? AND p.target_id=? AND p.base_version=? AND p.state IN ('pending','queued')").all(user.id,classId,draft.id,draft.revision);
+  const exists=candidates.some(p=>p.state==='pending'||!terminalState(jobLifecycle(p).state));
   if(exists)fail('invalid_state','此草稿版本已有等待或待确认提案，请先处理');
   const jobId=randomUUID(),conversationId=randomUUID(),createdAt=time();
   const quotas=JSON.parse(draft.quotas);
@@ -100,7 +102,9 @@ export function revisionProposalView(db,user,id){
   const p=proposalRequest(db,id);
   if(!p||p.kind!=='revision'||p.teacher_id!==user.id||!isClassTeacher(db,p.class_id,user.id))return null;
   const result=p.proposal_json?JSON.parse(p.proposal_json):null;
-  const state=p.state==='queued'&&Date.parse(p.created_at)<=Date.now()-5*60*1000?'expired':p.state==='pending'&&!revisionStillCurrent(db,p)?'stale':p.state;
+  const root=db.prepare('SELECT j.*,m.created_at FROM vika_jobs j JOIN messages m ON m.id=j.id WHERE j.id=?').get(id);
+  const lifecycle=root?jobLifecycle(root):null;
+  const state=p.state==='queued'&&lifecycle&&terminalState(lifecycle.state)?'expired':p.state==='pending'&&!revisionStillCurrent(db,p)?'stale':p.state;
   return {id:p.job_id,draftId:p.target_id,baseRevision:p.base_version,state,diff:result?.diff??[],
     confirmation:state==='pending'?result?.confirmation:undefined,applied:p.applied_json?JSON.parse(p.applied_json):null};
 }

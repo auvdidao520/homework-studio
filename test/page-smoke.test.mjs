@@ -680,7 +680,7 @@ test('教师聊天真实页面：发送、查看 AI 建议、确认保存草稿�
     assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE id=?").get(draftId).status,'published');
     $('input').value='一个无回执请求';await sendChatTo($,fx.cls.id);
     const missing=(await post('poll',{})).event;
-    fx.db.prepare('UPDATE messages SET created_at=? WHERE id=?').run(new Date(Date.now()-6*60*1000).toISOString(),missing.id);
+    fx.db.prepare('UPDATE vika_jobs SET first_delivered_at=? WHERE id=?').run(Date.now()-6*60*1000,missing.id);
     for(let i=0;i<100&&!$('messages').textContent.includes('结果未知');i++) await sleep(60);
     assert.match($('messages').textContent,/结果未知/);
     assert.match($('messages').textContent,/不会自动重做/);
@@ -1179,10 +1179,10 @@ test('聊天等待指示只显示在当前回复区域，真实领取、超时�
     assert.equal(event.id,sent.messageId);
     await vm.runInContext('loadHistory(true)',sandbox);
     assert.equal(status.getAttribute('data-state'),'delivered');assert.equal(status.hidden,false);
-    assert.equal(status.textContent,'等待回复');assert.equal(status.getAttribute('data-connected'),'true');
-    fx.db.prepare('UPDATE messages SET created_at=? WHERE id=?').run(new Date(Date.now()-360000).toISOString(),event.id);
+    assert.equal(status.textContent,'已领取，等待回复');assert.equal(status.getAttribute('data-connected'),'true');
+    fx.db.prepare('UPDATE vika_jobs SET first_delivered_at=? WHERE id=?').run(Date.now()-360000,event.id);
     await vm.runInContext('loadHistory(true)',sandbox);
-    assert.equal(status.getAttribute('data-state'),'expired');assert.equal(status.hidden,false);assert.match(status.textContent,/结果未知/);
+    assert.equal(status.getAttribute('data-state'),'outcome_unknown');assert.equal(status.hidden,false);assert.match(status.textContent,/结果未知/);
     await call('/api/vika/reply',token,{id:event.id,key:'late',text:'迟到回复'});
     await vm.runInContext('loadHistory(true)',sandbox);
     assert.equal(status.getAttribute('data-state'),'replied');assert.equal(status.hidden,true);assert.equal(status.textContent,'');

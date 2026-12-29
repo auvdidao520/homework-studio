@@ -9,6 +9,8 @@ import {publicationPreview,publicationRecipients} from './publication.mjs';
 import { TOOL_DEFINITIONS } from './tools/definitions.mjs';
 import {proposalRequest,revisionStillCurrent,parseRevisionResponse} from './ai-proposals.mjs';
 import {parseA2UIReply,requestA2UI} from './a2ui.mjs';
+import {jobLifecycle,terminalState,firstDeliveredAt,queueLimits} from './vika-lifecycle.mjs';
+export {DELIVERY_WINDOW_MS,DEFAULT_QUEUE_WAIT_MS,DEFAULT_QUEUE_CAPACITY} from './vika-lifecycle.mjs';
 
 export function bridgeConfig(env) {
   const fields = [env.HS_VIKA_TOKEN, env.HS_VIKA_TEACHER, env.HS_VIKA_CLASS];
@@ -25,10 +27,16 @@ export function bridgeConfig(env) {
   if(revision!==undefined&&!['','0','1'].includes(revision))throw Error('HS_VIKA_REVISION_PROPOSALS must be 0 or 1');
   if(revision==='1'&&proposalScope!=='synthetic-demo')throw Error('Revision proposals need explicit synthetic-demo data mode');
   if (auto!==undefined && !['','0','1'].includes(auto)) throw Error('HS_VIKA_AUTO_DRAFT must be 0 or 1');
-  if (!fields.some(Boolean) && auto!=='1'&&revision!=='1'&&!classrooms) return null;
+  const waitSetting=env.HS_VIKA_QUEUE_WAIT_MINUTES,capacitySetting=env.HS_VIKA_QUEUE_CAPACITY;
+  for(const [key,value] of [['HS_VIKA_QUEUE_WAIT_MINUTES',waitSetting],['HS_VIKA_QUEUE_CAPACITY',capacitySetting]]){
+    if(value!==undefined&&value!==''&&!/^\d+$/.test(value))throw Error(key+' must be an integer');
+  }
+  const limits=queueLimits({queueWaitMs:waitSetting===undefined||waitSetting===''?undefined:Number(waitSetting)*60000,
+    queueCapacity:capacitySetting===undefined||capacitySetting===''?undefined:Number(capacitySetting)});
+  if (!fields.some(Boolean) && auto!=='1'&&revision!=='1'&&!classrooms&&!waitSetting&&!capacitySetting) return null;
   if (!/^[!-~]{32,512}$/.test(fields[0] || '') || !fields[1] || !fields[2]) throw Error('Incomplete HS_VIKA_* configuration');
   return { token:fields[0],teacher:fields[1],classroom:fields[2],autoDraft:auto==='1',revisionProposals:revision==='1',proposalScope,
-    ...(classrooms?{classrooms,classScopeMode}:{}) };
+    ...(classrooms?{classrooms,classScopeMode}:{}),...limits };
 }
 function validClassrooms(classes,primary){
   return Array.isArray(classes)&&classes.length>=1&&classes.length<=10&&classes.includes(primary)&&
@@ -49,9 +57,8 @@ export function proposal(text) {
   return {tool:p.tool, action:p.action, params:p.params};
 }
 
-export const DELIVERY_WINDOW_MS = 5 * 60 * 1000;
-
 export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
+  const {queueWaitMs,queueCapacity}=queueLimits(cfg);
   let lastPoll = 0;
   // A multi-class configuration is explicit and all listed classes must
   // initially belong to the configured teacher. A later ownership change
@@ -78,7 +85,50 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
   const replyMessage = db.prepare('INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES(?,?,?,?,?)');
   const stepsFor=id=>db.prepare('SELECT * FROM vika_tool_steps WHERE job_id=? ORDER BY ordinal').all(id);
   const rootFor=id=>db.prepare('SELECT j.*,m.conversation_id,m.content,m.created_at,c.teacher_id,c.class_id FROM vika_jobs j'+boundScopeSql+' AND j.id=?').get(...boundArgs(),id);
-  const cutoff=()=>new Date(now()-DELIVERY_WINDOW_MS).toISOString();
+  // This database has a single configured Core connector; vika_jobs carries
+  // no independent connector ID. A root issued by a previous owner/config may
+  // still execute there. The global fence needs only lifecycle metadata,
+  // never the old message/reply content. Actual event/reply uses rootFor's
+  // strict current-scope join; no old principal data can cross the bridge.
+  const openRoots=()=>db.prepare(`SELECT j.id,j.lease_until,j.first_delivered_at,j.queue_expires_at,j.terminal_state,j.terminal_at,j.legacy_deadline_at,m.created_at,c.teacher_id,c.class_id,
+    EXISTS(SELECT 1 FROM vika_tool_steps s WHERE s.job_id=j.id) AS has_steps
+    FROM vika_jobs j JOIN messages m ON m.id=j.id JOIN conversations c ON c.id=m.conversation_id
+    WHERE j.reply IS NULL AND j.terminal_state IS NULL ORDER BY m.rowid`).all();
+  const persistExpiration=(row,life)=>{
+    if(terminalState(life.state)&&row.terminal_state===null)
+      db.prepare('UPDATE vika_jobs SET terminal_state=?,terminal_at=? WHERE id=? AND reply IS NULL AND terminal_state IS NULL')
+        .run(life.state,life.deadline,row.id);
+  };
+  function activeRoots(at) {
+    const active=[];
+    for(const row of openRoots()){
+      const life=jobLifecycle(row,at);persistExpiration(row,life);
+      if(terminalState(life.state))continue;
+      if(!scope(row.teacher_id,row.class_id)){
+        if(life.state==='queued'){
+          // A valid active configuration observed scope removal/revocation.
+          // An untouched root may never silently reappear after re-authorization.
+          persistExpiration(row,{state:'never_started',deadline:at});continue;
+        }
+        if((row.teacher_id!==cfg.teacher||!allowed.includes(row.class_id))&&row.first_delivered_at===null){
+          // Migration populated legacy actual leases, and new claims persist
+          // first_delivered_at. An out-of-scope malformed lease without that
+          // proof is not authorized; close conservatively, never deliver it.
+          persistExpiration(row,{state:'outcome_unknown',deadline:at});continue;
+        }
+        // A known in-flight root remains the global fence, even if scope was
+        // removed from the allowlist between process restarts.
+      }
+      active.push({row,life});
+    }
+    return active;
+  }
+  function claimRoot(row,at){
+    const first=firstDeliveredAt(row)??at;
+    db.prepare('UPDATE vika_jobs SET lease_until=?,first_delivered_at=COALESCE(first_delivered_at,?) WHERE id=?')
+      .run(at+60000,first,row.id);
+    return first;
+  }
   function finish(row,eventId,key,text,input=text,extra=null) {
     const rid=randomUUID();
     db.exec('BEGIN IMMEDIATE');
@@ -95,17 +145,32 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
     queue(id) {
       const row=db.prepare("SELECT c.teacher_id,c.class_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.id=? AND m.role='user'").get(id);
       if(!row||!scope(row.teacher_id,row.class_id))throw new ToolError('forbidden','消息不在已授权的教学班级');
-      db.prepare('INSERT INTO vika_jobs(id) VALUES(?)').run(id);return lastPoll!==0&&now()-lastPoll<15000;
+      const at=now();
+      // The HTTP and revision paths call queue inside the same DB transaction
+      // as the new user message. Rejection therefore leaves no partial turn.
+      const outstanding=activeRoots(at).filter(({row,life})=>life.state==='delivered'||scope(row.teacher_id,row.class_id));
+      if(outstanding.length>=queueCapacity)throw new ToolError('queue_full','AI 任务队列已满，消息未提交，请稍后重试');
+      db.prepare('INSERT INTO vika_jobs(id,queue_expires_at) VALUES(?,?)').run(id,at+queueWaitMs);
+      return lastPoll!==0&&at-lastPoll<15000;
     },
     delivery(conv) {
-      const cutoff=new Date(now()-DELIVERY_WINDOW_MS).toISOString();
-      const active=scope(conv.teacher_id,conv.class_id);
-      const rows=db.prepare('SELECT j.id,m.content,m.created_at,j.lease_until FROM vika_jobs j JOIN messages m ON m.id=j.id WHERE m.conversation_id=? AND j.reply IS NULL ORDER BY m.rowid').all(conv.id);
+      const at=now(),active=scope(conv.teacher_id,conv.class_id);
+      const rows=db.prepare('SELECT j.*,m.content,m.created_at FROM vika_jobs j JOIN messages m ON m.id=j.id WHERE m.conversation_id=? AND j.reply IS NULL ORDER BY m.rowid').all(conv.id);
+      const states=rows.map(row=>{
+        const life=jobLifecycle(row,at);
+        // A disabled/revoked scope may not deliver. Do not label a delivered
+        // task cancelled or safe to retry merely because ownership changed.
+        const state=active||terminalState(life.state)?life.state:
+          life.firstDeliveredAt===null?'scope_unavailable_queued':'scope_unavailable_delivered';
+        return {row,life,state};
+      });
       return {
-        pending:active && rows.some(r=>r.created_at>cutoff),
-        jobs:rows.map(r=>({id:r.id,state:!active||r.created_at<=cutoff?'expired':r.lease_until?'delivered':'queued'})),
-        connected:active&&lastPoll!==0&&now()-lastPoll<15000,
-        expired:rows.filter(r=>!active||r.created_at<=cutoff).map(r=>({id:r.id,content:r.content,delivered:r.lease_until!==0})),
+        pending:active&&states.some(x=>x.state==='queued'||x.state==='delivered'),
+        jobs:states.map(({row,life,state})=>({id:row.id,state,queueExpiresAt:row.queue_expires_at,firstDeliveredAt:life.firstDeliveredAt,
+          ...(terminalState(state)?{terminalAt:row.terminal_at??Math.min(at,life.deadline)}:{})})),
+        connected:active&&lastPoll!==0&&at-lastPoll<15000,
+        expired:states.filter(x=>terminalState(x.state)).map(({row,life,state})=>({id:row.id,content:row.content,delivered:life.firstDeliveredAt!==null,state,
+          terminalAt:row.terminal_at??Math.min(at,life.deadline)})),
       };
     },
     publication(user,conv,p) {
@@ -119,12 +184,11 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
         // One in-flight root across the entire bound Core's explicit class allowlist,
         // including different classes. Otherwise a newer message may invalidate the Core's
         // freshness fence before its prior tool call has been answered.
-        const next=db.prepare('SELECT j.id FROM vika_jobs j'+boundScopeSql+
-          ' AND j.reply IS NULL AND m.created_at>? ORDER BY CASE WHEN j.lease_until<>0 THEN 0 ELSE 1 END,m.rowid LIMIT 1')
-          .get(...boundArgs(),cutoff());
-        if(!next) return [200,{event:null}];
-        const row=rootFor(next.id);
-        if(!row||!scope(row.teacher_id,row.class_id))return [200,{event:null}];
+        const active=activeRoots(lastPoll);
+        const next=active.find(x=>x.life.state==='delivered')??active.find(x=>scope(x.row.teacher_id,x.row.class_id));
+        if(!next||!scope(next.row.teacher_id,next.row.class_id))return [200,{event:null}];
+        const row=rootFor(next.row.id);
+        if(!row)return [200,{event:null}];
         const special=proposalRequest(db,row.id);
         if(special){
           if(special.kind!=='revision'||!canRevision(row.teacher_id,row.class_id)||special.state!=='queued'||!revisionStillCurrent(db,special)){
@@ -133,17 +197,17 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
             });return [200,{event:null}];
           }
           if(row.lease_until>lastPoll)return [200,{event:null}];
-          db.prepare('UPDATE vika_jobs SET lease_until=? WHERE id=?').run(lastPoll+60000,row.id);
-          return [200,{event:{id:row.id,text:special.model_input,at:Date.parse(row.created_at),conversationId:row.conversation_id,teacherId:row.teacher_id,proposalRequest:'revision'}}];
+          const first=claimRoot(row,lastPoll);
+          return [200,{event:{id:row.id,text:special.model_input,at:first,conversationId:row.conversation_id,teacherId:row.teacher_id,proposalRequest:'revision'}}];
         }
         const latest=stepsFor(row.id).at(-1);
-        if(latest && !cfg.autoDraft) {
-          finish(row,latest.event_id,'disabled:'+latest.event_id,'工作台：已停用自动流程，不再发送工具结果；请检查作业看板。');
+        if(latest?.status==='pending') {
+          // The reserved handler may have committed before interruption. Keep
+          // the global fence until the original deadline; never redispatch.
           return [200,{event:null}];
         }
-        if(latest?.status==='pending') {
-          // SQLite handler may have committed before process interruption; no
-          // retry can prove it didn't. Close without inventing a result.
+        if(latest && !cfg.autoDraft) {
+          finish(row,latest.event_id,'disabled:'+latest.event_id,'工作台：已停用自动流程，不再发送工具结果；请检查作业看板。');
           return [200,{event:null}];
         }
         if(latest) {
@@ -153,8 +217,10 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
             conversationId:row.conversation_id,teacherId:row.teacher_id,toolResult:true}}];
         }
         if(row.lease_until>lastPoll) return [200,{event:null}];
-        db.prepare('UPDATE vika_jobs SET lease_until=? WHERE id=?').run(lastPoll+60000,row.id);
-        return [200,{event:{id:row.id,text:requestA2UI(row.content),at:Date.parse(row.created_at),
+        const first=claimRoot(row,lastPoll);
+        // Protocol event freshness begins at the stable first actual delivery,
+        // not when the teacher queued the message (which remains in history).
+        return [200,{event:{id:row.id,text:requestA2UI(row.content),at:first,
           conversationId:row.conversation_id,teacherId:row.teacher_id,automation:cfg.autoDraft===true}}];
       }
       if (path !== 'reply') return [404,{}];
@@ -172,10 +238,12 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       }
       if(row.reply!==null) return (row.reply_event_id??row.id)===id&&row.delivery_key===key&&(row.reply_input??row.reply)===text
         ? [200,{message_id:row.reply_id}] : [409,{error:'回执不一致'}];
+      const life=jobLifecycle(row,now());persistExpiration(row,life);
+      const late=terminalState(life.state);
       const special=proposalRequest(db,row.id);
       if(special) {
         if(id!==row.id)return [409,{error:'提案请求标识无效'}];
-        if(special.state!=='queued'||row.created_at<=cutoff()||special.kind!=='revision'||!canRevision(row.teacher_id,row.class_id)){
+        if(special.state!=='queued'||late||special.kind!=='revision'||!canRevision(row.teacher_id,row.class_id)){
           return finish(row,id,key,'工作台：修订请求已取消、过期或停用；未修改草稿。',text,()=>{
             db.prepare("UPDATE ai_proposal_requests SET state='failed' WHERE job_id=? AND state='queued'").run(row.id);
           });
@@ -195,12 +263,17 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       const steps=stepsFor(row.id);
       if(id!==(steps.at(-1)?.result_id??row.id)) return [409,{error:'请求已进入下一轮'}];
       const call=workflowCall(text);
+      if(late){
+        if(call||proposal(text))return finish(row,id,key,'工作台：任务已超时，未执行此迟到工具或操作提案；此前执行结果未知，请核对工作台，不要自动重做。',text);
+        const ui=parseA2UIReply(text);
+        return finish(row,id,key,'工作台：以下为迟到回复；任务执行结果未知，此文本不证明执行成功，也不是操作授权。\n'+(ui?.text??text),text);
+      }
       if(!call) {
         const ui=parseA2UIReply(text);
         // UI fallback is permanently non-executable prose, never a proposal.
         return ui?finish(row,id,key,'AI 建议：'+ui.text,text):finish(row,id,key,text);
       }
-      if(row.created_at<=cutoff()||!cfg.autoDraft||!dispatcher||steps.length>=MAX_STEPS) {
+      if(!cfg.autoDraft||!dispatcher||steps.length>=MAX_STEPS) {
         return finish(row,id,key,'工作台：自动工具流程已停用、超时或达到轮次上限；未执行此操作。',text);
       }
       const step={receipt:randomUUID(),resultId:randomUUID()};

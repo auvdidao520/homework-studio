@@ -303,6 +303,28 @@ export const MIGRATIONS = [
     CREATE INDEX idx_rec_items ON assignment_items(assignment_id,variant_key);
     CREATE INDEX idx_rec_judgment ON judgments(answer_id,source,created_at,superseded);`,
   },
+  {
+    version:14,name:'vika-queue-execution-lifecycle',
+    sql:`ALTER TABLE vika_jobs ADD COLUMN first_delivered_at INTEGER;
+    ALTER TABLE vika_jobs ADD COLUMN queue_expires_at INTEGER;
+    ALTER TABLE vika_jobs ADD COLUMN terminal_state TEXT CHECK(terminal_state IN ('never_started','outcome_unknown'));
+    ALTER TABLE vika_jobs ADD COLUMN terminal_at INTEGER;
+    ALTER TABLE vika_jobs ADD COLUMN legacy_deadline_at INTEGER;
+    -- Legacy unreplied jobs consumed the old 5-minute budget from creation.
+    -- An old unclaimed job can be picked up only within its remaining old
+    -- budget; first actual delivery is still real, but cannot extend it.
+    UPDATE vika_jobs SET legacy_deadline_at=COALESCE(CAST(unixepoch((SELECT created_at FROM messages WHERE id=vika_jobs.id),'subsec')*1000 AS INTEGER),0)+300000
+      WHERE reply IS NULL;
+    UPDATE vika_jobs SET first_delivered_at=legacy_deadline_at-300000
+      WHERE reply IS NULL AND (lease_until<>0 OR EXISTS(SELECT 1 FROM vika_tool_steps WHERE job_id=vika_jobs.id));
+    UPDATE vika_jobs SET queue_expires_at=legacy_deadline_at
+      WHERE reply IS NULL AND first_delivered_at IS NULL;
+    UPDATE vika_jobs SET terminal_state='outcome_unknown',terminal_at=first_delivered_at+300000
+      WHERE reply IS NULL AND first_delivered_at IS NOT NULL AND first_delivered_at+300000<=CAST(unixepoch('subsec')*1000 AS INTEGER);
+    UPDATE vika_jobs SET terminal_state='never_started',terminal_at=queue_expires_at
+      WHERE reply IS NULL AND first_delivered_at IS NULL AND queue_expires_at<=CAST(unixepoch('subsec')*1000 AS INTEGER);`,
+  },
+
 ];
 
 export function openDb(path) {

@@ -160,7 +160,7 @@ test('AI revision leaves unselected rows and unchanged fields byte-identical',as
 test('queued revision expires without execution',async(t)=>{
   const fx=await fixture(t),q=await fx.request();
   const old=new Date(Date.now()-6*60*1000).toISOString();
-  fx.db.prepare('UPDATE ai_proposal_requests SET created_at=? WHERE job_id=?').run(old,q.proposalId);
+  fx.db.prepare('UPDATE vika_jobs SET queue_expires_at=? WHERE id=?').run(Date.parse(old),q.proposalId);
   assert.equal((await fx.view(q.proposalId)).proposal.state,'expired');
   assert.equal(fx.checked(),0);
 });

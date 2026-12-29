@@ -102,22 +102,28 @@ test('TC3 附件上传：文件落盘、消息带附件记录', async () => {
   rmSync(fx.uploadDir, { recursive: true, force: true });
 });
 
-test('TC4 教师页静态结构：走共享壳、左栏四块、折叠状态脚本、命令补全', async () => {
+test('TC4 教师页静态结构：走共享壳、左栏工作台、折叠状态脚本、命令补全', async () => {
   const fx = await fixture();
+  try {
   const page = await (await fetch(`${fx.base}/teacher.html`)).text();
   assert.match(page, /src="\/shell\.js"/, '教师页应引用共享壳');
   assert.match(page, /id="sendStatus"/, '教师页应有发送状态行');
-  // 左栏结构由共享壳渲染：会话 / 看板 / 上下文 / 管理
+  // 判据从组卷的教学单元入口打开，不是常驻全局菜单。
   const shell = await (await fetch(`${fx.base}/shell.js`)).text();
-  for (const marker of ['会话', '检查批改看板', '判据管理', '班级管理']) {
+  for (const marker of ['会话', '检查批改看板', '出题', '班级管理']) {
     assert.ok(shell.includes(marker), `共享壳缺 ${marker}`);
   }
   assert.ok(!shell.includes('hsClassSelect')&&!shell.includes('召回范围'));
+  assert.ok(!shell.includes('判据管理'));
+  const compose = await (await fetch(`${fx.base}/compose.js`)).text();
+  assert.ok(compose.includes('criteriaBtn')&&compose.includes('/criteria.html?unit='));
   assert.ok(shell.includes('hs_sidebar_collapsed'));
   assert.ok(shell.includes('localStorage'));
   const js = await (await fetch(`${fx.base}/teacher.js`)).text();
   assert.ok(js.includes('hsInitShell'), '教师页应经共享壳初始化');
   assert.ok(js.includes('sendStatus'));
-  fx.server.close();
-  rmSync(fx.uploadDir, { recursive: true, force: true });
+  } finally {
+    fx.server.close();
+    rmSync(fx.uploadDir, { recursive: true, force: true });
+  }
 });

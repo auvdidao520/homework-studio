@@ -71,7 +71,7 @@ export function createDispatcher({ db, handlers = {}, recallProvider = null }) {
     if (classId && !isClassTeacher(db, classId, actor.id)) {
       throw new ToolError('forbidden', '无权访问该班级范围');
     }
-    const recalled = recall.recall({ teacherId: actor.id, classId, query: context.query ?? '' });
+    const recalled = actionDef.localOnly ? { scope: { classId }, memories: [] } : recall.recall({ teacherId: actor.id, classId, query: context.query ?? '' });
     const fn = registry.get(toolName)?.get(action);
     if (!fn) throw new ToolError('not_implemented', `${toolName}.${action} 尚未落地`);
     return fn({ db, actor, recall: recalled, classId }, p);

@@ -4,6 +4,8 @@
 // 题目，导入时会按内置提示补填（I-28），已有提示不被覆盖。
 import { randomUUID } from 'node:crypto';
 import { ToolError } from './tools/dispatch.mjs';
+import { PYTHON_NESTED_LOOP_SEED } from './python-question-seed.mjs';
+export { PYTHON_BANK_UNIT, PYTHON_BANK_SOURCE, PYTHON_NESTED_LOOP_SEED } from './python-question-seed.mjs';
 
 const now = () => new Date().toISOString();
 const normPrompt = (p) => String(p ?? '').trim().replace(/\s+/g, ' ');
@@ -86,6 +88,27 @@ export function importQuestionBank(db, items = QUESTION_BANK_SEED) {
   return { added, total: existing.size, backfilled };
 }
 
+// Explicit opt-in. Unlike the legacy hint-backfill importer, never change an
+// existing row, even if a teacher created a matching prompt with empty hints.
+// Only these exact curated seed rows get an automatic workflow source marker.
+export function importPythonQuestionBank(db) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const existing = new Set(db.prepare('SELECT prompt FROM question_bank').all().map(r=>normPrompt(r.prompt)));
+    const insert = db.prepare('INSERT INTO question_bank (id,unit,prompt,item_type,difficulty,exam_method,hint,created_at,reference_answer,source,concept) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+    let added = 0;
+    for (const q of PYTHON_NESTED_LOOP_SEED) {
+      const key = normPrompt(q.prompt);
+      if (existing.has(key)) continue;
+      insert.run(randomUUID(),q.unit,q.prompt,q.itemType,q.difficulty,q.examMethod,q.hint,now(),q.referenceAnswer,q.source,q.concept);
+      existing.add(key);
+      added++;
+    }
+    db.exec('COMMIT');
+    return {added,total:existing.size,backfilled:0};
+  } catch(e) {db.exec('ROLLBACK');throw e;}
+}
+
 // ---- 界面管理（I-31）：教师在出题页增改删题库题目 ----
 // 去重口径与导入一致：按归一化题面判重，重复题面不允许第二条。
 // 删除只删题库行；已发布作业的题目是快照（assignment_items），不受影响。
@@ -97,6 +120,7 @@ function validateQuestion(q) {
     difficulty: String(q?.difficulty ?? '').trim(),
     examMethod: String(q?.examMethod ?? '').trim() || null,
     hint: String(q?.hint ?? '').trim(),
+    referenceAnswer: String(q?.referenceAnswer ?? '').trim(),
   };
   if (!clean.prompt) throw new ToolError('invalid_params', '题面不能为空');
   if (!clean.itemType) throw new ToolError('invalid_params', '题型不能为空');
@@ -119,6 +143,7 @@ function rowToQuestion(r) {
     id: r.id, unit: r.unit, prompt: r.prompt,
     itemType: r.item_type, difficulty: r.difficulty, examMethod: r.exam_method,
     hint: r.hint ?? '',
+    referenceAnswer:r.reference_answer??'',source:r.source??'',concept:r.concept??'',
   };
 }
 
@@ -127,8 +152,8 @@ export function createQuestion(db, q) {
   assertPromptUnique(db, clean.prompt);
   const id = randomUUID();
   db.prepare(
-    'INSERT INTO question_bank (id, unit, prompt, item_type, difficulty, exam_method, hint, created_at) VALUES (?,?,?,?,?,?,?,?)',
-  ).run(id, clean.unit, clean.prompt, clean.itemType, clean.difficulty, clean.examMethod, clean.hint, now());
+    'INSERT INTO question_bank (id, unit, prompt, item_type, difficulty, exam_method, hint, created_at, reference_answer) VALUES (?,?,?,?,?,?,?,?,?)',
+  ).run(id, clean.unit, clean.prompt, clean.itemType, clean.difficulty, clean.examMethod, clean.hint, now(), clean.referenceAnswer);
   return rowToQuestion(db.prepare('SELECT * FROM question_bank WHERE id = ?').get(id));
 }
 
@@ -138,8 +163,9 @@ export function updateQuestion(db, id, q) {
   const clean = validateQuestion(q);
   assertPromptUnique(db, clean.prompt, id);
   db.prepare(
-    'UPDATE question_bank SET unit = ?, prompt = ?, item_type = ?, difficulty = ?, exam_method = ?, hint = ? WHERE id = ?',
-  ).run(clean.unit, clean.prompt, clean.itemType, clean.difficulty, clean.examMethod, clean.hint, id);
+    "UPDATE question_bank SET unit = ?, prompt = ?, item_type = ?, difficulty = ?, exam_method = ?, hint = ?, reference_answer = ?, source = '', concept = '' WHERE id = ?",
+  ).run(clean.unit, clean.prompt, clean.itemType, clean.difficulty, clean.examMethod, clean.hint,
+    q?.referenceAnswer===undefined && row.prompt===clean.prompt ? row.reference_answer : clean.referenceAnswer, id);
   return rowToQuestion(db.prepare('SELECT * FROM question_bank WHERE id = ?').get(id));
 }
 

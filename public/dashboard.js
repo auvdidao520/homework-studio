@@ -125,7 +125,7 @@ async function load(assignmentId,{preserveDrawer=false}={}) {
         ${item.unjudgeable ? `<span class="chip red plain">暂无法判断 ${item.unjudgeable}</span>` : ''}
         <span style="flex:1"></span><span class="faint">错因分组 ${item.groups.length} 组</span>
       </div>
-      <p style="margin:8px 0 2px">${hsEsc(item.prompt)}</p>`;
+      <p style="margin:8px 0 2px;white-space:pre-wrap">${hsEsc(item.prompt)}</p>`;
     for (const g of item.groups) {
       const det = document.createElement('details');
       det.className = 'cause';
@@ -227,7 +227,7 @@ async function openStudent(studentId) {
       card.className = 'card';
       card.style.padding = '14px 16px';
       const last = item.currentRound;
-      let html = `<div style="font-weight:600">第 ${item.paperOrdinal??item.ordinal} 题</div><div class="muted" style="margin:2px 0 8px">${hsEsc(item.prompt)}</div>`;
+      let html = `<div style="font-weight:600">第 ${item.paperOrdinal??item.ordinal} 题</div><div class="muted" style="margin:2px 0 8px;white-space:pre-wrap">${hsEsc(item.prompt)}</div>`;
       if(item.referenceAnswer)html+=`<div class="muted" style="margin:4px 0 10px">教师参考答案：${hsEsc(item.referenceAnswer)}</div>`;
       if (!last) html += '<span class="muted">当前轮未作答</span>';
       else {

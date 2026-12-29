@@ -227,7 +227,7 @@ function feedbackCard(data) {
     grow.appendChild(head);
     const prompt = document.createElement('div');
     prompt.className = 'muted';
-    prompt.textContent = item.prompt;
+    prompt.textContent = item.prompt; prompt.style.whiteSpace = 'pre-wrap';
     grow.appendChild(prompt);
     if (ans.text) {
       const orig = document.createElement('div');
@@ -309,7 +309,7 @@ async function openDetail(id) {
     const label = document.createElement('label');
     label.textContent = `第 ${item.paperOrdinal??item.ordinal} 题（${item.difficulty}）`;
     const p = document.createElement('div');
-    p.textContent = item.prompt;
+    p.textContent = item.prompt; p.style.whiteSpace = 'pre-wrap';
     const ta = document.createElement('textarea');
     ta.rows = 3;
     const prev = lastRound?.answers.find((a) => a.itemId === item.id);

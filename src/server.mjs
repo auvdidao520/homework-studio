@@ -3,6 +3,7 @@
 import { bridgeConfig, createBridge, proposal } from './vika.mjs';
 import {createRevisionRequest,revisionProposalView,confirmRevisionProposal,discardRevisionProposal} from './ai-proposals.mjs';
 import {publicationPreview,publicationRecipients,guiPublicationParams,createPublicationTickets} from './publication.mjs';
+import {recommendRecipients} from './recipient-recommendation.mjs';
 import {publishableVariants} from './variants.mjs';
 import { createServer } from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
@@ -391,7 +392,7 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
             catch(e){if(e instanceof ToolError&&['stale_draft','invalid_state'].includes(e.code))return sendJson(res,409,{error:e.message,code:e.code});throw e;}
           }
         }
-        const draftMatch = /^\/api\/teacher\/drafts\/([\w-]+)(?:\/(revise|publish|preview-publish|publish-confirmed|cancel-publish|revision-request))?$/.exec(path);
+        const draftMatch = /^\/api\/teacher\/drafts\/([\w-]+)(?:\/(revise|publish|preview-publish|publish-confirmed|cancel-publish|revision-request|recommend-recipients))?$/.exec(path);
         if (draftMatch) {
           const [, draftId, action] = draftMatch;
           const draft = db.prepare('SELECT * FROM drafts WHERE id = ?').get(draftId);
@@ -405,6 +406,10 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
                 final_classification: JSON.parse(it.final_classification),
               }));
             return sendJson(res, 200, {draft,items,publishableVariants:publishableVariants(items,JSON.parse(draft.quotas)),aiRevisionEnabled:bridge.canRevision(user.id,draft.class_id)});
+          }
+          if(req.method==='GET'&&action==='recommend-recipients'){
+            const recommendation=recommendRecipients(db,user.id,draftId);
+            return recommendation?sendJson(res,200,{recommendation}):sendJson(res,409,{error:'仅未发布草稿可获取分层建议'});
           }
           if(req.method==='POST'&&action==='revision-request'){
             if(!bridge.canRevision(user.id,draft.class_id))return sendJson(res,403,{error:'当前接入未启用合成教学修订建议'});

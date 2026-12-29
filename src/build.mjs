@@ -8,6 +8,7 @@ import { getQuotas } from './config.mjs';
 import { getCurrentCriteria, listGoals } from './criteria.mjs';
 import { isClassTeacher } from './accounts.mjs';
 import {paperItemCounts,variantKeyValid} from './variants.mjs';
+import {searchCuratedBank} from './curated-bank.mjs';
 
 const now = () => new Date().toISOString();
 const normPrompt = (s) => String(s).normalize('NFKC').replace(/\s+/g, '').trim();
@@ -238,6 +239,7 @@ export function buildHandlers() {
   return {
     homework_build: {
       context: buildContext,
+      search_bank: searchCuratedBank,
       plan: buildPlan,
       save_draft: saveDraft,
       revise_classification: reviseClassification,

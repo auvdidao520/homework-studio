@@ -285,6 +285,12 @@ export const MIGRATIONS = [
     );
     CREATE INDEX ai_proposal_scope ON ai_proposal_requests(teacher_id,class_id,target_id,base_version,state);`,
   },
+  {
+    version:11,name:'synthetic-question-bank-metadata',
+    sql:`ALTER TABLE question_bank ADD COLUMN reference_answer TEXT NOT NULL DEFAULT '';
+      ALTER TABLE question_bank ADD COLUMN source TEXT NOT NULL DEFAULT '';
+      ALTER TABLE question_bank ADD COLUMN concept TEXT NOT NULL DEFAULT '';`,
+  },
 ];
 
 export function openDb(path) {

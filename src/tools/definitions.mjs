@@ -76,6 +76,12 @@ export const TOOL_DEFINITIONS = [
         params: { unit: S('单元'), mode: S('出题方式：by_goal / reinforcement / comprehensive') },
         required: ['unit'],
       },
+      search_bank: {
+        description: '仅在已授权班级的历史作业单元内检索经校验的合成教学题库；只返回题目与分类，不返回作答或答案。',
+        params: { assignmentId: S('本人班级历史作业 id'), difficulties: A('可选难度枚举：基础 / 中等 / 困难'), concepts: A('可选：合成题库知识点枚举') },
+        required: ['assignmentId'],
+        localOnly: true,
+      },
       plan: {
         description: '排题计划：按配额（配置数据）与分层方案计算每份变体的题量与难度/题型分布。配额是生成目标，不是最终分类。',
         params: {

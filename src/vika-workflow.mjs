@@ -3,6 +3,7 @@
 // dispatched result is returned as a new, explicitly service-authored event.
 import { ToolError } from './tools/dispatch.mjs';
 import { MAX_DRAFT_ITEMS } from './build.mjs';
+import {trustedBankRows} from './curated-bank.mjs';
 export const MAX_STEPS = 4;
 export const CALL_TYPE = 'homework.tool_call';
 const bad = message => { throw new ToolError('invalid_workflow',message); };
@@ -42,15 +43,41 @@ export function executeWorkflow(db, dispatcher, actor, classId, steps, call) {
       quotas:{total:context.quotas.total,minItems:context.quotas.minItems,maxItems:context.quotas.maxItems,
         difficultyMix:Object.fromEntries(['基础','中等','困难'].map(k=>[k,context.quotas.difficultyMix[k]]))}};
   }
+  if(name==='homework_build.search_bank') {
+    if(!checked||previous.some(s=>s.ok&&s.tool==='homework_build'&&s.action==='search_bank')||
+      !exact(p,['reviewId','difficulties','concepts'])||p.reviewId!==checked.id||!checked.result.items.some(i=>i.wrongCount+i.partialCount>0))
+      bad('检索前须有同一请求的真实错题证据，每次流程只检索一次');
+    const r=dispatcher.dispatch(actor,'homework_build','search_bank',{assignmentId:checked.result.assignmentId,difficulties:p.difficulties,concepts:p.concepts},{classId});
+    return {...r,reviewId:checked.id};
+  }
   if(name==='homework_build.save_draft') {
     if(!checked||!exact(p,['reviewId','title','items'])||p.reviewId!==checked.id||!short(p.title,120)||
       !Array.isArray(p.items)||!p.items.length||p.items.length>MAX_DRAFT_ITEMS) bad('保存前须引用同一请求的有效讲评结果');
     const source=new Map(checked.result.items.filter(i=>i.wrongCount+i.partialCount>0).map(i=>[i.itemId,i]));
     if(!source.size) bad('讲评未发现已判错题，不能声称按错题生成');
+    const bank=previous.find(s=>s.ok&&s.tool==='homework_build'&&s.action==='search_bank');
+    const fromBank=bank?.result.questions?.length>0;
+    const listed=new Map((bank?.result.questions??[]).map(q=>[q.bankId,q]));
+    const freshBank=fromBank?new Map(trustedBankRows(db,checked.result.unit).map(q=>[q.id,q])):new Map();
     const variants=new Set();
     const current=dispatcher.dispatch(actor,'homework_check','review_summary',{assignmentId:checked.result.assignmentId},{classId});
     const currentItems=new Map(current.items.map(i=>[i.itemId,i]));
     const items=p.items.map(i=>{
+      if(fromBank) {
+        if(!exact(i,['bankId','sourceItemId','variantKey'])||!short(i.bankId,128)||
+          !short(i.variantKey,32)||!/^[-_a-zA-Z0-9]+$/.test(i.variantKey)) bad('题库选题只接受本次检索题目 ID、错题 ID 与分层卷面');
+        const listedRow=listed.get(i.bankId),q=freshBank.get(i.bankId);
+        if(!listedRow||!q||bank.result.reviewId!==checked.id||listedRow.prompt!==q.prompt||
+          listedRow.difficulty!==q.difficulty||listedRow.itemType!==q.item_type||
+          listedRow.concept!==q.concept||listedRow.examMethod!==q.exam_method) bad('题库题目已变更或不在本次检索范围');
+        const evidence=source.get(i.sourceItemId),fresh=currentItems.get(i.sourceItemId);
+        if(!evidence||!fresh||fresh.wrongCount+fresh.partialCount<=0||fresh.goalId!==evidence.goalId)
+          bad('题库题目须关联本次仍有效的错题证据');
+        if(i.variantKey!=='base')variants.add(i.variantKey);
+        // The model cannot modify prompt, classification or reference solution.
+        return {prompt:q.prompt,itemType:q.item_type,difficulty:q.difficulty,examMethod:q.exam_method,
+          hint:q.hint,referenceAnswer:q.reference_answer,variantKey:i.variantKey,goalId:evidence.goalId};
+      }
       if(!exact(i,['prompt','itemType','difficulty','examMethod','hint','goalId','variantKey','sourceItemId'])||
         !short(i.prompt,2000)||!short(i.itemType,40)||!['基础','中等','困难'].includes(i.difficulty)||
         !short(i.variantKey,32)||!/^[-_a-zA-Z0-9]+$/.test(i.variantKey)||

@@ -1,0 +1,142 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {openDb} from '../src/db.mjs';
+import * as A from '../src/accounts.mjs';
+import {createGoal} from '../src/criteria.mjs';
+import {setQuotas} from '../src/config.mjs';
+import {createDispatcher} from '../src/tools/dispatch.mjs';
+import {buildHandlers} from '../src/build.mjs';
+import {assignHandlers} from '../src/assign.mjs';
+import {checkHandlers} from '../src/check.mjs';
+import {gradingHandlers} from '../src/grading.mjs';
+import {submitAnswers} from '../src/submissions.mjs';
+import {executeWorkflow} from '../src/vika-workflow.mjs';
+import {createBridge} from '../src/vika.mjs';
+import {recommendRecipients} from '../src/recipient-recommendation.mjs';
+import {importPythonQuestionBank} from '../src/question-bank.mjs';
+
+const unit='Python 嵌套循环';
+const envelope=(tool,action,params)=>({type:'homework.tool_call',version:1,tool,action,params});
+const step=(id,tool,action,result)=>({status:'done',result_id:id,result_json:JSON.stringify({ok:true,tool,action,result})});
+
+function fixture(){
+  const db=openDb(':memory:');
+  const teacher=A.createUser(db,{role:'teacher',username:'teacher',displayName:'Teacher',password:'pw'});
+  const otherTeacher=A.createUser(db,{role:'teacher',username:'other',displayName:'Other',password:'pw'});
+  const cls=A.createClass(db,teacher.id,'Class'),other=A.createClass(db,teacher.id,'Other Class');
+  const [student,mid,high,unknown]=A.importStudents(db,teacher.id,cls.id,[
+    {username:'private-user',displayName:'PRIVATE-STUDENT',password:'pw'},
+    {username:'private-mid',displayName:'PRIVATE-MID',password:'pw'},
+    {username:'private-high',displayName:'PRIVATE-HIGH',password:'pw'},
+    {username:'private-unknown',displayName:'PRIVATE-UNKNOWN',password:'pw'}
+  ]);
+  const goal=createGoal(db,{unit,name:'嵌套循环的执行顺序',kind:'observation'});
+  let recalled=0;
+  const dispatcher=createDispatcher({db,handlers:[buildHandlers(),assignHandlers(),checkHandlers(),gradingHandlers()],
+    recallProvider:{recall(){recalled++;return {scope:{},memories:[]};}}});
+  importPythonQuestionBank(db);
+  setQuotas(db,cls.id,{total:8,minItems:8,maxItems:8});
+  setQuotas(db,other.id,{total:8,minItems:8,maxItems:8});
+  const items=Array.from({length:8},(_,i)=>({prompt:'Nested loop practice '+i,itemType:'解答',difficulty:'基础',goalId:goal.id}));
+  function publish(classId){
+    const {draftId}=dispatcher.dispatch(teacher,'homework_build','save_draft',{title:'Original',unit,items},{classId});
+    return dispatcher.dispatch(teacher,'homework_assign','publish',{draftId},{classId}).assignmentId;
+  }
+  const assignmentId=publish(cls.id),foreign=publish(other.id);
+  const source=db.prepare('SELECT id FROM assignment_items WHERE assignment_id=? ORDER BY ordinal LIMIT 1').get(assignmentId).id;
+  const assigned=db.prepare('SELECT id FROM assignment_items WHERE assignment_id=? ORDER BY ordinal').all(assignmentId);
+  for(const [member,verdict] of [[student,'wrong'],[mid,'partial'],[high,'correct']]){
+    submitAnswers(db,member.id,assignmentId,Object.fromEntries(assigned.map(x=>[x.id,'PRIVATE-ANSWER'])));
+    const answers=db.prepare('SELECT a.id FROM answers a JOIN submissions s ON s.id=a.submission_id WHERE s.assignment_id=? AND s.student_id=?').all(assignmentId,member.id);
+    for(const ans of answers)dispatcher.dispatch(teacher,'homework_check','record_judgment',{
+      answerId:ans.id,verdict,evidenceQuote:'PRIVATE-ANSWER',cause:verdict==='correct'?'':'PRIVATE-CAUSE'},{classId:cls.id});
+  }
+  const run=(steps,tool,action,params)=>executeWorkflow(db,dispatcher,teacher,cls.id,steps,envelope(tool,action,params));
+  return {db,teacher,otherTeacher,cls,other,student,mid,high,unknown,assignmentId,foreign,source,goal,run,dispatcher,recalled:()=>recalled};
+}
+
+test('bounded curated search and local bank draft preserve evidence, the real reference solutions, and publish boundary',()=>{
+  const f=fixture();const {db,teacher,cls,source,run,dispatcher}=f;
+  try{
+    const search={reviewId:'review'};
+    assert.throws(()=>run([],'homework_build','search_bank',search));
+    assert.throws(()=>dispatcher.dispatch(teacher,'homework_build','search_bank',{assignmentId:f.foreign},{classId:cls.id}));
+    assert.throws(()=>dispatcher.dispatch(f.otherTeacher,'homework_build','search_bank',{assignmentId:f.assignmentId},{classId:cls.id}));
+    assert.throws(()=>dispatcher.dispatch(f.student,'homework_build','search_bank',{assignmentId:f.assignmentId},{classId:cls.id}));
+    assert.throws(()=>dispatcher.dispatch(teacher,'homework_build','search_bank',{assignmentId:f.assignmentId}));
+    assert.throws(()=>dispatcher.dispatch(teacher,'homework_build','search_bank',{assignmentId:f.assignmentId,unit:'other'},{classId:cls.id}));
+    const before=f.recalled();const direct=dispatcher.dispatch(teacher,'homework_build','search_bank',{assignmentId:f.assignmentId},{classId:cls.id});
+    assert.equal(f.recalled(),before,'bank lookup must not invoke recall provider');
+    assert.equal(direct.questions.length,24);
+    const filtered=dispatcher.dispatch(teacher,'homework_build','search_bank',{assignmentId:f.assignmentId,difficulties:['基础'],concepts:['循环次数']},{classId:cls.id});
+    assert.ok(filtered.questions.length);
+    assert.ok(filtered.questions.every(q=>q.difficulty==='基础'&&q.concept==='循环次数'));
+    assert.throws(()=>dispatcher.dispatch(teacher,'homework_build','search_bank',{assignmentId:f.assignmentId,concepts:['PRIVATE-ANSWER']},{classId:cls.id}));
+    assert.throws(()=>dispatcher.dispatch(teacher,'homework_build','search_bank',{assignmentId:f.assignmentId,difficulties:['基础','基础']},{classId:cls.id}));
+    // Edited, custom or tampered rows are not allowed to cross the boundary.
+    const badId=direct.questions.find(q=>q.difficulty==='困难').bankId;
+    db.prepare('UPDATE question_bank SET reference_answer=? WHERE id=?').run('PRIVATE-ANSWER',badId);
+    const review=run([],'homework_check','review_summary',{assignmentId:f.assignmentId});
+    const steps=[step('review','homework_check','review_summary',review)];
+    assert.throws(()=>run(steps,'homework_build','search_bank',{reviewId:'forged'}));
+    assert.throws(()=>run(steps,'homework_build','search_bank',{reviewId:'review',unit:'other'}));
+    const bank=run(steps,'homework_build','search_bank',search);
+    assert.equal(bank.questions.length,23);
+    assert.doesNotMatch(JSON.stringify(bank),/PRIVATE-|private-user|referenceAnswer|hint/);
+    assert.equal(bank.reviewId,'review');
+    steps.push(step('bank','homework_build','search_bank',bank));
+    assert.throws(()=>run(steps,'homework_build','search_bank',search));
+    const selected=[...bank.questions.filter(q=>q.difficulty==='基础').map(q=>({...q,variantKey:'foundation'})),
+      ...bank.questions.filter(q=>q.difficulty==='中等').map(q=>({...q,variantKey:'challenge'}))];
+    const items=selected.map(q=>({bankId:q.bankId,variantKey:q.variantKey,sourceItemId:source}));
+    const save=items=>run(steps,'homework_build','save_draft',{reviewId:'review',title:'Practice',items});
+    assert.throws(()=>save(items.map((i,k)=>k===0?{...i,bankId:'invented'}:i)));
+    assert.throws(()=>save(items.map((i,k)=>k===0?{...i,sourceItemId:'unrelated'}:i)));
+    assert.throws(()=>save(items.map((i,k)=>k===0?{...i,prompt:'modified'}:i)));
+    const first=items[0];
+    db.prepare('UPDATE question_bank SET source=? WHERE id=?').run('',first.bankId);
+    assert.throws(()=>save(items),'bank edit after search must invalidate selection');
+    db.prepare('UPDATE question_bank SET source=? WHERE id=?').run('synthetic-python-v1',first.bankId);
+    const result=save(items);
+    assert.equal(result.published,false);
+    assert.equal(result.itemCount,16);
+    const saved=db.prepare('SELECT prompt,reference_answer,goal_id FROM draft_items WHERE draft_id=? ORDER BY ordinal').all(result.draftId);
+    const expected=db.prepare('SELECT prompt,reference_answer FROM question_bank WHERE id=?').get(first.bankId);
+    assert.equal(saved[0].prompt,expected.prompt);assert.equal(saved[0].reference_answer,expected.reference_answer);assert.ok(saved[0].reference_answer);
+    assert.equal(saved[0].goal_id,f.goal.id);
+    assert.equal(db.prepare('SELECT count(*) n FROM assignments WHERE draft_id=?').get(result.draftId).n,0);
+    assert.throws(()=>run(steps,'homework_assign','publish',{draftId:result.draftId}));
+  }finally{db.close();}
+});
+test('connector round trips synthetic review → curated search → actual saved bank draft without model or network',()=>{
+  const f=fixture();const {db,teacher,cls,source,dispatcher}=f;
+  try{
+    const bridge=createBridge(db,{teacher:teacher.id,classroom:cls.id,token:'test-only-synthetic',autoDraft:true},{dispatcher});
+    const now=new Date().toISOString();
+    db.prepare('INSERT INTO conversations(id,teacher_id,class_id,title,created_at) VALUES(?,?,?,?,?)').run('synthetic-conv',teacher.id,cls.id,'fixture',now);
+    db.prepare('INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES(?,?,?,?,?)').run('synthetic-root','synthetic-conv','user','Review and build layered practice',now);
+    bridge.queue('synthetic-root');
+    const next=()=>bridge.handle('poll',{})[1].event;
+    const reply=(e,t,a,p)=>{const r=bridge.handle('reply',{id:e.id,key:'key-'+e.id,text:JSON.stringify(envelope(t,a,p))});assert.equal(r[0],200);};
+    let e=next();reply(e,'homework_check','review_summary',{assignmentId:f.assignmentId});
+    e=next();const review=JSON.parse(e.text);assert.ok(review.ok);assert.doesNotMatch(e.text,/PRIVATE-|private-user/);
+    reply(e,'homework_build','search_bank',{reviewId:review.resultId});
+    e=next();const result=JSON.parse(e.text);assert.ok(result.ok);assert.equal(result.result.questions.length,24);assert.doesNotMatch(e.text,/PRIVATE-|private-user|referenceAnswer/);
+    const items=result.result.questions.map(q=>({bankId:q.bankId,sourceItemId:source,variantKey:({'基础':'foundation','中等':'consolidation','困难':'challenge'})[q.difficulty]}));
+    reply(e,'homework_build','save_draft',{reviewId:review.resultId,title:'Local layered practice',items});
+    e=next();const saved=JSON.parse(e.text);assert.ok(saved.ok);
+    assert.equal(saved.result.itemCount,24);assert.equal(saved.result.published,false);
+    const suggested=recommendRecipients(db,teacher.id,saved.result.draftId);
+    assert.equal(suggested.rankable,true);
+    const byStudent=new Map(suggested.recommendations.map(r=>[r.studentId,r.variantKey]));
+    assert.equal(byStudent.get(f.student.id),'foundation');
+    assert.equal(byStudent.get(f.mid.id),'consolidation');
+    assert.equal(byStudent.get(f.high.id),'challenge');
+    assert.equal(byStudent.get(f.unknown.id),null);
+    assert.equal(db.prepare('SELECT status FROM drafts WHERE id=?').get(saved.result.draftId).status,'draft');
+    assert.equal(db.prepare('SELECT count(*) n FROM assignments WHERE draft_id=?').get(saved.result.draftId).n,0);
+    const response=bridge.handle('reply',{id:e.id,key:'key-'+e.id,text:'Draft saved locally, awaiting teacher.'});
+    assert.equal(response[0],200);
+    assert.equal(next(),null);
+  }finally{db.close();}
+});

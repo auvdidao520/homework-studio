@@ -62,6 +62,7 @@ async function loadBank() {
         <span class="chip plain">${hsEsc(q.unit)}</span><span class="chip plain">${hsEsc(q.itemType)}</span>
         <span class="chip plain">${hsEsc(q.difficulty)}</span>
         ${q.examMethod ? `<span class="chip plain">${hsEsc(q.examMethod)}</span>` : ''}
+        ${q.source ? '<span class="chip blue">合成教学题</span>' : ''}
       </div>
       <div class="bank-actions">
         <button class="secondary" data-add="${q.id}">添加</button>
@@ -74,7 +75,7 @@ async function loadBank() {
       const q = questions.find((x) => x.id === b.dataset.add);
       items.push({
         prompt: q.prompt, itemType: q.itemType, difficulty: q.difficulty,
-        examMethod: q.examMethod || '', hint: q.hint || '', variantKey: 'base', goalId: '',
+        examMethod: q.examMethod || '', hint: q.hint || '', referenceAnswer:q.referenceAnswer||'', variantKey: 'base', goalId: '',
       });
       renderItems();
     };
@@ -112,6 +113,7 @@ function fillBankForm(q) {
   $('bankFDiff').value = q.difficulty || '基础';
   $('bankFExam').value = q.examMethod || '';
   $('bankFHint').value = q.hint || '';
+  $('bankFAnswer').value = q.referenceAnswer || '';
   $('bankFCancel').style.display = '';
   $('bankFPrompt').focus();
 }
@@ -119,7 +121,7 @@ function fillBankForm(q) {
 function clearBankForm() {
   bankEditing = null;
   $('bankFormTitle').textContent = '新增题目';
-  for (const id of ['bankFUnit', 'bankFPrompt', 'bankFExam', 'bankFHint']) $(id).value = '';
+  for (const id of ['bankFUnit', 'bankFPrompt', 'bankFExam', 'bankFHint', 'bankFAnswer']) $(id).value = '';
   $('bankFType').value = '计算';
   $('bankFDiff').value = '基础';
   $('bankFCancel').style.display = 'none';
@@ -197,23 +199,73 @@ function selectedRecipients() {
       support:{hints:row.querySelector('[data-hints]').checked}}));
 }
 
+let currentRecommendation=null, recommendationEpoch=0;
+function resetRecommendation(){
+  recommendationEpoch++;
+  currentRecommendation=null;
+  $('recommendStatus').textContent='仅依据本班最近一次同单元作业的有效判定；不会自动选择收件人或发布。';
+  $('recommendLoad').disabled=false;
+  for(const hint of $('recipientList').querySelectorAll('[data-recommendation]'))hint.textContent='';
+}
+async function loadRecommendations(){
+  if(!editingDraft||draftDirty||savingContent||publishing||previewing)return;
+  const draftId=editingDraft.id,revision=editingDraft.revision,epoch=++recommendationEpoch;
+  $('recommendLoad').disabled=true;$('recommendStatus').textContent='正在读取本地判定记录…';
+  try{
+    const {recommendation}=await hsApi('/api/teacher/drafts/'+draftId+'/recommend-recipients');
+    if(epoch!==recommendationEpoch||editingDraft?.id!==draftId||draftDirty)return;
+    if(recommendation.revision!==revision){resetRecommendation();hsToast('草稿已更新，请重新打开');return;}
+    currentRecommendation=recommendation;
+    const num=recommendation.recommendations.filter(r=>r.variantKey!==null).length;
+    $('recommendStatus').textContent=(recommendation.source?'依据：'+recommendation.source.title+' · ':'')+num+' 人有建议，'+(recommendation.recommendations.length-num)+' 人待教师手动分配。请逐人审核。';
+    for(const row of $('recipientList').querySelectorAll('[data-recipient]')){
+      const r=recommendation.recommendations.find(r=>r.studentId===row.dataset.recipient);
+      const box=row.querySelector('[data-recommendation]');
+      box.textContent='';
+      if(!r)continue;
+      const badge=document.createElement('span');badge.className='chip '+(r.variantKey?'blue':'plain');
+      badge.textContent=r.variantKey?'建议 '+r.variantKey+' · 待确认':'待人工分配';box.appendChild(badge);
+      const reason=document.createElement('span');reason.className='muted';
+      reason.textContent=r.reason+(r.evidence?' · 正确 '+r.evidence.correct+' / 部分正确 '+r.evidence.partial+' / 错误 '+r.evidence.wrong+' / 未判 '+r.evidence.unjudged:'');box.appendChild(reason);
+      if(r.variantKey){
+        const use=document.createElement('button');use.type='button';use.className='secondary small';use.textContent='采用建议';
+        use.onclick=()=>{
+          if(currentRecommendation!==recommendation||draftDirty||savingContent||publishing||previewing)return;
+          row.querySelector('[data-variant]').value=r.variantKey;
+          row.querySelector('[data-hints]').checked=r.hints;
+          badge.textContent='已填入 '+r.variantKey+' · 待确认';
+          invalidatePublication();
+        };
+        box.appendChild(use);
+        for(const control of row.querySelectorAll('[data-variant],[data-hints]'))control.onchange=()=>{
+          badge.textContent='建议 '+r.variantKey+' · 待确认';
+          invalidatePublication();
+        };
+      }
+    }
+  }catch(e){if(epoch===recommendationEpoch){resetRecommendation();$('recommendStatus').textContent='读取失败：'+e.message;}}
+  finally{if(epoch===recommendationEpoch)$('recommendLoad').disabled=false;}
+}
+
 function renderRecipients(students,variants) {
   const options=variants.map(v=>({key:v.variant,count:v.count}));
   $('recipientList').innerHTML=students.map(st=>`<div class="qrow" data-recipient="${hsEsc(st.id)}" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
     <label><input type="checkbox" data-selected style="width:auto"> ${hsEsc(st.display_name)}（${hsEsc(st.username)}）</label>
     <label>卷面 <select data-variant>${options.length!==1?'<option value="">请选择完整变体</option>':''}${options.map(o=>`<option value="${hsEsc(o.key)}">${hsEsc(o.key)} · ${o.count} 题</option>`).join('')}</select></label>
     <label><input type="checkbox" data-hints style="width:auto" checked> 提示支持</label>
+    <div data-recommendation class="recommendation-row" aria-live="polite"></div>
   </div>`).join('')||'<p class="muted">本班尚无学生，无法发布。</p>';
   for(const row of $('recipientList').querySelectorAll('[data-recipient]')) {
     row.querySelector('[data-variant]').value=options.length===1?options[0].key:'';
     for(const control of row.querySelectorAll('input,select')) control.onchange=invalidatePublication;
   }
+  resetRecommendation();
   $('selectAllRecipients').onclick=()=>{for(const row of $('recipientList').querySelectorAll('[data-recipient]')) row.querySelector('[data-selected]').checked=true;invalidatePublication();};
   $('clearRecipients').onclick=()=>{for(const row of $('recipientList').querySelectorAll('[data-recipient]')) row.querySelector('[data-selected]').checked=false;invalidatePublication();};
 }
 
 function markDraftDirty() {
-  draftDirty=true;invalidatePublication();$('publishBtn').disabled=true;
+  draftDirty=true;resetRecommendation();$('recommendLoad').disabled=true;invalidatePublication();$('publishBtn').disabled=true;
   $('saveContentBtn').disabled=false;$('contentStatus').textContent='有未保存的修改；保存后才能发布。';
   $('tierPreview').textContent='保存修改后重新查看各层实际卷面。';
   $('aiRevisionSend').disabled=true;
@@ -402,6 +454,11 @@ function renderCompose() {
             <button class="secondary" id="selectAllRecipients">全选学生</button>
             <button class="secondary" id="clearRecipients">清空选择</button>
           </div>
+          <div class="recommendation-panel">
+            <div><strong>分层卷面建议</strong> <span class="chip blue">本地计算 · 待确认</span></div>
+            <p id="recommendStatus" class="muted" role="status"></p>
+            <button id="recommendLoad" class="secondary small">获取分层建议</button>
+          </div>
           <div id="recipientList"></div>
           <div style="display:flex;gap:8px;margin-top:6px">
             <button id="publishBtn">预览发布</button>
@@ -442,6 +499,7 @@ function renderCompose() {
             <input id="bankFExam" placeholder="考法（难题必填）" style="width:150px">
           </div>
           <input id="bankFHint" placeholder="提示（分层支持，学生可见；可空）" style="width:100%;margin-top:6px">
+          <textarea id="bankFAnswer" placeholder="教师参考答案（学生不可见；可空）" style="width:100%;margin-top:6px;min-height:52px"></textarea>
           <div style="display:flex;gap:8px;margin-top:8px">
             <button id="bankFSave">保存到题库</button>
             <button class="secondary" id="bankFCancel" style="display:none">取消编辑</button>
@@ -455,6 +513,7 @@ function renderCompose() {
         unit: $('bankFUnit').value.trim(), prompt: $('bankFPrompt').value,
         itemType: $('bankFType').value, difficulty: $('bankFDiff').value,
         examMethod: $('bankFExam').value.trim(), hint: $('bankFHint').value,
+        referenceAnswer:$('bankFAnswer').value,
       };
       try {
         if (bankEditing) {
@@ -508,6 +567,7 @@ function renderCompose() {
     $('backBtn').onclick=()=>{if(!publishing) closeDetail();};
     $('dueIn').onchange=invalidatePublication;
     $('dueIn').oninput=invalidatePublication;
+    $('recommendLoad').onclick=loadRecommendations;
     $('cancelPublish').onclick=()=>{if(!publishing) return invalidatePublication();};
     $('publishBtn').onclick=async()=>{
       if(!editingDraft||draftDirty||savingContent||publishing||previewing) return;
@@ -528,6 +588,8 @@ function renderCompose() {
         for(const r of preview.recipients) {
           const line=document.createElement('div');
           line.textContent=r.displayName+'（'+r.username+'） · '+r.variantKey+' · '+r.itemCount+' 题 · '+(r.support.hints?'提示支持':'无提示支持');
+          const suggestion=currentRecommendation?.recommendations.find(s=>s.studentId===r.studentId);
+          if(suggestion?.variantKey){line.textContent+=' · '+(suggestion.variantKey===r.variantKey&&suggestion.hints===r.support.hints?'符合本地建议':'教师已调整建议');}
           $('publicationSummary').appendChild(line);
         }
         $('confirmPublish').textContent='确认发布给 '+preview.recipients.length+' 人';

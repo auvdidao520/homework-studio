@@ -63,7 +63,7 @@ async function openDetail(a) {
     const { summary, submissions } = data;
     const pct = summary.recipientCount ? Math.round((summary.submittedCount / summary.recipientCount) * 100) : 0;
     const itemsHtml = summary.items.map((it) => `
-      <tr><td class="num">${it.ordinal}</td><td>${hsEsc(it.prompt)}</td>
+      <tr><td class="num">${it.ordinal}</td><td style="white-space:pre-wrap">${hsEsc(it.prompt)}</td>
       <td class="num">${it.answeredCount}</td><td class="num">${it.blank}</td>
       <td class="num">${it.pending}</td><td class="num">${it.unjudgeable}</td></tr>`).join('');
     const subsHtml = submissions.map((s) => `

@@ -83,13 +83,14 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
     if(cfg?.autoDraft!==true||!canPersonal(row.teacher_id,row.class_id))return {kind:'none'};
     const text=row.content.normalize('NFKC');
     if(!/(?:最菜|掌握度|学情|参考分|成绩|排名|薄弱|掌握情况)/u.test(text))return {kind:'none'};
-    if(/(?:不要|别|无需|不必|不准|不允许|禁止|停止|取消|不想|拒绝|不能|不需要|不可以)[^。！？!?]{0,36}(?:查|看|分析|读取|获取|列出|统计|展示|排名)/u.test(text)||/(?:为什么|为何|是否允许|权限|隐私|是否合法|合规)[^。！？!?]{0,45}(?:查|看|分析|读取|获取|学情|成绩|掌握)/u.test(text))
+    if(/(?:不要|别|无需|不必|不准|不允许|禁止|停止|取消|不想|拒绝|不能|不需要|不可以|不用|先不)[^。！？!?]{0,36}(?:查|看|分析|读取|获取|列出|统计|展示|排名|告诉|说|谈|讨论|提|报告)/u.test(text)||/(?:为什么|为何|是否允许|权限|隐私|是否合法|合规)[^。！？!?]{0,45}(?:查|看|分析|读取|获取|学情|成绩|掌握)/u.test(text))
       return {kind:'denied'};
     if(/(?:生成|设计|构建|布置).*(?:草稿|练习|作业)/u.test(text)&&!/(?:谁最菜|谁.*最低|掌握度最低|排名)/u.test(text))return {kind:'none'};
     const names=db.prepare("SELECT u.display_name FROM class_members cm JOIN users u ON u.id=cm.user_id WHERE cm.class_id=? AND u.role='student'").all(row.class_id)
       .map(x=>x.display_name.normalize('NFKC').trim()).filter(n=>n.length>=2&&text.includes(n));
     const unique=[...new Set(names)];
-    if(unique.length===1)return {kind:'student',studentName:unique[0]};
+    const asks=/(?:查|看|分析|了解|获取|告诉|说说|讲讲|评估|汇报|统计|列出|展示|你觉得|你认为|怎么看|怎么样|如何|怎样|多少|几分|是否|有没有|吗[。！!？?]?$|呢[。！!？?]?$|[？?])/u.test(text);
+    if(unique.length===1)return asks?{kind:'student',studentName:unique[0]}:{kind:'denied'};
     if(unique.length>1)return {kind:'clarify'};
     if(/(?:最菜|谁.*(?:最低|最差|薄弱|掌握)|掌握度.*(?:最低|最差|排名)|掌握.*最低|(?:最低|最差|排名).*(?:掌握|学生|同学)|(?:有哪些|哪些|哪个|哪位).*(?:学生|同学).*(?:薄弱|掌握|学情|成绩))/u.test(text))return {kind:'ranking'};
     // An individual request with no unique, literal in-class display name

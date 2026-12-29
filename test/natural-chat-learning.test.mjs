@@ -85,6 +85,8 @@ test('personal config requires explicit synthetic allowlist and defaults closed'
 test('natural practice clarification, negative and permission discussion, exact named query cannot widen',async t=>{
  const f=await fixture(t);const base=f.count(['assignments','drafts','submissions','judgments']);
  assert.equal((await f.resolve('生成新的练习')).data.status,'needs_class');
+ assert.equal((await f.resolve('出3题')).data.status,'needs_class');
+ assert.equal((await f.resolve('出10道题')).data.status,'needs_class');
  const scoped=(await f.resolve('二班')).data;assert.equal(scoped.status,'resolved');assert.equal(scoped.classId,f.b.id);
  const practice=await f.send('生成新的练习',scoped.classId);assert.equal(practice.status,202);const pe=await f.poll();assert.equal(pe.id,practice.data.messageId);assert.match(pe.text,/生成新的练习/);assert.ok(!pe.text.includes('本轮已授权当前合成班级的必要个人'));
  await f.reply(pe.id,'请补充练习主题');
@@ -92,7 +94,7 @@ test('natural practice clarification, negative and permission discussion, exact 
    const sent=await f.send(content,f.a.id);assert.equal(sent.status,202);const event=await f.poll();assert.equal(event.id,sent.data.messageId);
    const r=await f.reply(event.id,invocation('homework_check','learning_rank',params));assert.equal(r.status,200);return {event,next:await f.poll(),sent};
  }
- for(const msg of ['算法训练一班：不要查看学生成绩','算法训练一班：为什么不要查询学生学情','算法训练一班：查询不存在同学的学情']){
+ for(const msg of ['算法训练一班：不要查看学生成绩','算法训练一班：为什么不要查询学生学情','算法训练一班：查询不存在同学的学情','算法训练一班：低甲的成绩我已经知道了，不用查','算法训练一班：低甲的成绩不要告诉我','算法训练一班：低甲的成绩先不讨论','算法训练一班：低甲的成绩']){
    const r=await run(msg,{});assert.equal(r.next,null,msg);assert.ok(!r.event.text.includes('本轮已授权当前合成班级的必要个人'));assert.equal(f.db.prepare('SELECT COUNT(*) n FROM vika_tool_steps WHERE job_id=?').get(r.sent.data.messageId).n,0);
  }
  const bad=await run('算法训练一班：查看低甲的学情',{studentName:'高丙'});assert.equal(bad.next,null);
@@ -100,4 +102,40 @@ test('natural practice clarification, negative and permission discussion, exact 
  await f.reply(exact.next.id,'已查询这一位学生。');
  const noBlast=await run('算法训练一班：谁最菜？',{studentName:'高丙'});assert.equal(noBlast.next,null);
  assert.deepEqual(f.count(['assignments','drafts','submissions','judgments']),base);
+});
+
+test('latest same-paper fallback separates different variants, rejects incomplete latest rounds and never exports answers',t=>{
+ const db=openDb(':memory:');t.after(()=>db.close());
+ const teacher=A.createUser(db,{role:'teacher',username:'teacher',displayName:'Teacher',password:'pw'}),cls=A.createClass(db,teacher.id,'算法训练一班');
+ const students=['甲低','甲高','乙低','乙高','未交'].map((displayName,i)=>A.createUser(db,{role:'student',username:'s'+i,displayName,password:'pw'}));students.forEach(s=>A.addExistingStudent(db,teacher.id,cls.id,s.id));
+ const at=new Date(Date.now()-60000).toISOString();
+ for(const [goal,name] of [['ga','数组'],['gb','图遍历']])db.prepare("INSERT INTO goals(id,unit,name,kind,created_at) VALUES(?,'unit',?,'observation',?)").run(goal,name,at);
+ db.prepare("INSERT INTO assignments(id,class_id,teacher_id,title,unit,created_at,published_at) VALUES('a',?,?,'Latest paper','unit',?,?)").run(cls.id,teacher.id,at,at);
+ for(const [variant,goal] of [['A','ga'],['B','gb']])for(let i=0;i<3;i++)db.prepare("INSERT INTO assignment_items(id,assignment_id,ordinal,prompt,item_type,difficulty,goal_id,variant_key) VALUES(?,'a',?,?,'解答','基础',?,?)").run(variant+i,i+1,variant+' prompt '+i,goal,variant);
+ const patterns=[['wrong','wrong','wrong'],['correct','correct','correct'],['partial','partial','partial'],['correct','correct','wrong']];
+ for(let i=0;i<students.length;i++){
+   const v=i<2?'A':'B';db.prepare("INSERT INTO assignment_recipients(id,assignment_id,student_id,variant_key) VALUES(?,'a',?,?)").run('r'+i,students[i].id,v);
+   if(i===4)continue;
+   db.prepare("INSERT INTO submissions(id,assignment_id,student_id,kind,received_at) VALUES(?,'a',?,'initial',?)").run('s'+i,students[i].id,at);
+   for(let j=0;j<3;j++){
+     db.prepare('INSERT INTO answers(id,submission_id,assignment_item_id,text,created_at) VALUES(?,?,?,?,?)').run('ans'+i+j,'s'+i,v+j,'PRIVATE ORIGINAL '+i+j,at);
+     db.prepare("INSERT INTO judgments(id,answer_id,source,verdict,created_at) VALUES(?,?,'teacher',?,?)").run('judge'+i+j,'ans'+i+j,patterns[i][j],at);
+   }
+ }
+ const r=learningRank(db,teacher,cls.id,{limit:5});assert.equal(r.status,'insufficient_comparable_evidence');const recent=r.recentPerformance;
+ assert.equal(recent.basis,'latest_same_paper_performance');assert.equal(recent.mode,'paper_groups');assert.equal(recent.assessedCount,4);assert.equal(recent.insufficientCount,1);assert.equal(recent.groups.length,2);
+ assert.deepEqual(recent.groups.map(g=>[g.variant,g.students[0].displayName,g.students[0].score]),[['A','甲低',0],['B','乙低',50]]);
+ assert.ok(recent.groups.every(g=>g.students.length<=2));assert.ok(!JSON.stringify(r).includes('PRIVATE ORIGINAL'));
+ const named=learningRank(db,teacher,cls.id,{studentName:'乙低'});assert.equal(named.status,'insufficient_evidence');assert.equal(named.recentPerformance.student.displayName,'乙低');assert.equal(named.recentPerformance.student.score,50);assert.ok(!JSON.stringify(named).includes('乙高'));
+ // Empty and unjudged answers do not count as wrong, even if another item is judged.
+ db.prepare("INSERT INTO submissions(id,assignment_id,student_id,kind,received_at) VALUES('missing-sub','a',?,'initial',?)").run(students[4].id,at);
+ for(let i=0;i<3;i++)db.prepare("INSERT INTO answers(id,submission_id,assignment_item_id,text,created_at) VALUES(?,'missing-sub',?,?,?)").run('missing-a'+i,'B'+i,i===0?'':'not judged',at);
+ db.prepare("INSERT INTO judgments(id,answer_id,source,verdict,created_at) VALUES('missing-j','missing-a2','teacher','wrong',?)").run(at);
+ const missing=learningRank(db,teacher,cls.id,{limit:5}).recentPerformance;assert.equal(missing.assessedCount,4);assert.equal(missing.insufficientCount,1);
+
+ // A latest sparse revision must not be supplemented from the initial answer.
+ const later=new Date().toISOString();db.prepare("INSERT INTO submissions(id,assignment_id,student_id,kind,received_at) VALUES('rev','a',?,'revision',?)").run(students[0].id,later);
+ db.prepare("INSERT INTO answers(id,submission_id,assignment_item_id,text,created_at) VALUES('rev-answer','rev','A0','revision text',?)").run(later);
+ db.prepare("INSERT INTO judgments(id,answer_id,source,verdict,created_at) VALUES('rev-judge','rev-answer','teacher','correct',?)").run(later);
+ const next=learningRank(db,teacher,cls.id,{limit:5}).recentPerformance;assert.equal(next.assessedCount,3);assert.equal(next.groups.length,1);assert.equal(next.groups[0].variant,'B');assert.equal(next.omittedGroupCount,1);
 });

@@ -3,6 +3,7 @@
 const $ = (id) => document.getElementById(id);
 let classId = '',listEpoch=0,detailEpoch=0;
 let selectedId = new URLSearchParams(location.search).get('assignmentId');
+let rosterPage=1,rosterQuery='',rosterFilter='all';
 
 async function boot() {
   const shell = await hsInitShell('assignments');
@@ -15,7 +16,7 @@ async function boot() {
 }
 
 async function load() {
-  const scope=classId,epoch=++listEpoch;++detailEpoch;
+  const scope=classId,epoch=++listEpoch;++detailEpoch;rosterPage=1;rosterQuery='';rosterFilter='all';
   $('detail').innerHTML='<div class="empty">请选择作业查看详情。</div>';
   const list = $('list');list.innerHTML='';
   if (!classId) {
@@ -53,6 +54,7 @@ async function load() {
 
 async function openDetail(a) {
   const scope=classId,epoch=++detailEpoch;
+  if(selectedId!==a.id){rosterPage=1;rosterQuery='';rosterFilter='all';}
   selectedId = a.id;
   document.querySelectorAll('#list .row-item').forEach((r) => { r.style.borderColor = ''; });
   const box = $('detail');
@@ -66,9 +68,6 @@ async function openDetail(a) {
       <tr><td class="num">${it.ordinal}</td><td style="white-space:pre-wrap">${hsEsc(it.prompt)}</td>
       <td class="num">${it.answeredCount}</td><td class="num">${it.blank}</td>
       <td class="num">${it.pending}</td><td class="num">${it.unjudgeable}</td></tr>`).join('');
-    const subsHtml = submissions.map((s) => `
-      <tr><td><strong>${hsEsc(s.displayName)}</strong></td>
-      <td>${s.status === 'not_submitted' ? '<span class="chip amber">未交</span>' : '<span class="chip blue">已交</span>'}</td></tr>`).join('');
     box.innerHTML = `
       <div class="card" style="margin-bottom:14px">
         <div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap">
@@ -93,8 +92,11 @@ async function openDetail(a) {
       </div>
       <div class="card">
         <h3 style="font-size:16px">收件人（${submissions.length}）</h3>
-        <table class="tbl"><thead><tr><th>学生</th><th>状态</th></tr></thead><tbody>${subsHtml}</tbody></table>
+        <div class="roster-filters"><input id="recipientQuery" type="search" placeholder="搜索学生" aria-label="搜索收件人"><select id="recipientFilter" aria-label="收件人状态"><option value="all">全部状态</option><option value="submitted">已提交</option><option value="not_submitted">未提交</option></select></div><table class="tbl"><thead><tr><th>学生</th><th>状态</th></tr></thead><tbody id="recipientRows"></tbody></table><nav id="recipientPager" class="roster-pager" aria-label="收件人分页" hidden></nav>
       </div>`;
+    const renderRecipients=()=>{const filter=rosterFilter,query=rosterQuery.trim().toLowerCase(),view=hsPageSlice(submissions.filter(s=>(!query||(s.displayName+' '+(s.username||'')).toLowerCase().includes(query))&&(filter==='all'||(filter==='submitted'?s.status!=='not_submitted':s.status==='not_submitted'))),rosterPage);rosterPage=view.page;
+      $('recipientRows').innerHTML=view.rows.map(s=>'<tr><td><strong>'+hsEsc(s.displayName)+'</strong></td><td><span class="chip '+(s.status==='not_submitted'?'amber':'blue')+'">'+(s.status==='not_submitted'?'未交':'已交')+'</span></td></tr>').join('')||'<tr><td colspan="2" class="muted">没有匹配收件人。</td></tr>';hsRenderPager($('recipientPager'),view,page=>{rosterPage=page;renderRecipients()});};
+    $('recipientQuery').value=rosterQuery;$('recipientFilter').value=rosterFilter;$('recipientQuery').oninput=()=>{rosterQuery=$('recipientQuery').value;rosterPage=1;renderRecipients();};$('recipientFilter').onchange=()=>{rosterFilter=$('recipientFilter').value;rosterPage=1;renderRecipients();};renderRecipients();
     $('revToggle').onclick = async () => {
       try {
         const out = await hsApi(`/api/teacher/assignments/${a.id}/revision`, {

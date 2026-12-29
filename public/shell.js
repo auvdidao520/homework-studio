@@ -225,3 +225,19 @@ function hsMountClassScope(root,classes,{preferredId='',onChange=()=>{}}={}){
   };
   return current;
 }
+
+// Shared local pagination: never modifies server data or other view state.
+function hsPageSlice(rows,page,pageSize=10){
+  const total=rows.length,pages=Math.max(1,Math.ceil(total/pageSize)),current=Math.max(1,Math.min(pages,Number(page)||1)),start=(current-1)*pageSize;
+  return {rows:rows.slice(start,start+pageSize),total,pages,page:current,start:total?start+1:0,end:Math.min(total,start+pageSize)};
+}
+function hsRenderPager(root,view,onChange){
+  if(!root)return;const {page,pages,total,start,end}=view;
+  root.hidden=!total;root.innerHTML='<span class="page-meta">共 '+total+' 条 · '+start+'–'+end+' · 第 '+page+'/'+pages+' 页</span><div class="page-buttons"></div>';
+  const buttons=root.querySelector('.page-buttons');
+  const add=(text,target,disabled=false,current=false)=>{const b=document.createElement('button');b.type='button';b.className='page-btn';b.textContent=text;b.disabled=disabled;b.setAttribute('data-page',String(target));if(current)b.setAttribute('aria-current','page');b.onclick=()=>{if(target!==page&&!disabled)onChange(target)};buttons.appendChild(b);};
+  add('上一页',page-1,page===1);
+  const visible=[...new Set([1,...Array.from({length:5},(_,i)=>page-2+i).filter(n=>n>=1&&n<=pages),pages])].sort((a,b)=>a-b);
+  visible.forEach((p,i)=>{if(i&&p-visible[i-1]>1){const ell=document.createElement('span');ell.textContent='…';ell.className='page-ellipsis';buttons.appendChild(ell);}add(String(p),p,false,p===page);});
+  add('下一页',page+1,page===pages);
+}

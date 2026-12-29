@@ -33,14 +33,15 @@
         <section class="card">
           <h2 style="font-size:17px">优先核对</h2>
           
-          <div id="priorityList" class="grid" style="gap:8px"></div>
+          <div id="priorityList" class="grid" style="gap:8px"></div><nav id="priorityPager" class="roster-pager" aria-label="优先核对分页" hidden></nav>
         </section>
       </div>
 
       <section class="card" style="margin-bottom:14px">
         <h2 style="font-size:17px;margin-bottom:8px">学生作答与批改</h2>
         <p class="muted">已交、待批改和已批改的学生都可打开详情。优先处理待批改及暂无法判断的作答。</p>
-        <div id="studentReviewList" class="grid" style="gap:8px"></div>
+        <div class="roster-filters"><input id="reviewQuery" type="search" placeholder="搜索学生" aria-label="搜索学生"><select id="reviewFilter" aria-label="作答状态"><option value="all">全部状态</option><option value="pending">待批改 / 核对</option><option value="submitted">已提交</option><option value="not_submitted">未提交</option></select></div>
+<div id="studentReviewList" class="grid" style="gap:8px"></div><nav id="studentReviewPager" class="roster-pager" aria-label="学生作答与批改分页" hidden></nav>
       </section>
       <section style="margin-bottom:14px">
         <h2 style="font-size:19px;margin:0 0 12px">逐题讲评</h2>
@@ -49,7 +50,7 @@
 
       <section class="card">
         <h2 style="font-size:17px">学情矩阵</h2>
-        <div id="matrixWrap" style="overflow-x:auto;margin-top:8px"></div>
+        <div id="matrixWrap" style="overflow-x:auto;margin-top:8px"></div><nav id="matrixPager" class="roster-pager" aria-label="学情矩阵分页" hidden></nav>
       </section>
     </div>
   </div>

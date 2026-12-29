@@ -1241,3 +1241,28 @@ test('全教师页面共享导航无全局范围；单班隐藏，多班仅真�
     }
   }finally{fx.server.close();}
 });
+
+test('批改名单分页：20 名收件人、筛选重置页码、切页不丢当前详情',async()=>{
+ const fx=await fixture();
+ try{
+   const teacher=fx.db.prepare("SELECT id,role FROM users WHERE role='teacher'").get();
+   const students=A.importStudents(fx.db,teacher.id,fx.cls.id,Array.from({length:19},(_,i)=>({username:'pager'+i,displayName:'合成学生 '+String(i+1).padStart(2,'0'),password:'pw'})));
+   const existing=fx.db.prepare("SELECT id FROM users WHERE role='student' AND username='s1'").get();
+   const d=createDispatcher({db:fx.db,handlers:[buildHandlers(),assignHandlers()]});
+   const draft=d.dispatch(teacher,'homework_build','save_draft',{title:'分页回归作业',unit:'分页单元',items:Array.from({length:8},(_,i)=>({prompt:'Q'+i,itemType:'解答',difficulty:'基础',variantKey:'base'}))},{classId:fx.cls.id});
+   const pub=d.dispatch(teacher,'homework_assign','publish',{draftId:draft.draftId,recipients:[existing,...students].map(st=>({studentId:st.id,variantKey:'base'}))},{classId:fx.cls.id});
+   const item=fx.db.prepare('SELECT id FROM assignment_items WHERE assignment_id=? ORDER BY ordinal LIMIT 1').get(pub.assignmentId);
+   submitAnswers(fx.db,existing.id,pub.assignmentId,{[item.id]:'合成提交'});
+   const {$,sandbox}=await runPage(fx,{page:'dashboard',scripts:TEACHER_SCRIPTS('dashboard'),ready:({$})=>!!$('studentReviewList').querySelector('[data-review-student]')});
+   await vm.runInContext('load('+JSON.stringify(pub.assignmentId)+')',sandbox);
+   const list=$('studentReviewList'),pager=$('studentReviewPager');
+   const ids=()=>list.querySelectorAll('[data-review-student]').map(b=>b.getAttribute('data-review-student'));
+   assert.equal(ids().length,10);const first=ids();assert.match(pager.textContent,/共 20 条/);
+   await list.querySelector('[data-review-student="'+existing.id+'"]').onclick();
+   const input=$('drawerBody').querySelector('input');input.value='未保存说明';
+   pager.querySelector('[data-page="2"]').onclick();
+   assert.equal(ids().length,10);assert.equal(new Set([...first,...ids()]).size,20);assert.equal($('drawerBody').querySelector('input'),input);assert.equal(input.value,'未保存说明');
+   $('reviewFilter').value='submitted';$('reviewFilter').onchange();assert.equal(ids().length,1);assert.equal(ids()[0],existing.id);assert.ok(pager.textContent.includes('第 1/1 页'));
+   $('reviewFilter').value='all';$('reviewQuery').value='19';$('reviewQuery').oninput();assert.equal(ids().length,1);
+ }finally{fx.server.close();}
+});

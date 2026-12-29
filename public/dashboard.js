@@ -6,6 +6,8 @@ let classId = '';
 let currentAssignment = null;
 let nameByStudent = new Map();
 let loadEpoch=0, drawerEpoch=0;
+let reviewRows=[],priorityRows=[],matrixRows=[],matrixGoalIds=new Map(),reviewPage=1,priorityPage=1,matrixPage=1;
+function resetRosterPages(){reviewPage=priorityPage=matrixPage=1;reviewRows=[];priorityRows=[];matrixRows=[];$('reviewQuery').value='';$('reviewFilter').value='all';for(const id of ['studentReviewPager','priorityPager','matrixPager']){$(id).hidden=true;$(id).innerHTML='';}}
 
 async function boot() {
   const shell = await hsInitShell('dashboard');
@@ -20,6 +22,7 @@ async function loadAssignments() {
   const requestedClass=classId,epoch=++loadEpoch;
   ++drawerEpoch;
   currentAssignment=null;
+  resetRosterPages();
   document.body.classList.remove('drawer-open');
   $('studentReviewList').innerHTML='';
   $('priorityList').innerHTML='';
@@ -52,6 +55,7 @@ async function load(assignmentId,{preserveDrawer=false}={}) {
   if(!preserveDrawer)++drawerEpoch;
   const data = await hsApi(`/api/teacher/dashboard?classId=${classId}&assignmentId=${assignmentId}`);
   if(epoch!==loadEpoch||intendedClass!==classId) return;
+  if(currentAssignment!==assignmentId)resetRosterPages();
   currentAssignment = assignmentId;
   $('boardWrap').hidden = false;
   const { summary, submissions, learning } = data;
@@ -73,42 +77,8 @@ async function load(assignmentId,{preserveDrawer=false}={}) {
     ? pending.map((s) => `<span class="chip amber">${hsEsc(s.displayName)} 未交</span>`).join('')
     : '<span class="chip blue">全员已交</span>';
 
-  const reviewList=$('studentReviewList');
-  reviewList.innerHTML='';
-  const ordered=[...submissions].sort((a,b)=>(b.pendingCount+b.reviewCount)-(a.pendingCount+a.reviewCount));
-  for(const s of ordered) {
-    const row=document.createElement('div');row.className='rep-answer';
-    const grow=document.createElement('div');grow.className='grow';
-    const name=document.createElement('strong');name.textContent=s.displayName;
-    const meta=document.createElement('div');meta.className='muted';
-    meta.textContent='变体 '+s.variantKey+' · '+(s.status==='not_submitted'?'未交':('已交 · 待批 '+s.pendingCount+' · 待核对 '+s.reviewCount+' · 已判 '+s.judgedCount));
-    grow.append(name,meta);
-    const button=document.createElement('button');button.className='secondary small';
-    button.textContent='查看作答';
-    button.setAttribute('data-review-student',s.studentId);
-    button.onclick=()=>openStudent(s.studentId);
-    row.append(grow,button);reviewList.appendChild(row);
-  }
-  if(!ordered.length)reviewList.textContent='暂无收件人。';
-  const pri = $('priorityList');
-  if (!summary.priorityReview.length) pri.innerHTML = '<span class="muted">无待核对作答。</span>';
-  else {
-    pri.innerHTML = '';
-    for (const p of summary.priorityReview) {
-      const row = document.createElement('div');
-      row.className = 'rep-answer';
-      row.innerHTML = `<div class="grow"></div>`;
-      row.querySelector('.grow').textContent = p.text || '（空白作答）';
-      const tag = document.createElement('span');
-      tag.className = 'chip red plain'; tag.textContent = '暂无法判断';
-      row.appendChild(tag);
-      const button=document.createElement('button');button.className='secondary small';
-      button.textContent='核对该生作答';
-      button.onclick=()=>openStudent(p.studentId);
-      row.appendChild(button);
-      pri.appendChild(row);
-    }
-  }
+  reviewRows=[...submissions].sort((a,b)=>(b.pendingCount+b.reviewCount)-(a.pendingCount+a.reviewCount));renderReviewRows();
+  priorityRows=summary.priorityReview;renderPriorityRows();
 
   const list = $('itemList');
   list.innerHTML = '';
@@ -158,12 +128,17 @@ async function load(assignmentId,{preserveDrawer=false}={}) {
   }
 
   // 学情矩阵
-  const goalIds = new Map();
-  for (const s of learning.students) for (const g of s.goals) goalIds.set(g.goalId, g.goalName);
+  matrixRows=learning.students;matrixGoalIds=new Map();
+  for(const student of matrixRows)for(const g of student.goals)matrixGoalIds.set(g.goalId,g.goalName);
+  renderMatrixRows();
+}
+
+function renderMatrixRows(){
+  const goalIds=matrixGoalIds,view=hsPageSlice(matrixRows,matrixPage);matrixPage=view.page;
   const wrap = $('matrixWrap');
-  if (!learning.students.length || !goalIds.size) {
+  if (!matrixRows.length || !goalIds.size) {
     wrap.innerHTML = '<span class="muted">尚无学情数据。</span>';
-    return;
+    $('matrixPager').hidden=true;return;
   }
   const table = document.createElement('table');
   table.className = 'tbl';
@@ -171,7 +146,7 @@ async function load(assignmentId,{preserveDrawer=false}={}) {
   head.innerHTML = '<th>学生</th>' + [...goalIds.values()].map((n) => `<th>${hsEsc(n)}</th>`).join('');
   const thead = document.createElement('thead'); thead.appendChild(head); table.appendChild(thead);
   const tbody = document.createElement('tbody');
-  for (const s of learning.students) {
+  for (const s of view.rows) {
     const tr = document.createElement('tr');
     const nameTd = document.createElement('td');
     nameTd.innerHTML = `<strong></strong>`;
@@ -192,7 +167,55 @@ async function load(assignmentId,{preserveDrawer=false}={}) {
   }
   table.appendChild(tbody);
   wrap.replaceChildren(table);
+  hsRenderPager($('matrixPager'),view,page=>{matrixPage=page;renderMatrixRows()});
 }
+
+function renderReviewRows(){
+ const reviewList=$('studentReviewList');reviewList.innerHTML='';const query=$('reviewQuery').value.trim().toLowerCase(),filter=$('reviewFilter').value;
+ const filtered=reviewRows.filter(s=>(!query||(s.displayName+' '+(s.username||'')).toLowerCase().includes(query))&&(!filter||filter==='all'||(filter==='pending'?(s.pendingCount+s.reviewCount)>0:filter==='submitted'?s.status!=='not_submitted':s.status==='not_submitted')));
+ const view=hsPageSlice(filtered,reviewPage);reviewPage=view.page;
+  for(const s of view.rows) {
+    const row=document.createElement('div');row.className='rep-answer';
+    const grow=document.createElement('div');grow.className='grow';
+    const name=document.createElement('strong');name.textContent=s.displayName;
+    const meta=document.createElement('div');meta.className='muted';
+    meta.textContent='变体 '+s.variantKey+' · '+(s.status==='not_submitted'?'未交':('已交 · 待批 '+s.pendingCount+' · 待核对 '+s.reviewCount+' · 已判 '+s.judgedCount));
+    grow.append(name,meta);
+    const button=document.createElement('button');button.className='secondary small';
+    button.textContent='查看作答';
+    button.setAttribute('data-review-student',s.studentId);
+    button.onclick=()=>openStudent(s.studentId);
+    row.append(grow,button);reviewList.appendChild(row);
+  }
+  if(!view.total)reviewList.textContent=reviewRows.length?'没有匹配学生。':'暂无收件人。';
+  hsRenderPager($('studentReviewPager'),view,page=>{reviewPage=page;renderReviewRows()});
+}
+function renderPriorityRows(){
+ const view=hsPageSlice(priorityRows,priorityPage);priorityPage=view.page;
+  const pri = $('priorityList');
+  if (!view.total) pri.innerHTML = '<span class="muted">无待核对作答。</span>';
+  else {
+    pri.innerHTML = '';
+    for (const p of view.rows) {
+      const row = document.createElement('div');
+      row.className = 'rep-answer';
+      row.innerHTML = `<div class="grow"></div>`;
+      row.querySelector('.grow').textContent = p.text || '（空白作答）';
+      const tag = document.createElement('span');
+      tag.className = 'chip red plain'; tag.textContent = '暂无法判断';
+      row.appendChild(tag);
+      const button=document.createElement('button');button.className='secondary small';
+      button.textContent='核对该生作答';
+      button.onclick=()=>openStudent(p.studentId);
+      row.appendChild(button);
+      pri.appendChild(row);
+    }
+  }
+
+  hsRenderPager($('priorityPager'),view,page=>{priorityPage=page;renderPriorityRows()});
+}
+
+$('reviewQuery').oninput=$('reviewFilter').onchange=()=>{reviewPage=1;renderReviewRows()};
 
 function appendPastRounds(card,rounds,current) {
   const previous=rounds.filter(r=>r.submissionId!==current?.submissionId);

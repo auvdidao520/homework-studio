@@ -19,7 +19,7 @@ const stranger=A.createUser(db,{role:'teacher',username:'qa-other',displayName:'
 const insertConv=db.prepare('INSERT INTO conversations(id,teacher_id,class_id,title,created_at) VALUES(?,?,?,?,?)');
 const insertMsg=db.prepare('INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES(?,?,?,?,?)');
 for(let j=0;j<3;j++){const id=randomUUID();insertConv.run(id,t.id,Acls.id,'旧会话'+j,new Date().toISOString());for(let i=0;i<10;i++)insertMsg.run(randomUUID(),id,i%2?'assistant':'user','一班历史 '+j+'-'+i,new Date().toISOString());}
-const generalConv=randomUUID();insertConv.run(generalConv,t.id,null,'普通对话历史',new Date().toISOString());insertMsg.run(randomUUID(),generalConv,'user','通用历史问候',new Date().toISOString());insertMsg.run(randomUUID(),generalConv,'assistant','通用历史回答',new Date().toISOString());
+const generalConv=randomUUID();insertConv.run(generalConv,t.id,null,'普通对话历史',new Date().toISOString());db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run('general-chat:'+t.id,generalConv);insertMsg.run(randomUUID(),generalConv,'user','通用历史问候',new Date().toISOString());insertMsg.run(randomUUID(),generalConv,'assistant','通用历史回答',new Date().toISOString());
 const noClass=A.createUser(db,{role:'teacher',username:'qa-empty',displayName:'无班教师',password:'qa-t-password'}),noClassToken=A.createSession(db,noClass.id);
 const foreignConv=randomUUID();insertConv.run(foreignConv,stranger.id,foreign.id,'外部会话',new Date().toISOString());insertMsg.run(randomUUID(),foreignConv,'user','FOREIGN-SECRET',new Date().toISOString());
 const bridgeToken='isolated-unified-ui-test-token-do-not-use-in-production';

@@ -31,22 +31,22 @@ function hsToast(msg) {
 
 const HS_NAV = [
   { block: '工作台', items: [
-    { key: 'chat', href: '/teacher.html', icon: '💬', label: '会话' },
-    { key: 'compose', href: '/compose.html', icon: '🧩', label: '出题' },
-    { key: 'dashboard', href: '/dashboard.html', icon: '📊', label: '检查批改看板' },
-    { key: 'assignments', href: '/assignments.html', icon: '📚', label: '作业' },
-    { key: 'notifications', href: '/notifications.html', icon: '🔔', label: '通知' },
+    { key: 'chat', href: '/teacher.html', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5h16v10H9l-5 4v-14Z"/><path d="M8 9h8M8 12h5"/></svg>', label: '会话' },
+    { key: 'compose', href: '/compose.html', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h10l4 4v12H5z"/><path d="M15 4v5h4M8 13h8M8 16h5"/></svg>', label: '出题' },
+    { key: 'dashboard', href: '/dashboard.html', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 16v-5M12 16V8M16 16v-3"/></svg>', label: '检查批改看板' },
+    { key: 'assignments', href: '/assignments.html', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="4" width="14" height="16" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>', label: '作业' },
+    { key: 'notifications', href: '/notifications.html', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 17h14l-2-3v-3a5 5 0 0 0-10 0v3zM10 20h4"/></svg>', label: '通知' },
   ] },
   { block: '管理', items: [
-    { key: 'classes', href: '/classes.html', icon: '👥', label: '班级管理' },
-    { key: 'criteria', href: '/criteria.html', icon: '🎯', label: '判据管理' },
+    { key: 'classes', href: '/classes.html', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 18c0-3 2-5 6-5s6 2 6 5M16 5a3 3 0 0 1 0 6M18 13c2 1 3 3 3 5"/></svg>', label: '班级管理' },
+    { key: 'criteria', href: '/criteria.html', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="m10 12 2 2 6-6"/></svg>', label: '判据管理' },
   ] },
 ];
 
 function hsSidebarHtml(active, extraHtml = '') {
   const blocks = HS_NAV.map((b) => `
     <div class="nav-block"><h3>${b.block}</h3>
-      ${b.items.map((i) => `<button class="nav-item ${i.key === active ? 'active' : ''}" data-href="${i.href}"><span class="ic">${i.icon}</span>${i.label}</button>`).join('')}
+      ${b.items.map((i) => `<button class="nav-item ${i.key === active ? 'active' : ''}" data-href="${i.href}" ${i.key === active ? 'aria-current="page"' : ''}><span class="ic">${i.icon}</span>${i.label}</button>`).join('')}
     </div>`).join('');
   return `
     <div class="brand"><div class="logo" aria-hidden="true">
@@ -55,7 +55,7 @@ function hsSidebarHtml(active, extraHtml = '') {
         <path d="m4.2 14.1 8 4.4a1.7 1.7 0 0 0 1.6 0l8-4.4M4.2 17.8l8 4.4a1.7 1.7 0 0 0 1.6 0l8-4.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
         <path d="m9 9.9 4.5-2.45" stroke="#0071e3" stroke-width="1.2" stroke-linecap="round"/>
       </svg>
-    </div><div><div class="name">Homework Studio</div></div></div>
+    </div><div><div class="name">Homework Studio</div></div><button class="icon-btn hs-mobile-close" id="hsMobileClose" aria-label="收起侧栏" title="收起侧栏">×</button></div>
     ${blocks}
     ${extraHtml}
     <div class="bottom">
@@ -122,7 +122,20 @@ async function hsInitShell(active, { extraHtml = '' } = {}) {
   const sb = document.getElementById('sidebar');
   if (sb) {
     sb.innerHTML = hsSidebarHtml(active, extraHtml);
-    sb.querySelectorAll('[data-href]').forEach((b) => { b.onclick = () => { location.href = b.dataset.href; }; });
+    document.getElementById('hsMobileClose').onclick=()=>{document.body.classList.add('sidebar-collapsed');localStorage.setItem('hs_sidebar_collapsed','1');};
+    let switching = false;
+    sb.querySelectorAll('[data-href]').forEach((b) => { b.onclick = () => {
+      if(switching)return;
+      const current=sb.querySelector('.nav-item.active');
+      if(!current||current===b||!b.animate||window.matchMedia?.('(prefers-reduced-motion: reduce)').matches){location.href=b.dataset.href;return;}
+      switching=true;
+      const host=sb.getBoundingClientRect(),a=current.getBoundingClientRect(),target=b.getBoundingClientRect();
+      const pill=document.createElement('span');pill.className='nav-motion-pill';pill.setAttribute('aria-hidden','true');
+      Object.assign(pill.style,{top:(a.top-host.top+sb.scrollTop)+'px',left:(a.left-host.left)+'px',width:a.width+'px',height:a.height+'px'});
+      sb.appendChild(pill);sb.classList.add('nav-transitioning');
+      pill.animate([{transform:'translateY(0)'},{transform:'translateY('+(target.top-a.top)+'px)'}],{duration:145,easing:'cubic-bezier(.2,.8,.25,1)',fill:'forwards'});
+      setTimeout(()=>{location.href=b.dataset.href;},145);
+    }; });
     document.getElementById('hsLogout').onclick = async () => {
       try { await hsApi('/api/logout', { method: 'POST' }); } catch { /* 忽略 */ }
       localStorage.removeItem('hs_teacher_token');

@@ -155,7 +155,7 @@ async function loadHistory(onlyReplies=false,forceFollow=false) {
         if(m.applied){if(m.artifact?.draftId)showArtifact(ownerTurn(turnId,m),{draftId:m.artifact.draftId},m.artifact,animateNew);continue;}
         const button=document.createElement('button');
         if(m.proposal.action==='publish') {
-          if(!m.publication) {
+          if(!m.publication||!m.classId||typeof m.publication.confirmation!=='string'||!m.publication.confirmation||!Array.isArray(m.publication.recipients)||!m.publication.recipients.length) {
             const warning=document.createElement('div');
             warning.textContent='发布范围无效，请重新提出有效操作。';
             bubble.appendChild(warning);
@@ -163,8 +163,19 @@ async function loadHistory(onlyReplies=false,forceFollow=false) {
           }
           const p=m.publication;
           const detail=document.createElement('div');
-          detail.textContent='草稿：'+p.draftTitle+'\n班级：'+p.className+'\n收件人：'+(p.allClass?'全班 ':'')+p.recipients.length+' 人\n'+p.recipients.map(r=>r.displayName+'（'+r.variantKey+'）').join('、');
+          const due=p.dueAt&&Number.isFinite(Date.parse(p.dueAt))?new Date(p.dueAt).toLocaleString('zh-CN'):'未设置';
+          const groups=new Map();
+          for(const r of p.recipients){
+            const key=JSON.stringify([r.variantKey,r.itemCount]);const group=groups.get(key)||{variant:r.variantKey,itemCount:r.itemCount,count:0};
+            group.count++;groups.set(key,group);
+          }
+          detail.textContent='草稿：'+p.draftTitle+'\n班级：'+p.className+'\n收件人：'+(p.allClass?'全班 ':'')+p.recipients.length+' 人\n卷面：'+[...groups.values()].map(g=>g.variant+' '+g.count+' 人'+(Number.isFinite(g.itemCount)?' / '+g.itemCount+' 题':'')).join('；')+'\n截止：'+due;
+          if(Number.isSafeInteger(p.insufficientEvidenceCount)&&p.insufficientEvidenceCount>0)detail.textContent+='\n学情证据不足：'+p.insufficientEvidenceCount+' 人，暂分配至 '+String(p.foundationVariant??'基础卷')+'，请确认。';
           bubble.appendChild(detail);
+          const roster=document.createElement('details');roster.className='publish-roster';roster.open=p.recipients.length<=6;
+          const rosterSummary=document.createElement('summary');rosterSummary.textContent='核对收件名单（'+p.recipients.length+' 人）';roster.appendChild(rosterSummary);
+          const rosterText=document.createElement('div');rosterText.textContent=p.recipients.map(r=>r.displayName+'（'+r.variantKey+(typeof r.support?.hints==='boolean'?'；提示'+(r.support.hints?'开启':'关闭'):'')+'）').join('、');
+          roster.appendChild(rosterText);bubble.appendChild(roster);
           button.textContent='确认发布给 '+p.recipients.length+' 人';
         } else button.textContent='确认执行以上操作';
         button.onclick=async()=>{

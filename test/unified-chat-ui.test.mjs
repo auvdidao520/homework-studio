@@ -79,8 +79,8 @@ const beforeLost=count();await ev(()=>{window.__origFetch=window.fetch;window.fe
 await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});await pause(250);await ev(()=>{if(!document.body.classList.contains('sidebar-collapsed'))document.querySelector('#toggleSidebar').click();});await pause(250);assert.equal(await ev(()=>document.documentElement.scrollWidth),390);await sendText('给九班布置');assert(await ev(()=>document.querySelector('#chatClarification').textContent.includes('未找到')));
 await ev(t=>localStorage.setItem('hs_teacher_token',t),noClassToken);await send('Page.navigate',{url:url+'/teacher.html'});await waitFor(()=>document.body.classList.contains('hs-authenticated')&&!document.querySelector('#sendBtn').disabled);
 assert(await ev(()=>document.querySelector('#attachBtn').disabled&&!document.querySelector('#sendBtn').disabled&&!document.querySelector('#messages').textContent.includes('通用历史回答')));
-await sendText('你好，我没有班级也想聊天');assert(await ev(()=>document.querySelector('#messages').textContent.includes('你好，我没有班级也想聊天')&&document.querySelector('.chat-target-badge.general')));
-assert.equal(db.prepare("SELECT c.teacher_id,c.class_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.content='你好，我没有班级也想聊天'").get().teacher_id,noClass.id);
+await sendText('你好，我想聊聊天');assert(await ev(()=>document.querySelector('#messages').textContent.includes('你好，我想聊聊天')&&document.querySelector('.chat-target-badge.general')));
+assert.equal(db.prepare("SELECT c.teacher_id,c.class_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.content='你好，我想聊聊天'").get().teacher_id,noClass.id);
 }finally{if(ws)ws.close();c.kill();server.close();db.close();}
 });
 

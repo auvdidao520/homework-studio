@@ -483,7 +483,7 @@ function renderCompose() {
             <button class="secondary" id="bankFCancel" style="display:none">取消编辑</button>
           </div>
           <div class="muted" id="bankFMsg" style="margin-top:6px"></div>
-        </div></details><div id="bankList"></div></div><div id="bankPager" class="roster-pager bank-pager" aria-label="题库分页"></div></section><section id="composePanel-editor" class="compose-editor" role="tabpanel" aria-labelledby="composeTab-editor" hidden><div class="editor-toolbar"><h2>卷面编辑</h2><div class="toolbar-tools"><details class="toolbar-disclosure" id="draftPanel"><summary>草稿记录</summary><div class="toolbar-pop"><h3>草稿与发布记录</h3><div id="draftList"></div><div id="draftPager" class="roster-pager" aria-label="草稿分页"></div></div></details><details class="toolbar-disclosure quota-settings" id="quotaSettings">
+        </div></details><div id="bankList"></div><div id="bankPager" class="roster-pager bank-pager" aria-label="题库分页"></div></div></section><section id="composePanel-editor" class="compose-editor" role="tabpanel" aria-labelledby="composeTab-editor" hidden><div class="editor-toolbar"><h2>卷面编辑</h2><div class="toolbar-tools"><details class="toolbar-disclosure" id="draftPanel"><summary>草稿记录</summary><div class="toolbar-pop"><h3>草稿与发布记录</h3><div id="draftList"></div><div id="draftPager" class="roster-pager" aria-label="草稿分页"></div></div></details><details class="toolbar-disclosure quota-settings" id="quotaSettings">
           <summary>配额设置</summary>
           <div class="toolbar-pop"><h3>班级默认出题配额</h3><div id="quotaRoot"></div></div>
         </details>

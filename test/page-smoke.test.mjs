@@ -1382,3 +1382,22 @@ test('历史错误配额在共享编辑器明确提示，修正前不写入',asy
     assert.match($('quotaSaved').textContent,/已保存/);assert.equal($('quotaErr').textContent,'');
   }finally{fx.server.close();}
 });
+
+test('历史异常题型配比必须显式清空后提交，已有合法配比不被静默移除',async()=>{
+  const fx=await fixture();
+  try{
+    const key='quotas:'+fx.cls.id,raw='{"typeMix":{"解答":-1}}';
+    const setRaw=value=>fx.db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key,value);
+    const stored=()=>fx.db.prepare('SELECT value FROM settings WHERE key=?').get(key).value;
+    setRaw(raw);
+    const {$}=await runPage(fx,{page:'quotas',scripts:TEACHER_SCRIPTS('quotas'),ready:({$})=>$('totalIn')?.value==='8'&&!$('saveBtn').disabled});
+    assert.equal($('typeMixRepair').hidden,false);assert.match($('quotaErr').textContent,/历史配额无效/);
+    await $('saveBtn').onclick();assert.match($('quotaErr').textContent,/明确选择清空/);assert.equal(stored(),raw);
+    $('resetTypeMix').onclick();assert.equal(stored(),raw);assert.match($('typeMixStatus').textContent,/保存后生效/);
+    await $('saveBtn').onclick();assert.deepEqual(JSON.parse(stored()).typeMix,{});assert.equal($('typeMixRepair').hidden,true);
+    setRaw('{"typeMix":{"解答":4}}');
+    const valid=await runPage(fx,{page:'quotas',scripts:TEACHER_SCRIPTS('quotas'),ready:({$})=>$('totalIn')?.value==='8'&&!$('saveBtn').disabled});
+    assert.equal(valid.$('typeMixRepair').hidden,true);
+    valid.$('totalIn').value='9';await valid.$('saveBtn').onclick();assert.deepEqual(JSON.parse(stored()).typeMix,{解答:4});
+  }finally{fx.server.close();}
+});

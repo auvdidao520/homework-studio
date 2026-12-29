@@ -31,11 +31,33 @@ export function getQuotaState(db, classId) {
     }
   }
   const errors = parseError ? [parseError] : validateQuotas(override);
-  return { quotas: mergeQuotaOverrides(record(override) ? override : {}), errors };
+  const typeMixInvalid=record(override)&&Object.hasOwn(override,'typeMix')&&typeMixErrors(override.typeMix).length>0;
+  return { quotas: mergeQuotaOverrides(record(override) ? override : {}), errors, typeMixInvalid };
 }
-export function getQuotas(db,classId) { return getQuotaState(db,classId).quotas; }
+export function getQuotas(db,classId) {
+  const {quotas,errors}=getQuotaState(db,classId);
+  if(errors.length)throw new QuotaValidationError('班级配额无效，请在配额设置中修正：'+errors.join('；'));
+  return quotas;
+}
+
+// Preserve the existing per-draft shallow override semantics, but validate
+// both the explicit fields and the actual fully effective frozen snapshot.
+export function getDraftQuotas(db,classId,override={}) {
+  const base=getQuotas(db,classId);
+  const errors=validateQuotaFields(override);
+  if(errors.length)throw new QuotaValidationError(errors.join('；'));
+  const effective={...base,...Object.fromEntries(Object.entries(override).filter(([,value])=>value!==undefined))};
+  const effectiveErrors=validateQuotaFields(effective);
+  if(effectiveErrors.length)throw new QuotaValidationError(effectiveErrors.join('；'));
+  return effective;
+}
 
 const intIn = (v, lo, hi) => Number.isSafeInteger(v) && v >= lo && v <= hi;
+
+function typeMixErrors(mix) {
+  if(!record(mix))return ['题型配比须为一组数值'];
+  return Object.entries(mix).filter(([,v])=>!intIn(v,0,60)).map(([k])=>`题型配比 ${k} 须为 0–60 的整数`);
+}
 
 function validateQuotaFields(quotas) {
   const errors = [];
@@ -59,13 +81,7 @@ function validateQuotaFields(quotas) {
       else if (!intIn(v, 0, 60)) errors.push(`难度配比 ${k} 须为 0–60 的整数`);
     }
   }
-  if (quotas.typeMix !== undefined) {
-    const mix = quotas.typeMix;
-    if (!mix || typeof mix !== 'object' || Array.isArray(mix)) errors.push('题型配比须为一组数值');
-    else for (const [k, v] of Object.entries(mix)) {
-      if (!intIn(v, 0, 60)) errors.push(`题型配比 ${k} 须为 0–60 的整数`);
-    }
-  }
+  if (quotas.typeMix !== undefined) errors.push(...typeMixErrors(quotas.typeMix));
   return errors;
 }
 

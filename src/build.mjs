@@ -4,7 +4,7 @@
 // 每题保留原分类与最终分类，计分用最终分类。
 import { randomUUID } from 'node:crypto';
 import { ToolError } from './tools/dispatch.mjs';
-import { getQuotas } from './config.mjs';
+import { getQuotaState, getDraftQuotas, QuotaValidationError } from './config.mjs';
 import { getCurrentCriteria, listGoals, canUseGoal, draftScopeIssue } from './criteria.mjs';
 import { isClassTeacher } from './accounts.mjs';
 import {paperItemCounts,variantKeyValid} from './variants.mjs';
@@ -30,11 +30,13 @@ function buildContext(ctx, { unit, mode = 'by_goal' }) {
      FROM assignment_items ai JOIN assignments a ON a.id = ai.assignment_id
      WHERE a.class_id = ? AND a.teacher_id=? AND (? = '' OR a.unit = ?) ORDER BY a.published_at DESC LIMIT 200`,
   ).all(classId,ctx.actor.id,unit,unit);
+  const quotaState=getQuotaState(ctx.db,classId);
   const result = {
     unit, mode,
     criteriaVersion: criteria ? { id: criteria.id, version: criteria.version, content: criteria.content } : null,
     goals,
-    quotas: getQuotas(ctx.db, classId),
+    quotas: quotaState.quotas,
+    ...(quotaState.errors.length?{quotaWarning:'班级配额无效，请先修正：'+quotaState.errors.join('；')}:{}),
   };
   // 综合试卷不使用个人学情：不返回任何学生维度数据；原题仅在强化学习模式返回
   if (mode === 'reinforcement') result.reusableItems = reusableItems.map(row=>({...row,
@@ -42,9 +44,14 @@ function buildContext(ctx, { unit, mode = 'by_goal' }) {
   return result;
 }
 
+function validatedDraftQuotas(ctx,classId,override) {
+  try{return getDraftQuotas(ctx.db,classId,override);}
+  catch(e){if(e instanceof QuotaValidationError)throw new ToolError('invalid_params','草稿配额校验未通过：'+e.message);throw e;}
+}
+
 function buildPlan(ctx, { mode, quotas: quotasOverride, tierPlan }) {
   const classId = requireClass(ctx);
-  const quotas = { ...getQuotas(ctx.db, classId), ...(quotasOverride ?? {}) };
+  const quotas = validatedDraftQuotas(ctx,classId,quotasOverride);
   const variants = (tierPlan?.length ? tierPlan : [{ key: 'base', support: {} }]).map((v) => {
     const total = v.total ?? quotas.total;
     const mix = v.difficultyMix ?? quotas.difficultyMix;
@@ -125,7 +132,7 @@ export function validateFrozenDraftItems(rows, quotas) {
 
 function saveDraft(ctx, { title, unit = '', items, mode = 'by_goal', quotas: quotasOverride }) {
   const classId = requireClass(ctx);
-  const quotas = { ...getQuotas(ctx.db, classId), ...(quotasOverride ?? {}) };
+  const quotas = validatedDraftQuotas(ctx,classId,quotasOverride);
   const errors = validateItems(items, quotas);
   if (errors.length) {
     throw new ToolError('invalid_draft', `草稿校验未通过：${errors.join('；')}`);

@@ -6,6 +6,8 @@ import { openDb } from '../src/db.mjs';
 import * as A from '../src/accounts.mjs';
 import { createAppServer } from '../src/server.mjs';
 import {DEFAULT_QUOTAS,setQuotas,QuotaValidationError} from '../src/config.mjs';
+import {createDispatcher} from '../src/tools/dispatch.mjs';
+import {buildHandlers} from '../src/build.mjs';
 
 async function fixture() {
   const db = openDb(':memory:');
@@ -159,5 +161,42 @@ test('Q6 historical invalid or malformed override stays unchanged until an expli
     const fixed=await put({total:10,minItems:10,maxItems:20});
     assert.equal(fixed.status,200);assert.equal((await get()).data.warning,undefined);
     assert.deepEqual(snapshots(),before);
+  }finally{fx.server.closeAllConnections();fx.server.close();fx.db.close();}
+});
+
+test('Q7 legacy invalid quota blocks new drafts and planning; direct overrides cannot bypass the effective range',async()=>{
+  const fx=await fixture();
+  try{
+    const actor=fx.db.prepare("SELECT * FROM users WHERE username='t1'").get(), key='quotas:'+fx.cls.id;
+    const d=createDispatcher({db:fx.db,handlers:buildHandlers()});
+    const ctx={classId:fx.cls.id};
+    const items=Array.from({length:8},(_,i)=>({prompt:'Quota '+i,itemType:'解答',difficulty:'基础'}));
+    const save=quotas=>d.dispatch(actor,'homework_build','save_draft',{title:'Draft',items,...(quotas===undefined?{}:{quotas})},ctx);
+    const plan=quotas=>d.dispatch(actor,'homework_build','plan',{mode:'by_goal',...(quotas===undefined?{}:{quotas})},ctx);
+    const count=()=>fx.db.prepare('SELECT count(*) AS n FROM drafts').get().n;
+    const raw=()=>fx.db.prepare('SELECT value FROM settings WHERE key=?').get(key)?.value;
+    for(const old of ['{"total":0}','{"minItems":10}','{"maxItems":4}','not json','{"typeMix":null}','{"difficultyMix":{"超难":2}}']){
+      fx.db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key,old);
+      const http=await call(fx.base,'POST','/api/teacher/drafts',fx.tokT,{classId:fx.cls.id,title:'Invalid',items});
+      assert.equal(http.status,400,old);assert.equal(http.data.code,'invalid_params');
+      assert.throws(()=>save({total:8,minItems:8,maxItems:60,typeMix:{}}),e=>e.code==='invalid_params');
+      assert.throws(()=>plan(),e=>e.code==='invalid_params');
+      assert.equal(count(),0);assert.equal(raw(),old);
+      const context=await call(fx.base,'GET','/api/teacher/build-context?classId='+fx.cls.id+'&unit=test',fx.tokT);
+      assert.equal(context.status,200);assert.match(context.data.quotaWarning,/班级配额无效/);
+    }
+    const fixed=await call(fx.base,'PUT','/api/teacher/quotas',fx.tokT,{classId:fx.cls.id,quotas:{total:10,minItems:6,maxItems:12,typeMix:{解答:4}}});
+    assert.equal(fixed.status,200);const before=raw();
+    for(const override of [{minItems:11},{maxItems:9},{total:5},{total:0},{maxItems:'60'},{typeMix:{解答:-1}},{difficultyMix:null},{unknown:1}]){
+      assert.throws(()=>save(override),e=>e.code==='invalid_params',JSON.stringify(override));
+      assert.throws(()=>plan(override),e=>e.code==='invalid_params',JSON.stringify(override));
+      assert.equal(count(),0);assert.equal(raw(),before);
+    }
+    const built=save({total:8,difficultyMix:{基础:8}});
+    assert.equal(count(),1);
+    const frozen=JSON.parse(fx.db.prepare('SELECT quotas FROM drafts WHERE id=?').get(built.draftId).quotas);
+    assert.deepEqual(frozen,{total:8,minItems:6,maxItems:12,difficultyMix:{基础:8},typeMix:{解答:4}});
+    assert.deepEqual(plan({total:8,difficultyMix:{基础:8}}).quotas,frozen);
+    assert.equal(raw(),before);
   }finally{fx.server.closeAllConnections();fx.server.close();fx.db.close();}
 });

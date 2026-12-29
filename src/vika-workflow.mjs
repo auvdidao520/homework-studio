@@ -4,7 +4,7 @@
 import { ToolError } from './tools/dispatch.mjs';
 import { MAX_DRAFT_ITEMS } from './build.mjs';
 import {trustedBankRows} from './curated-bank.mjs';
-import {getQuotas} from './config.mjs';
+import {getQuotas,QuotaValidationError} from './config.mjs';
 import {canUseGoal} from './criteria.mjs';
 export const MAX_STEPS = 4;
 export const CALL_TYPE = 'homework.tool_call';
@@ -21,6 +21,10 @@ const projectedGoal=(db,actor,unit,id)=>canUseGoal(db,id,unit,actor.id)?id??null
 // is the default planning target, not a uniform requirement for every tier.
 // Keep the legacy numeric fields for protocol-1 consumers, while putting
 // the unambiguous machine-readable policy first in both tool results.
+function workflowQuotas(db,classId){
+  try{return getQuotas(db,classId);}
+  catch(e){if(e instanceof QuotaValidationError)bad(e.message);throw e;}
+}
 function quotaContract(quotas) {
   const difficultyMix=Object.fromEntries(['基础','中等','困难'].map(k=>[k,quotas.difficultyMix[k]]));
   return {
@@ -71,7 +75,7 @@ export function executeWorkflow(db, dispatcher, actor, classId, steps, call) {
     return {assignmentId:r.assignmentId,title:clip(r.title,120),unit:r.unit,recipientCount:r.recipientCount,
       submittedCount:r.submittedCount,items,itemsTruncated:r.items.length>items.length,
       goals:context.goals.filter(g=>items.some(i=>i.goalId===g.id)).map(g=>({id:g.id,name:clip(g.name,120)})),
-      quotas:quotaContract(context.quotas)};
+      quotas:quotaContract(workflowQuotas(db,classId))};
   }
   if(name==='homework_build.search_bank') {
     if(!checked||previous.some(s=>s.ok&&s.tool==='homework_build'&&s.action==='search_bank')||
@@ -79,7 +83,7 @@ export function executeWorkflow(db, dispatcher, actor, classId, steps, call) {
       bad('检索前须有同一请求的真实错题证据，每次流程只检索一次');
     const r=dispatcher.dispatch(actor,'homework_build','search_bank',{assignmentId:checked.result.assignmentId,difficulties:p.difficulties,concepts:p.concepts},{classId});
     const availableByDifficulty=Object.fromEntries(['基础','中等','困难'].map(k=>[k,r.questions.filter(q=>q.difficulty===k).length]));
-    return {...r,reviewId:checked.id,availableByDifficulty,quotas:quotaContract(getQuotas(db,classId)),
+    return {...r,reviewId:checked.id,availableByDifficulty,quotas:quotaContract(workflowQuotas(db,classId)),
       saveDraftContract:{
         tool:'homework_build',action:'save_draft',reviewId:checked.id,
         paramsRequiredKeys:['reviewId','title','items'],paramsAdditionalProperties:false,

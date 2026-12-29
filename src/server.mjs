@@ -417,8 +417,8 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           if (!classId || !A.isClassTeacher(db, classId, user.id)) {
             return sendJson(res, 403, { error: '无权访问该班级' });
           }
-          const {quotas,errors}=getQuotaState(db,classId);
-          return sendJson(res, 200, { quotas, ...(errors.length ? {warning: '历史配额无效，请检查后重新保存：'+errors.join('；')} : {}) });
+          const {quotas,errors,typeMixInvalid}=getQuotaState(db,classId);
+          return sendJson(res, 200, { quotas, ...(typeMixInvalid?{typeMixInvalid:true}:{}), ...(errors.length ? {warning: '历史配额无效，请检查后重新保存：'+errors.join('；')} : {}) });
         }
         if (req.method === 'PUT' && path === '/api/teacher/quotas') {
           const body = await readJson(req);

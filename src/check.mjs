@@ -25,7 +25,7 @@ function resolveAssignment(ctx, assignmentId) {
 }
 
 // 每名学生最近一次提交（讲评粒度）
-function latestSubmissionByStudent(db, assignmentId) {
+export function latestSubmissionByStudent(db, assignmentId) {
   const rows = db.prepare(
     'SELECT * FROM submissions WHERE assignment_id = ? ORDER BY received_at DESC, rowid DESC',
   ).all(assignmentId);
@@ -36,7 +36,7 @@ function latestSubmissionByStudent(db, assignmentId) {
 
 // Load the current submission's answers and effective judgments once for all
 // students. Teacher judgments always win; otherwise latest non-superseded auto.
-function latestEvidenceBySubmission(db,assignmentId) {
+export function latestEvidenceBySubmission(db,assignmentId) {
   const rows=db.prepare(`
     WITH latest AS (
       SELECT id,ROW_NUMBER() OVER(PARTITION BY student_id ORDER BY received_at DESC,rowid DESC) AS rn

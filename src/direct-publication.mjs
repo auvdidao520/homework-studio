@@ -1,6 +1,7 @@
 import {ToolError} from './tools/dispatch.mjs';
 import {recommendRecipients} from './recipient-recommendation.mjs';
 import {publicationPreview,publicationRecipients} from './publication.mjs';
+import {assignmentQuery} from './assignment-queries.mjs';
 import {publicationRoster} from './assign.mjs';
 
 const bad=(code,message)=>{throw new ToolError(code,message)};
@@ -11,14 +12,16 @@ const id=v=>typeof v==='string'&&v.length>0&&v.length<=128;
 // Invoked only by the authenticated synthetic teaching bridge. This helper
 // neither chooses a principal nor bypasses the normal frozen publication handler.
 export function directPublication(db,dispatcher,actor,classId,action,params){
-  if(!only(params,action==='inspect_publish'?['draftId','offset','limit']:['draftId','dueAt','variantKey','recipients'])||!id(params.draftId))
+  if(!only(params,action==='inspect_publish'?['draftId','offset','limit','studentName']:['draftId','dueAt','variantKey','recipients'])||!id(params.draftId))
     bad('invalid_params','请选择真实草稿，使用规定的发布字段');
   const draft=db.prepare('SELECT id,title,status,class_id,teacher_id FROM drafts WHERE id=? AND teacher_id=? AND class_id=?').get(params.draftId,actor.id,classId);
   if(!draft)bad('forbidden','草稿不属于本班');
   if(draft.status==='published'){
     const assignment=db.prepare('SELECT id FROM assignments WHERE draft_id=? AND teacher_id=? AND class_id=?').get(draft.id,actor.id,classId);
     if(!assignment)bad('invalid_state','草稿已经发布但无法验证作业记录');
-    return {draftId:draft.id,assignmentId:assignment.id,recipientCount:db.prepare('SELECT count(*) n FROM assignment_recipients WHERE assignment_id=?').get(assignment.id).n,alreadyPublished:true};
+    if(action==='inspect_publish'){const {draftId,...query}=params;return assignmentQuery(db,dispatcher,actor,classId,'submissions',{assignmentId:assignment.id,...query});}
+    const sample=db.prepare("SELECT u.display_name AS displayName,r.variant_key AS variantKey FROM assignment_recipients r JOIN users u ON u.id=r.student_id AND u.role='student' JOIN class_members m ON m.class_id=? AND m.user_id=u.id WHERE r.assignment_id=? ORDER BY u.display_name,u.id LIMIT 1").get(classId,assignment.id)??null;
+    return {draftId:draft.id,assignmentId:assignment.id,recipientCount:db.prepare('SELECT count(*) n FROM assignment_recipients WHERE assignment_id=?').get(assignment.id).n,alreadyPublished:true,sampleRecipient:sample};
   }
   if(draft.status!=='draft')bad('invalid_state','草稿状态不允许发布');
   const roster=publicationRoster(db,classId),rec=recommendRecipients(db,actor.id,draft.id,{allowAnyOrdered:true});
@@ -29,6 +32,7 @@ export function directPublication(db,dispatcher,actor,classId,action,params){
   const probe=publicationPreview(db,actor.id,classId,{draftId:draft.id,recipients:[{studentId:roster[0].user_id,variantKey:rec.papers[0].variantKey,support:{hints:true}}]});
   if(!probe)bad('invalid_state','草稿冻结题目或判据无效');
   if(action==='inspect_publish'){
+    if(params.studentName!==undefined)bad('invalid_params','草稿尚未发布；精确收件查询请使用真实已发布作业');
     const offset=params.offset??0,limit=params.limit??100;
     if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>100)bad('invalid_params','名单分页参数无效');
     return {draftId:draft.id,title:draft.title,papers:rec.papers,rankable:rec.rankable,studentCount:roster.length,offset,hasMore:offset+limit<roster.length,
@@ -60,5 +64,5 @@ export function directPublication(db,dispatcher,actor,classId,action,params){
   // Existing transaction performs the real mutation, creates only this draft's
   // frozen assignment/recipient/notification rows, and rejects duplicate publish.
   const result=dispatcher.dispatch(actor,'homework_assign','publish',{draftId:draft.id,recipients:publicationRecipients(preview),dueAt:preview.dueAt??undefined},{classId});
-  return {...result,draftId:draft.id,insufficientEvidenceCount,variantCounts:Object.fromEntries([...choices].map(k=>[k,recipients.filter(r=>r.variantKey===k).length]))};
+  return {...result,draftId:draft.id,sampleRecipient:preview.recipients.length?{displayName:preview.recipients[0].displayName,variantKey:preview.recipients[0].variantKey}:null,insufficientEvidenceCount,variantCounts:Object.fromEntries([...choices].map(k=>[k,recipients.filter(r=>r.variantKey===k).length]))};
 }

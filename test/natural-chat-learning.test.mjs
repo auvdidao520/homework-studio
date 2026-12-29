@@ -261,3 +261,28 @@ test('direct publish defaults closed without explicit synthetic capability',asyn
  const receipt=await f.poll();assert.equal(JSON.parse(receipt.text).ok,false);await f.reply(receipt.id,'未发布');assert.deepEqual(f.count(['assignments','assignment_recipients','notifications']),baseline);
  assert.throws(()=>bridgeConfig({HS_VIKA_DIRECT_PUBLISH:'1'}),/requires/);
 });
+
+test('authorized Agent queries exact published recipients, paginated assignments and real submission/revision status',async t=>{
+ const f=await fixture(t,true,true),db=f.db,at=new Date().toISOString();
+ const made=await f.api('/api/teacher/drafts',f.auth,{classId:f.a.id,title:'new classroom receipt',unit:'unit',items:Array.from({length:8},(_,i)=>({prompt:'question '+i,itemType:'解答',difficulty:'基础'}))});
+ assert.equal(made.status,200);const draftId=made.data.draftId;
+ const call=(tool,action,params,classId=f.a.id)=>JSON.stringify({type:'homework.tool_call',version:1,tool,action,classId,params});
+ async function start(text){const sent=await f.send(text,null),e=await f.poll();assert.equal(e.id,sent.data.messageId);assert.match(e.text,/homework_check.submissions/);return e}
+ async function tool(e,tool,action,params,classId){const r=await f.reply(e.id,call(tool,action,params,classId));assert.equal(r.status,200);const next=await f.poll();assert.ok(next);return {next,data:JSON.parse(next.text)}}
+ let e=await start('发出去');const pub=await tool(e,'homework_assign','publish',{draftId});assert.equal(pub.data.ok,true,JSON.stringify(pub.data));const published=pub.data.result.assignmentId;assert.equal(pub.data.result.recipientCount,4);assert.ok(pub.data.result.sampleRecipient.displayName);assert.equal(pub.data.result.sampleRecipient.variantKey,'base');
+ const same=await tool(pub.next,'homework_check','submissions',{assignmentId:published,studentName:'低甲'});assert.equal(same.data.ok,true,JSON.stringify(same.data));assert.equal(same.data.result.students.length,1);assert.equal(same.data.result.students[0].displayName,'低甲');assert.equal(same.data.result.students[0].status,'not_submitted');assert.equal(same.data.result.students[0].variantKey,'base');assert.ok(!JSON.stringify(same.data).includes('studentId'));await f.reply(same.next.id,'真实查询完成');
+ const student=f.students[0];const item=db.prepare('SELECT id FROM assignment_items WHERE assignment_id=? ORDER BY ordinal LIMIT 1').get(published);
+ for(const [id,kind] of [['initial-real','initial'],['revision-real','revision']]){
+  db.prepare('INSERT INTO submissions(id,assignment_id,student_id,kind,received_at) VALUES(?,?,?,?,?)').run(id,published,student.id,kind,at);
+  db.prepare('INSERT INTO answers(id,submission_id,assignment_item_id,text,created_at) VALUES(?,?,?,?,?)').run(id+'-ans',id,item.id,'PRIVATE RAW ANSWER',at);
+  if(kind==='revision')db.prepare("INSERT INTO judgments(id,answer_id,source,verdict,created_at) VALUES(?,?,'teacher','correct',?)").run(id+'-j',id+'-ans',at);
+ }
+ const baseline=f.count(['assignments','assignment_recipients','submissions','judgments','notifications']);
+ e=await start('之前那份作业');let r=await tool(e,'homework_assign','list',{limit:1});assert.equal(r.data.ok,true);assert.equal(r.data.result.assignments[0].assignmentId,published);assert.equal(r.data.result.hasMore,true);
+ r=await tool(r.next,'homework_check','submissions',{draftId,limit:2});assert.equal(r.data.ok,true);assert.equal(r.data.result.students.length,2);assert.equal(r.data.result.hasMore,true);assert.equal(r.data.result.recipientCount,4);
+ r=await tool(r.next,'homework_check','submissions',{studentName:'低甲'});assert.equal(r.data.ok,true);const row=r.data.result.students[0];assert.equal(row.displayName,'低甲');assert.equal(row.status,'received');assert.equal(row.rounds,2);assert.equal(row.revisionCount,1);assert.equal(row.judgedCount,1);assert.ok(!JSON.stringify(r.data).includes('PRIVATE RAW ANSWER'));
+ await f.reply(r.next.id,'已查实');assert.deepEqual(f.count(['assignments','assignment_recipients','submissions','judgments','notifications']),baseline);
+ e=await start('查询');r=await tool(e,'homework_check','submissions',{assignmentId:published},f.b.id);assert.equal(r.data.ok,false);await f.reply(r.next.id,'不能跨班查询');assert.deepEqual(f.count(['assignments','assignment_recipients','submissions','judgments','notifications']),baseline);
+ e=await start('查未收到的同学');r=await tool(e,'homework_check','submissions',{assignmentId:published,studentName:'外班不可见'});assert.equal(r.data.ok,true);assert.equal(r.data.result.queryStatus,'not_found');assert.equal(r.data.result.students.length,0);await f.reply(r.next.id,'未找到');
+ e=await start('查看原发布');r=await tool(e,'homework_assign','inspect_publish',{draftId,limit:1});assert.equal(r.data.ok,true);assert.equal(r.data.result.assignmentId,published);assert.equal(r.data.result.students.length,1);await f.reply(r.next.id,'已查');
+});

@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 // Shared read-only lifecycle classification, including migration-safe fallback
 // for old/manual records. All timestamps are integer milliseconds.
 export const DELIVERY_WINDOW_MS=5*60*1000;
@@ -34,4 +35,17 @@ export function queueLimits(cfg={}){
   if(!Number.isSafeInteger(queueCapacity)||queueCapacity<1||queueCapacity>200)
     throw Error('Invalid Vika queue capacity; expected 1–200 outstanding roots');
   return {queueWaitMs,queueCapacity};
+}
+
+// Local cancellation prohibits further event delivery and business execution,
+// but is not evidence that an already-delivered Core has stopped. Caller owns transaction.
+export function stopLocally(db,row,at,text){
+  if(row.reply!==null||row.local_stop_at!==null)return false;
+  const life=jobLifecycle(row,at);
+  const terminal=terminalState(life.state)?life.state:life.firstDeliveredAt===null?'never_started':null;
+  db.prepare('UPDATE vika_jobs SET local_stop_at=?,terminal_state=COALESCE(terminal_state,?),terminal_at=COALESCE(terminal_at,?) WHERE id=?')
+    .run(at,terminal,terminal?(terminalState(life.state)?life.deadline:at):null,row.id);
+  db.prepare('INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES(?,?,?,?,?)')
+    .run(randomUUID(),row.conversation_id,'assistant',text,new Date(at).toISOString());
+  return true;
 }

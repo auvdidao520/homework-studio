@@ -9,7 +9,7 @@ import {publicationPreview,publicationRecipients} from './publication.mjs';
 import { TOOL_DEFINITIONS } from './tools/definitions.mjs';
 import {proposalRequest,revisionStillCurrent,parseRevisionResponse} from './ai-proposals.mjs';
 import {parseA2UIReply,requestA2UI} from './a2ui.mjs';
-import {jobLifecycle,terminalState,firstDeliveredAt,queueLimits} from './vika-lifecycle.mjs';
+import {jobLifecycle,terminalState,firstDeliveredAt,queueLimits,stopLocally} from './vika-lifecycle.mjs';
 export {DELIVERY_WINDOW_MS,DEFAULT_QUEUE_WAIT_MS,DEFAULT_QUEUE_CAPACITY} from './vika-lifecycle.mjs';
 
 export function bridgeConfig(env) {
@@ -129,6 +129,12 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       .run(at+60000,first,row.id);
     return first;
   }
+  function stopDelivery(row,text,extra=null){
+    db.exec('BEGIN IMMEDIATE');
+    try{ stopLocally(db,row,now(),text);if(extra)extra();db.exec('COMMIT'); }
+    catch(e){db.exec('ROLLBACK');throw e;}
+    return [200,{event:null}];
+  }
   function finish(row,eventId,key,text,input=text,extra=null) {
     const rid=randomUUID();
     db.exec('BEGIN IMMEDIATE');
@@ -189,12 +195,13 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
         if(!next||!scope(next.row.teacher_id,next.row.class_id))return [200,{event:null}];
         const row=rootFor(next.row.id);
         if(!row)return [200,{event:null}];
+        if(row.local_stop_at!==null)return [200,{event:null}];
         const special=proposalRequest(db,row.id);
         if(special){
           if(special.kind!=='revision'||!canRevision(row.teacher_id,row.class_id)||special.state!=='queued'||!revisionStillCurrent(db,special)){
-            finish(row,row.id,'disabled:'+row.id,'工作台：修订请求已取消、配置已关闭或原稿已变化；未执行。','',()=>{
+            return stopDelivery(row,'工作台：修订已取消或失效，不再应用结果；若已投递，仍待 Core 回执或原截止时间。',()=>{
               db.prepare("UPDATE ai_proposal_requests SET state='failed' WHERE job_id=? AND state='queued'").run(row.id);
-            });return [200,{event:null}];
+            });
           }
           if(row.lease_until>lastPoll)return [200,{event:null}];
           const first=claimRoot(row,lastPoll);
@@ -207,8 +214,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
           return [200,{event:null}];
         }
         if(latest && !cfg.autoDraft) {
-          finish(row,latest.event_id,'disabled:'+latest.event_id,'工作台：已停用自动流程，不再发送工具结果；请检查作业看板。');
-          return [200,{event:null}];
+          return stopDelivery(row,'工作台：自动流程已停用，不再投递工具结果；仍待 Core 回执或原截止时间。');
         }
         if(latest) {
           if(latest.lease_until>lastPoll) return [200,{event:null}];
@@ -240,6 +246,11 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
         ? [200,{message_id:row.reply_id}] : [409,{error:'回执不一致'}];
       const life=jobLifecycle(row,now());persistExpiration(row,life);
       const late=terminalState(life.state);
+      if(row.local_stop_at!==null){
+        const expected=stepsFor(row.id).at(-1)?.result_id??row.id;
+        if(id!==expected)return [409,{error:'Invalid stopped event'}];
+        return finish(row,id,key,'工作台：已收到停止任务的回执，未应用内容或执行新工具。',text);
+      }
       const special=proposalRequest(db,row.id);
       if(special) {
         if(id!==row.id)return [409,{error:'提案请求标识无效'}];

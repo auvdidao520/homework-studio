@@ -126,7 +126,7 @@ test('model cannot edit unselected rows, change tier/goal, publish, or revive di
   }
   const q=await fx.request(),event=(await fx.poll()).event,input=JSON.parse(event.text);
   assert.equal((await fx.call('/api/teacher/revision-proposals/'+q.proposalId+'/discard',fx.auth,{})).state,'discarded');
-  assert.equal((await fx.reply(event,response(input,[{itemId:fx.rows[0].id,prompt:'late'}]))).http,409);
+  assert.equal((await fx.reply(event,response(input,[{itemId:fx.rows[0].id,prompt:'late'}]))).http,200);
   assert.equal(fx.checked(),0);
 });
 test('teacher edit after model proposal invalidates confirmation and preserves manual change',async(t)=>{

@@ -10,6 +10,7 @@ import {checkHandlers} from '../src/check.mjs';
 import {createAppServer} from '../src/server.mjs';
 import {createBridge,bridgeConfig,DELIVERY_WINDOW_MS,DEFAULT_QUEUE_WAIT_MS,DEFAULT_QUEUE_CAPACITY} from '../src/vika.mjs';
 import {proposal} from '../src/vika.mjs';
+import {createRevisionRequest,discardRevisionProposal} from '../src/ai-proposals.mjs';
 
 const token='synthetic-vika-lifecycle-test-only-12345';
 const tool=(tool,action,params)=>JSON.stringify({type:'homework.tool_call',version:1,tool,action,params});
@@ -42,7 +43,7 @@ function timeline(f,{at=Date.now(),cfg=f.cfg}={}){
      bridge.queue(id);db.exec('COMMIT');
    }catch(error){db.exec('ROLLBACK');throw error;}
  }
- return {enqueue,poll:()=>bridge.handle('poll',{})[1].event,reply:(event,text,key='key-'+event.id)=>bridge.handle('reply',{id:event.id,key,text}),
+ return {requestRevision:(draft,item)=>createRevisionRequest(db,bridge,owner,f.a.id,draft,{revision:0,itemIds:[item],intent:'synthetic selected revision',consent:true}),enqueue,poll:()=>bridge.handle('poll',{})[1].event,reply:(event,text,key='key-'+event.id)=>bridge.handle('reply',{id:event.id,key,text}),
    row:id=>db.prepare('SELECT * FROM vika_jobs WHERE id=?').get(id),
    delivery:cls=>bridge.delivery(conv(cls)),set:v=>{clock=v;},advance:ms=>{clock+=ms;},now:()=>clock,
    restart:(override=cfg)=>{bridge=createBridge(db,override,{now:()=>clock,dispatcher:f.dispatcher});},conv};
@@ -183,6 +184,7 @@ test('migration14 retains original 5 minute old deadlines, preserves completed l
  const snapshot=db.prepare("SELECT id,lease_until,reply_id,reply,delivery_key,applied,reply_event_id,reply_input FROM vika_jobs WHERE id='old-finished'").get();
  migrate(db);migrate(db);
  const row=id=>db.prepare('SELECT * FROM vika_jobs WHERE id=?').get(id);
+ assert.equal(row('old-finished').local_stop_at,null);assert.equal(row('old-active').local_stop_at,null);
  assert.deepEqual(db.prepare("SELECT id,lease_until,reply_id,reply,delivery_key,applied,reply_event_id,reply_input FROM vika_jobs WHERE id='old-finished'").get(),snapshot);
  assert.equal(row('old-finished').first_delivered_at,null);assert.equal(row('old-finished').queue_expires_at,null);assert.equal(row('old-finished').terminal_state,null);assert.equal(row('old-finished').legacy_deadline_at,null);
  assert.ok(row('old-active').first_delivered_at<=now-4*minute&&row('old-active').first_delivered_at>=now-4*minute-1);
@@ -335,4 +337,68 @@ test('revision proposal uses queue/first-delivery clock; late revision and A2UI 
  assert.match(m.content,/迟到回复.*Late fallback only/s);
  assert.equal(m.a2ui,undefined);assert.equal(m.proposal,null);
  assert.equal(db.prepare('SELECT terminal_state FROM vika_jobs WHERE id=?').get(uiEvent.id).terminal_state,'outcome_unknown');
+});
+
+function revisionFixture(f){
+ const draft=f.dispatcher.dispatch(f.owner,'homework_build','save_draft',{title:'Unpublished synthetic cancellation',unit:'Synthetic unit',items:Array.from({length:8},(_,i)=>({prompt:'Q'+i,itemType:'简答',difficulty:'基础'}))},{classId:f.a.id}).draftId;
+ const item=f.db.prepare('SELECT id FROM draft_items WHERE draft_id=? ORDER BY ordinal').get(draft).id;
+ return {draft,item};
+}
+test('teacher discard after delivery retains fence; safe actual reply releases it; queued discard never executes',t=>{
+ const f=fixture();t.after(()=>f.db.close());
+ const cfg={...f.cfg,revisionProposals:true,proposalScope:'synthetic-demo'},q=timeline(f,{cfg});
+ const {draft,item}=revisionFixture(f);
+ const a=q.requestRevision(draft,item).proposalId;const event=q.poll();assert.equal(event.id,a);
+ q.enqueue('B',f.b);
+ discardRevisionProposal(f.db,f.owner,a);discardRevisionProposal(f.db,f.owner,a);
+ assert.ok(q.row(a).local_stop_at!==null);assert.equal(q.row(a).reply,null);
+ q.restart(cfg);q.advance(minute);assert.equal(q.poll(),null);
+ const raw='never display discarded private model content';
+ const response=q.reply(event,raw);assert.equal(response[0],200);assert.deepEqual(q.reply(event,raw),response);
+ assert.notEqual(q.row(a).reply,raw);assert.equal(q.poll().id,'B');
+ assert.equal(f.db.prepare('SELECT state FROM ai_proposal_requests WHERE job_id=?').get(a).state,'discarded');
+ assert.equal(f.db.prepare('SELECT revision FROM drafts WHERE id=?').get(draft).revision,0);
+ q.reply({id:'B'},'done');
+ const c=q.requestRevision(draft,item).proposalId;
+ discardRevisionProposal(f.db,f.owner,c);q.enqueue('D',f.b);
+ assert.equal(q.row(c).terminal_state,'never_started');assert.equal(q.poll().id,'D');
+});
+test('delivered revision disabled keeps fence through original deadline and cannot re-enable',t=>{
+ const f=fixture();t.after(()=>f.db.close());
+ const cfg={...f.cfg,revisionProposals:true,proposalScope:'synthetic-demo'},q=timeline(f,{cfg});
+ const {draft,item}=revisionFixture(f);
+ const a=q.requestRevision(draft,item).proposalId;const event=q.poll();assert.equal(event.id,a);
+ q.enqueue('B',f.b);q.restart({...cfg,revisionProposals:false});q.advance(minute);
+ assert.equal(q.poll(),null);assert.notEqual(q.row(a).local_stop_at,null);
+ assert.equal(q.row(a).reply,null);q.restart(cfg);assert.equal(q.poll(),null);
+ q.set(event.at+DELIVERY_WINDOW_MS);assert.equal(q.poll().id,'B');
+ assert.equal(q.row(a).terminal_state,'outcome_unknown');
+ assert.equal(q.reply(event,'old proposal body')[0],200);
+ assert.equal(f.db.prepare('SELECT state FROM ai_proposal_requests WHERE job_id=?').get(a).state,'failed');
+});
+test('delivered continuation disabled keeps root fenced; no redispatch; original valid reply safely closes',t=>{
+ const f=fixture();t.after(()=>f.db.close());
+ const q=timeline(f);q.enqueue('A',f.a);const event=q.poll();
+ assert.equal(q.reply(event,tool('homework_check','review_summary',{assignmentId:f.assignments[f.a.id]}))[0],200);
+ const step=q.poll();assert.equal(step.toolResult,true);
+ q.enqueue('B',f.b);q.restart({...f.cfg,autoDraft:false});q.advance(minute);
+ assert.equal(q.poll(),null);assert.equal(q.row('A').reply,null);assert.notEqual(q.row('A').local_stop_at,null);
+ q.restart(f.cfg);assert.equal(q.poll(),null);
+ const next=tool('homework_check','review_summary',{assignmentId:f.assignments[f.a.id]});
+ const accepted=q.reply(step,next);assert.equal(accepted[0],200);assert.deepEqual(q.reply(step,next),accepted);
+ assert.equal(f.db.prepare("SELECT count(*) n FROM vika_tool_steps WHERE job_id='A'").get().n,1);
+ assert.equal(q.poll().id,'B');
+});
+
+test('delivered revision becomes stale; stopped root without reply fences until its unchanged deadline',t=>{
+ const f=fixture();t.after(()=>f.db.close());
+ const cfg={...f.cfg,revisionProposals:true,proposalScope:'synthetic-demo'},q=timeline(f,{cfg});
+ const {draft,item}=revisionFixture(f);
+ const a=q.requestRevision(draft,item).proposalId;const event=q.poll();
+ f.db.prepare('UPDATE drafts SET revision=revision+1 WHERE id=?').run(draft);
+ q.enqueue('B',f.b);assert.equal(q.poll(),null);
+ assert.notEqual(q.row(a).local_stop_at,null);assert.equal(q.row(a).reply,null);
+ q.set(event.at+DELIVERY_WINDOW_MS-1);assert.equal(q.poll(),null);
+ q.advance(1);assert.equal(q.poll().id,'B');assert.equal(q.row(a).terminal_state,'outcome_unknown');
+ assert.equal(f.db.prepare('SELECT revision FROM drafts WHERE id=?').get(draft).revision,1);
 });

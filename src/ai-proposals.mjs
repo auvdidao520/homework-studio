@@ -4,7 +4,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {isClassTeacher} from './accounts.mjs';
 import {validateItems} from './build.mjs';
 import {ToolError} from './tools/dispatch.mjs';
-import {jobLifecycle,terminalState} from './vika-lifecycle.mjs';
+import {jobLifecycle,terminalState,stopLocally} from './vika-lifecycle.mjs';
 
 const fail=(code,message)=>{throw new ToolError(code,message);};
 const own=(value,keys)=>value!==null&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).every(k=>keys.includes(k));
@@ -155,12 +155,8 @@ export function discardRevisionProposal(db,user,id){
     if(!p||p.kind!=='revision'||p.teacher_id!==user.id||!isClassTeacher(db,p.class_id,user.id))fail('forbidden','无权操作提案');
     if(!['queued','pending','discarded'].includes(p.state))fail('invalid_state','该提案已经结束');
     db.prepare("UPDATE ai_proposal_requests SET state='discarded' WHERE job_id=? AND state IN ('queued','pending')").run(id);
-    const root=db.prepare("SELECT j.reply,m.conversation_id FROM vika_jobs j JOIN messages m ON m.id=j.id WHERE j.id=?").get(id);
-    if(root?.reply===null){
-      const messageId=randomUUID(),content='教师已放弃该修订请求；未修改草稿。';
-      db.prepare("INSERT INTO messages(id,conversation_id,role,content,created_at) VALUES(?,?,'assistant',?,?)").run(messageId,root.conversation_id,content,time());
-      db.prepare('UPDATE vika_jobs SET reply=?,reply_id=?,reply_event_id=?,reply_input=?,delivery_key=? WHERE id=? AND reply IS NULL').run(content,messageId,id,'','discard:'+id,id);
-    }
+    const root=db.prepare("SELECT j.*,m.conversation_id,m.created_at FROM vika_jobs j JOIN messages m ON m.id=j.id WHERE j.id=?").get(id);
+    if(root)stopLocally(db,root,Date.now(),'教师已放弃本次修订，不再应用结果；若已投递，仍待 Core 回执或原截止时间。');
     db.exec('COMMIT');return {id,state:'discarded'};
   }catch(e){db.exec('ROLLBACK');throw e;}
 }

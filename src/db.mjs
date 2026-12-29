@@ -310,6 +310,7 @@ export const MIGRATIONS = [
     ALTER TABLE vika_jobs ADD COLUMN terminal_state TEXT CHECK(terminal_state IN ('never_started','outcome_unknown'));
     ALTER TABLE vika_jobs ADD COLUMN terminal_at INTEGER;
     ALTER TABLE vika_jobs ADD COLUMN legacy_deadline_at INTEGER;
+    ALTER TABLE vika_jobs ADD COLUMN local_stop_at INTEGER;
     -- Legacy unreplied jobs consumed the old 5-minute budget from creation.
     -- An old unclaimed job can be picked up only within its remaining old
     -- budget; first actual delivery is still real, but cannot extend it.

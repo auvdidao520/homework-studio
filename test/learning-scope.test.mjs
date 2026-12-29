@@ -1,3 +1,4 @@
+import {evaluateMastery} from '../src/classroom-mastery.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openDb} from '../src/db.mjs';
@@ -65,4 +66,36 @@ test('bulk learning uses constant statement count and preserves goal filtering, 
   assert.deepEqual(learningForClass(wrapped,scoped),expected);
   assert.equal(counts.prepare,3);
   assert.deepEqual(learningForClass(db,{...scoped,goalId:'missing'}).map(s=>s.goals),[[],[]]);
+});
+
+test('bulk matches independent old scoped-row oracle on tied submissions, goal gaps and verdict edge cases',t=>{
+  const {db,teacherA,student,a,add}=fixture(t);
+  add('a-correct',teacherA,a,student,'基础',0);
+  add('a-no-goal',teacherA,a,student,'基础',0);
+  add('a-partial',teacherA,a,student,'中等',0,'initial','partial');
+  add('a-blank',teacherA,a,student,'基础',0);
+  add('a-auto-only',teacherA,a,student,'中等',0,'initial',null);
+  add('a-revision',teacherA,a,student,'困难',1,'revision','correct');
+  const tied=new Date(Date.now()-60000).toISOString();
+  db.prepare("UPDATE submissions SET received_at=? WHERE kind='initial'").run(tied);
+  db.prepare("UPDATE assignment_items SET goal_id=NULL WHERE id='a-no-goali'").run();
+  db.prepare("UPDATE answers SET text=' ' WHERE id='a-blankan'").run();
+  const later=new Date(Date.now()-1000).toISOString();
+  // Teacher verdict remains effective even with a later auto verdict.
+  db.prepare("INSERT INTO judgments(id,answer_id,source,verdict,created_at,superseded) VALUES('late-auto','a-correctan','auto','wrong',?,1)").run(later);
+  // Legacy learning selection intentionally did not filter superseded auto;
+  // preserve that behavior in the optimization instead of silently changing scores.
+  db.prepare("INSERT INTO judgments(id,answer_id,source,verdict,created_at,superseded) VALUES('old-auto','a-auto-onlyan','auto','wrong',?,0)").run(tied);
+  db.prepare("INSERT INTO judgments(id,answer_id,source,verdict,created_at,superseded) VALUES('new-auto','a-auto-onlyan','auto','correct',?,1)").run(later);
+  const scope={teacherId:teacherA.id,classId:a.id,goalId:'g'};
+  // Independent pre-bulk 4dfd39e algorithm: scope initial submissions, sequence
+  // all before filtering a goal, then read effective legacy verdict by answer.
+  const seq=new Map(db.prepare("SELECT s.id FROM submissions s JOIN assignments a ON a.id=s.assignment_id WHERE s.student_id=? AND s.kind='initial' AND a.teacher_id=? AND a.class_id=? ORDER BY s.received_at,s.rowid").all(student.id,teacherA.id,a.id).map((r,i)=>[r.id,i+1]));
+  const raw=db.prepare(`SELECT an.id AS answer_id,an.text,an.submission_id,s.assignment_id,s.received_at,ai.id AS item_id,ai.prompt,ai.difficulty,ai.exam_method,ai.ordinal,a.title FROM answers an JOIN submissions s ON s.id=an.submission_id JOIN assignments a ON a.id=s.assignment_id JOIN assignment_items ai ON ai.id=an.assignment_item_id WHERE s.student_id=? AND s.kind='initial' AND ai.goal_id=? AND a.teacher_id=? AND a.class_id=? ORDER BY s.received_at,ai.ordinal`).all(student.id,'g',teacherA.id,a.id);
+  const diff={基础:'easy',中等:'medium',困难:'hard'},verdicts={correct:'met',wrong:'gap'};
+  const rows=raw.map(r=>({difficulty:diff[r.difficulty]??'',family:r.exam_method??'',round:1,original:r.text,result:verdicts[db.prepare("SELECT verdict FROM judgments WHERE answer_id=? ORDER BY (source='teacher') DESC,created_at DESC,rowid DESC LIMIT 1").get(r.answer_id)?.verdict]??'unjudged',item_key:r.item_id,prompt:r.prompt,assignment_id:r.assignment_id,submission_id:seq.get(r.submission_id)??0,position:r.ordinal,submitted_at:r.received_at,title:r.title,firstIssue:null}));
+  assert.deepEqual(collectGoalRows(db,student.id,'g',scope),rows);
+  assert.deepEqual(rows.map(r=>r.submission_id),[1,3,4,5]);
+  const expected=evaluateMastery(rows);
+  assert.deepEqual(learningForClass(db,scope)[0].goals[0],{goalId:'g',goalName:'Goal shared',unit:'unit',score:expected.score,state:expected.state,stage:expected.stage,stability:expected.stability,audit:expected.audit});
 });

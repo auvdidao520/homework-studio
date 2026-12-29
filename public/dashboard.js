@@ -5,7 +5,8 @@ const VERDICT_TEXT = { correct: '达到要求', wrong: '未达到', partial: '�
 let classId = '';
 let currentAssignment = null;
 let nameByStudent = new Map();
-let loadEpoch=0, drawerEpoch=0;
+let loadEpoch=0, drawerEpoch=0, drawerTarget=null;
+const gradingEdits=new Map();
 let reviewRows=[],priorityRows=[],matrixRows=[],matrixGoalIds=new Map(),reviewPage=1,priorityPage=1,matrixPage=1;
 function resetRosterPages(){reviewPage=priorityPage=matrixPage=1;reviewRows=[];priorityRows=[];matrixRows=[];$('reviewQuery').value='';$('reviewFilter').value='all';for(const id of ['studentReviewPager','priorityPager','matrixPager']){$(id).hidden=true;$(id).innerHTML='';}}
 
@@ -67,7 +68,7 @@ async function boot() {
 
 async function loadAssignments(requestedAssignment=null) {
   const requestedClass=classId,epoch=++loadEpoch;
-  ++drawerEpoch;
+  ++drawerEpoch;drawerTarget=null;
   currentAssignment=null;
   setDashboardAvailable(false);
   resetRosterPages();
@@ -106,7 +107,7 @@ function renderSummaryStrip(summary,pct,pendingTotal){
 async function load(assignmentId,{preserveDrawer=false}={}) {
   const epoch=++loadEpoch, intendedClass=classId,previous=currentAssignment;
   if(!preserveDrawer){
-    ++drawerEpoch;currentAssignment=null;$('exportBtn').disabled=true;$('boardWrap').hidden=false;
+    ++drawerEpoch;drawerTarget=null;currentAssignment=null;$('exportBtn').disabled=true;$('boardWrap').hidden=false;
     document.body.classList.remove('drawer-open');$('drawerBody').innerHTML='';
     $('statRow').innerHTML='';$('studentReviewList').innerHTML='';$('priorityList').innerHTML='';$('pendingList').innerHTML='';$('matrixWrap').innerHTML='';$('itemList').innerHTML='';
     setDashboardAvailable(false,'<div class="empty">正在加载作业…</div>');
@@ -292,9 +293,23 @@ function appendPastRounds(card,rounds,current) {
   }
   card.appendChild(details);
 }
+const sameDrawer=target=>!!drawerTarget&&drawerTarget.classId===target.classId&&drawerTarget.assignmentId===target.assignmentId&&drawerTarget.studentId===target.studentId;
+const gradingKey=(target,answerId)=>JSON.stringify([target.classId,target.assignmentId,target.studentId,answerId]);
+async function postJudgment(path,body){
+  const res=await fetch(path,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${hsToken()}`},body:JSON.stringify(body)});
+  const data=await res.json().catch(()=>({}));
+  if(!res.ok){const e=new Error(data.error||'请求失败 '+res.status);e.status=res.status;throw e;}
+  return data;
+}
+async function refreshGrading(target,refreshBoard=true){
+  if(classId!==target.classId||currentAssignment!==target.assignmentId)return;
+  if(refreshBoard)try{await load(target.assignmentId,{preserveDrawer:true});}catch(e){hsToast('判分已提交，但看板刷新失败，请重新查看。');}
+  if(sameDrawer(target)&&classId===target.classId&&currentAssignment===target.assignmentId)await openStudent(target.studentId);
+}
 async function openStudent(studentId) {
   if(!currentAssignment)return;
   const epoch=++drawerEpoch, intendedClass=classId, intendedAssignment=currentAssignment;
+  const target={classId:intendedClass,assignmentId:intendedAssignment,studentId};drawerTarget=target;
   const name = nameByStudent.get(studentId) || '学生';
   $('drawerName').textContent = name;
   $('drawerAvatar').textContent = name.slice(0, 1);
@@ -335,33 +350,55 @@ async function openStudent(studentId) {
           row.style.cssText = 'display:flex;gap:8px;margin-top:10px;flex-wrap:wrap';
           const sel = document.createElement('select');
           sel.innerHTML = '<option value="correct">正确</option><option value="partial">部分正确</option><option value="wrong">错误</option><option value="unjudgeable">暂无法判断</option>';
-          sel.value = last.judgment?.verdict || 'correct';
+          const judgmentId=last.judgment?.id??null;
+          const key=gradingKey(target,last.answerId);
+          let state=gradingEdits.get(key);
+          if(!state||(!state.dirty&&!state.pending&&!state.conflict)){
+            state={verdict:last.judgment?.verdict||'correct',reason:'',expectedJudgmentId:judgmentId,dirty:false,pending:false,conflict:false,needsRefresh:false};
+          }else if(!state.pending){
+            if(state.expectedJudgmentId!==judgmentId)state.conflict=true;
+            state.needsRefresh=false;
+          }
+          const isFirstJudge=!last.judgment;
           const inp = document.createElement('input');
-          // 未判作答是首次手判（I-27），已判作答才是改判：入口与文案分开
-          const isFirstJudge = !last.judgment;
-          inp.placeholder = isFirstJudge ? '判分说明（非正确结论必填）' : '改判原因';
-          inp.style.flex = '1';
-          inp.style.minWidth = '120px';
-          const btn = document.createElement('button');
-          btn.className = 'secondary';
-          btn.textContent = isFirstJudge ? '手判' : '改判';
-          btn.onclick = async () => {
-            if(epoch!==drawerEpoch||classId!==intendedClass||currentAssignment!==intendedAssignment||btn.disabled)return;
-            btn.disabled = true;
-            try {
-              const path = isFirstJudge ? '/api/teacher/judge' : '/api/teacher/correct';
-              const body = isFirstJudge
-                ? { answerId: last.answerId, verdict: sel.value, cause: inp.value.trim() }
-                : { answerId: last.answerId, verdict: sel.value, reason: inp.value.trim() };
-              await hsApi(path, { method: 'POST', body: JSON.stringify(body) });
-              hsToast(isFirstJudge ? '已手判' : '已改判');
-              if(classId===intendedClass&&currentAssignment===intendedAssignment) {
-                await load(intendedAssignment,{preserveDrawer:true});
-                if(epoch===drawerEpoch&&classId===intendedClass&&currentAssignment===intendedAssignment) openStudent(studentId);
-              }
-            } catch (e) { hsToast(`${isFirstJudge ? '手判' : '改判'}失败：${e.message}`); btn.disabled = false; }
+          inp.placeholder=isFirstJudge?'判分说明（非正确结论必填）':'改判原因';
+          inp.style.flex='1';inp.style.minWidth='120px';
+          const btn=document.createElement('button');btn.className='secondary';
+          const note=document.createElement('div');note.className='muted';note.setAttribute('role','status');
+          row.setAttribute('data-answer-id',last.answerId);
+          function reflect(){
+            sel.value=state.verdict;inp.value=state.reason;
+            sel.disabled=inp.disabled=state.pending;btn.disabled=state.pending||state.needsRefresh;
+            btn.textContent=state.pending?'保存中…':state.conflict?'核对后采用当前判定':isFirstJudge?'手判':'改判';
+            note.textContent=state.conflict?'当前判定已变化，原输入已保留。请核对上方判定，确认新基线后再提交。':state.pending?'等待服务器确认':'';
+            note.hidden=!note.textContent;
+          }
+          function keep(){if(state.pending)return;state.verdict=sel.value;state.reason=inp.value;state.dirty=true;gradingEdits.set(key,state);}
+          sel.onchange=keep;inp.oninput=inp.onchange=keep;
+          reflect();
+          btn.onclick=async()=>{
+            if(epoch!==drawerEpoch||!sameDrawer(target)||classId!==target.classId||currentAssignment!==target.assignmentId||btn.disabled||state.pending)return;
+            keep();
+            if(state.conflict){
+              // This click only re-anchors the visible draft to the newly read
+              // judgment. A subsequent explicit click is required to write.
+              state.expectedJudgmentId=judgmentId;state.conflict=false;state.needsRefresh=false;reflect();return;
+            }
+            state.pending=true;reflect();
+            const path=isFirstJudge?'/api/teacher/judge':'/api/teacher/correct';
+            const body={answerId:last.answerId,classId:target.classId,verdict:state.verdict,expectedJudgmentId:state.expectedJudgmentId,[isFirstJudge?'cause':'reason']:state.reason.trim()};
+            try{
+              await postJudgment(path,body);
+              if(gradingEdits.get(key)===state)gradingEdits.delete(key);
+              hsToast(isFirstJudge?'已手判':'已改判');
+              await refreshGrading(target);
+            }catch(e){
+              state.pending=false;
+              if(e.status===409){state.conflict=true;state.needsRefresh=true;gradingEdits.set(key,state);hsToast('判定已变更，原输入已保留，请重新核对。');if(epoch===drawerEpoch)reflect();await refreshGrading(target,false);}
+              else{hsToast((isFirstJudge?'手判':'改判')+'失败：'+e.message);if(epoch===drawerEpoch)reflect();else if(sameDrawer(target))await refreshGrading(target,false);}
+            }
           };
-          row.append(sel, inp, btn);
+          row.append(sel,inp,btn,note);
           card.appendChild(row);
         }
         appendPastRounds(card,item.rounds,last);
@@ -390,7 +427,7 @@ $('exportBtn').onclick = async () => {
     URL.revokeObjectURL(a.href);
   } catch (e) { hsToast(`导出失败：${e.message}`); }
 };
-$('drawerClose').onclick = () => {++drawerEpoch;document.body.classList.remove('drawer-open');};
-$('drawerVeil').onclick = () => {++drawerEpoch;document.body.classList.remove('drawer-open');};
+$('drawerClose').onclick = () => {++drawerEpoch;drawerTarget=null;document.body.classList.remove('drawer-open');};
+$('drawerVeil').onclick = () => {++drawerEpoch;drawerTarget=null;document.body.classList.remove('drawer-open');};
 
 boot();

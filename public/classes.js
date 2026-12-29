@@ -3,7 +3,8 @@
 const $ = (id) => document.getElementById(id);
 let classes = [];
 let selectedId = null,detailEpoch=0,classPage=1,studentPage=1;
-let lastStudentClass=null,createBusy=false,importBusy=false,importClassId=null;
+let lastStudentClass=null,studentLoadState='idle',createBusy=false,importBusy=false,importClassId=null;
+let resetAttempt=null,resetInFlight=null;
 
 async function boot() {
   const shell = await hsInitShell('classes');
@@ -15,13 +16,13 @@ async function boot() {
 
 function switchClassTab(tab,focus=false){
   for(const [key,on] of [['Class',tab==='class'],['Student',tab==='student']]){const button=$('classTab'+key),panel=$('classPanel'+key);button.setAttribute('aria-selected',String(on));button.tabIndex=on?0:-1;panel.hidden=!on;if(on&&focus)button.focus();}
-  if(tab==='student'&&selectedId&&lastStudentClass!==selectedId)openDetail(selectedId);
+  if(tab==='student'&&selectedId)ensureDetail(selectedId);
 }
 function chooseClass(id,go=true){
   if(!classes.some(c=>c.id===id))return;
   selectedId=id;$('studentClassSelect').value=id;$('importOpen').disabled=false;renderList();
   if(go)switchClassTab('student',true);
-  if(lastStudentClass!==id)openDetail(id);
+  ensureDetail(id);
 }
 async function loadClasses(){
   const data=await hsApi('/api/teacher/classes');classes=data.classes||[];
@@ -29,7 +30,7 @@ async function loadClasses(){
   if(selectedId){const i=classes.findIndex(c=>c.id===selectedId);classPage=Math.floor(i/10)+1;}
   $('classTotal').textContent=classes.length+' 个班级';$('studentClassSelect').innerHTML='<option value="">请选择班级</option>'+classes.map(c=>'<option value="'+hsEsc(c.id)+'">'+hsEsc(c.name)+'</option>').join('');
   $('studentClassSelect').value=selectedId||'';$('importOpen').disabled=!selectedId;renderList();
-  if(selectedId)openDetail(selectedId);
+  if(selectedId)openDetail(selectedId);else{lastStudentClass=null;studentLoadState='idle';resetAttempt=null;++detailEpoch;$('studentTotal').textContent='';$('detail').innerHTML='<div class="empty"><div class="big">选择班级查看学生</div></div>';}
 }
 function renderList(){
   const list=$('classList');list.innerHTML='';
@@ -67,11 +68,14 @@ function initClassDialogs(){
     try{const {created}=await hsApi('/api/teacher/classes/'+encodeURIComponent(target)+'/students/import',{method:'POST',body:JSON.stringify({students:parsed})});hsToast('已导入 '+created.length+' 名学生');importBusy=false;closeImport();if(selectedId===target)await openDetail(target);}
     catch(e){msg.textContent='导入失败：'+e.message;}finally{importBusy=false;$('importBtn').disabled=false;}
   };
-  $('studentClassSelect').onchange=()=>{const id=$('studentClassSelect').value;if(id)chooseClass(id,false);else{selectedId=null;lastStudentClass=null;++detailEpoch;$('importOpen').disabled=true;$('studentTotal').textContent='';$('detail').innerHTML='<div class="empty"><div class="big">选择班级查看学生</div></div>';renderList();}};
+  $('studentClassSelect').onchange=()=>{const id=$('studentClassSelect').value;if(id)chooseClass(id,false);else{selectedId=null;lastStudentClass=null;studentLoadState='idle';resetAttempt=null;++detailEpoch;$('importOpen').disabled=true;$('studentTotal').textContent='';$('detail').innerHTML='<div class="empty"><div class="big">选择班级查看学生</div></div>';renderList();}};
   for(const [key,tab] of [['Class','class'],['Student','student']]){const button=$('classTab'+key);button.onclick=()=>switchClassTab(tab);button.onkeydown=e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();switchClassTab(e.key==='Home'?'class':e.key==='End'?'student':tab==='class'?'student':'class',true);}};}
 }
+function ensureDetail(classId){if(lastStudentClass!==classId||studentLoadState==='idle'||studentLoadState==='error')void openDetail(classId);}
+function syncResetButtons(){for(const btn of $('detail').querySelectorAll('[data-reset]'))btn.disabled=!!resetInFlight;}
 async function openDetail(classId) {
   if(lastStudentClass!==classId){studentPage=1;lastStudentClass=classId;}
+  studentLoadState='loading';resetAttempt=null;
   const epoch=++detailEpoch;
   const cls = classes.find((c) => c.id === classId);
   const box = $('detail');
@@ -80,6 +84,7 @@ async function openDetail(classId) {
   try {
     const { students } = await hsApi(`/api/teacher/classes/${classId}/students`);
     if(epoch!==detailEpoch||selectedId!==classId)return;
+    studentLoadState='ready';
     const studentRow=s=>`<tr><td><strong>${hsEsc(s.display_name)}</strong><div class="faint">@${hsEsc(s.username)}</div></td>
       <td><button class="secondary small" data-reset="${s.id}" data-name="${hsEsc(s.display_name)}">重置密码</button></td></tr>`;
     $('studentTotal').textContent=students.length+' 名学生';
@@ -89,32 +94,47 @@ async function openDetail(classId) {
     const renderStudentRows=()=>{if(!students.length)return;const view=hsPageSlice(students,studentPage);studentPage=view.page;box.querySelector('#studentRows').innerHTML=view.rows.map(studentRow).join('');
     box.querySelectorAll('[data-reset]').forEach((btn) => {
       btn.onclick = () => {
+        if(resetInFlight||epoch!==detailEpoch||selectedId!==classId)return;
         const area = box.querySelector('#resetArea');
+        const attempt={classId,epoch,studentId:btn.dataset.reset,area};resetAttempt=attempt;
+        const isCurrent=()=>resetAttempt===attempt&&selectedId===classId&&detailEpoch===epoch&&box.querySelector('#resetArea')===area;
         area.innerHTML = `<div class="field" style="margin-bottom:8px"><label>为 ${hsEsc(btn.dataset.name)} 设置新密码
-          <input id="newPass" type="text" placeholder="新密码（至少 4 位）" autocomplete="off"></label></div>
+          <input id="newPass" type="password" placeholder="新密码（至少 4 位）" autocomplete="new-password"></label></div>
           <div style="display:flex;gap:10px;align-items:center">
             <button class="danger-ghost small" id="confirmReset">确认重置（该生原会话将失效，需用新密码重登）</button>
             <button class="ghost small" id="cancelReset">取消</button>
             <span class="error" id="resetErr"></span>
           </div>`;
-        area.querySelector('#cancelReset').onclick = () => { area.innerHTML = ''; };
-        area.querySelector('#confirmReset').onclick = async () => {
-          const pw = area.querySelector('#newPass').value;
-          if (pw.length < 4) { area.querySelector('#resetErr').textContent = '新密码至少 4 位'; return; }
+        const pwField=area.querySelector('#newPass'),cancel=area.querySelector('#cancelReset'),confirm=area.querySelector('#confirmReset'),err=area.querySelector('#resetErr');
+        cancel.onclick=()=>{if(!isCurrent()||resetInFlight)return;resetAttempt=null;area.innerHTML='';btn.focus?.();};
+        confirm.onclick=async()=>{
+          if(!isCurrent()||resetInFlight)return;
+          const pw=pwField.value;
+          if(pw.length<4){err.textContent='新密码至少 4 位';return;}
+          resetInFlight=attempt;confirm.disabled=cancel.disabled=pwField.disabled=true;err.textContent='正在重置…';syncResetButtons();
           try {
-            await hsApi(`/api/teacher/students/${btn.dataset.reset}/reset-password`, {
-              method: 'POST', body: JSON.stringify({ password: pw }),
-            });
-            area.innerHTML = '';
+            await hsApi(`/api/teacher/students/${encodeURIComponent(attempt.studentId)}/reset-password`,{method:'POST',body:JSON.stringify({password:pw})});
+            if(isCurrent()){resetAttempt=null;area.innerHTML='';}
             hsToast('密码已重置');
-          } catch (e) { area.querySelector('#resetErr').textContent = e.message; }
+          } catch(e) {
+            if(isCurrent())err.textContent=e.message;
+            else hsToast('密码重置失败：'+e.message);
+          } finally{
+            if(resetInFlight===attempt)resetInFlight=null;
+            if(isCurrent()){confirm.disabled=cancel.disabled=pwField.disabled=false;}
+            syncResetButtons();
+          }
         };
+        pwField.focus?.();
+
       };
     });
-    hsRenderPager(box.querySelector('#studentPager'),view,page=>{studentPage=page;renderStudentRows();});box.querySelector('#studentPager').hidden=view.pages<=1;};renderStudentRows();
+    syncResetButtons();hsRenderPager(box.querySelector('#studentPager'),view,page=>{studentPage=page;renderStudentRows();});box.querySelector('#studentPager').hidden=view.pages<=1;};renderStudentRows();
   } catch (e) {
     if(epoch!==detailEpoch||selectedId!==classId)return;
-    box.innerHTML = `<div class="card"><span class="error">${hsEsc(e.message)}</span></div>`;
+    studentLoadState='error';
+    box.innerHTML = `<div class="card"><span class="error">${hsEsc(e.message)}</span> <button id="retryStudentList" type="button" class="secondary small">重新读取名单</button></div>`;
+    box.querySelector('#retryStudentList').onclick=()=>{if(selectedId===classId)ensureDetail(classId);};
   }
 }
 

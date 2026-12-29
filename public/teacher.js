@@ -1,9 +1,9 @@
-// 每个教师、班级一个持续聊天入口；旧记录保留其原始会话及真实 job 归属。
+// 每位教师一个时间线；真实任务仍由服务端严格绑定原班级、会话及 job。
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
-let conversationId = null;
+const lastTurnByConversation=new Map();
 let replyCursor=0, waiting=false, loadingReplies=false, sendEpoch=0;
 const shownExpired=new Set();
 let viewEpoch=0,sending=false,attaching=false,composing=false;
@@ -11,97 +11,90 @@ const statusById=new Map(),seenMessages=new Set();
 
 const workflowErrors=new Map();
 const turns=new Map();let currentTurn=null,followMessages=true;
-let currentClassId = '', scopeReady=false,scopeLoading=false,confirming=false,attachIntent=null,scopeStorageKey='';
-const draftByClass=new Map();
-let scopeHintTimer=null;
-const sameView=(v,scope,id)=>v===viewEpoch&&scope===currentClassId&&(id===undefined||id===conversationId);
+let scopeReady=false,scopeLoading=false,confirming=false,attachIntent=null,uncertainSend=false;
+let authorizedClasses=[],targetSignature='',clarification=null;
+const sameView=v=>v===viewEpoch;
 const operationBusy=()=>sending||attaching||confirming;
-
+const targetValue=()=>$('chatTargetSelect').value||'';
+const classRecord=id=>authorizedClasses.find(c=>c.id===id);
+function updateTargetOptions(classes){
+  if(!Array.isArray(classes))return;
+  authorizedClasses=classes;
+  const allowed=new Set(classes.map(c=>c.id));
+  for(const [key,turn] of turns){if(turn.classId&&!allowed.has(turn.classId)){turn.root.remove();turns.delete(key);if(currentTurn===turn)currentTurn=null;}}
+  for(const [key,status] of statusById){const classId=status.getAttribute('data-class-id');if(classId&&!allowed.has(classId))statusById.delete(key);}
+  for(const [conv,id] of lastTurnByConversation)if(!turns.has(id))lastTurnByConversation.delete(conv);
+  const signature=JSON.stringify(classes.map(c=>[c.id,c.name,c.aiAvailable]));
+  if(signature!==targetSignature){const before=targetValue();$('chatTargetSelect').innerHTML='<option value="">自动识别</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');$('chatTargetSelect').value=classes.some(c=>c.id===before)?before:'';targetSignature=signature;}
+  $('chatTargetBar').hidden=!classes.length;updateTargetHint();if(scopeReady&&!scopeLoading)setComposerBusy(false);
+}
+function updateTargetHint(){const c=classRecord(targetValue()),note=$('chatModeNote');note.textContent=c?.aiAvailable===false?'此班未配置 AI 绑定':'';
+  note.hidden=!note.textContent;}
+function clearClarification(){clarification=null;$('chatClarification').hidden=true;$('chatClarification').innerHTML='';}
+function showClarification(route,submittedInput,kind='message'){
+  clearClarification();clarification={route,submittedInput,kind};const box=$('chatClarification');
+  const title=document.createElement('div');title.className='clarify-heading';title.textContent=kind==='attachment'?'确认附件所属班级':route.status==='needs_draft'?'确认具体草稿':route.status==='ambiguous'||route.status==='unknown'?'请先明确班级':'确认本轮任务对象';box.appendChild(title);
+  const copy=document.createElement('p');copy.className='clarify-copy';copy.textContent=route.message||(kind==='attachment'?'请选择附件所属班级，附件仅本地保存。':'这条消息尚未发送，请确认任务对象。');box.appendChild(copy);
+  const controls=document.createElement('div');controls.className='clarify-controls';box.appendChild(controls);
+  if(route.status==='needs_class'){
+    const candidates=(route.candidates?.length?route.candidates:authorizedClasses).filter(c=>classRecord(c.id));
+    const sel=document.createElement('select');sel.setAttribute('id','clarifyTarget');sel.setAttribute('aria-label','确认本轮班级');sel.innerHTML='<option value="">请选择班级</option>'+candidates.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
+    const confirm=document.createElement('button');confirm.type='button';confirm.setAttribute('id','clarifyConfirm');confirm.textContent=kind==='attachment'?'确认并选择附件':'确认发送';confirm.disabled=true;
+    sel.onchange=()=>{confirm.disabled=!sel.value||operationBusy();};
+    confirm.onclick=()=>{const state=clarification,chosen=sel.value;if(!state||!classRecord(chosen)||operationBusy())return;
+      if(state.kind==='message'&&$('input').value!==state.submittedInput){clearClarification();return;}
+      $('chatTargetSelect').value=chosen;updateTargetHint();clearClarification();
+      if(state.kind==='attachment')openAttachmentPicker(chosen);else return send();
+    };
+    controls.appendChild(sel);controls.appendChild(confirm);
+  }
+  const edit=document.createElement('button');edit.type='button';edit.className='ghost small';edit.textContent=kind==='attachment'?'取消':'修改消息';edit.onclick=()=>{clearClarification();$('input').focus();};controls.appendChild(edit);
+  box.hidden=false;
+}
 async function api(path, options = {}) {
   const res = await fetch(path, {
     ...options,
     headers: { 'content-type': 'application/json', authorization: `Bearer ${localStorage.getItem('hs_teacher_token') || ''}`, ...(options.headers || {}) },
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `请求失败 ${res.status}`);
+  if (!res.ok){const e=new Error(data.error||'请求失败 '+res.status);e.status=res.status;e.code=data.code;e.route=data.route;throw e;}
   return data;
 }
 
-async function boot() {
-  const shell = await hsInitShell('chat');
-  if (!shell.loggedIn) { hsRenderLogin($('gate'), boot); return; }
-  $('gate').innerHTML = '';
-  $('chatView').hidden = false;
-  $('chatModeNote').hidden=shell.classes.length<=1;
-  scopeStorageKey=shell.user?.id?'hs_chat_class:'+shell.user.id:'';
-  let preferred='';
-  try{if(scopeStorageKey)preferred=sessionStorage.getItem(scopeStorageKey)||'';}catch{}
-  const initial=hsMountClassScope($('chatClassScope'),shell.classes,{preferredId:preferred,onChange:next=>{
-    if(operationBusy()){showScopeHint('请等待当前提交完成后再切换班级。');return false;}
-    if(waiting&&typeof window.confirm==='function'&&!window.confirm('本班还有等待回复的任务。切换后任务仍在原班继续，回到本班可查看结果。是否切换？'))return false;
-    void openScope(next);return true;
-  }});
-  // Explicitly selected authorized classes alone can create/load conversations;
-  // a stale or foreign stored class is ignored by hsMountClassScope.
-  $('retryChatScope').onclick=()=>{if(currentClassId&&!operationBusy())void openScope(currentClassId);};
-  setComposerBusy(true);
-  const initialLoad=openScope(initial,{emptyMessage:shell.classes.length?'请先选择班级，查看该班会话。':'请先创建班级。'});
-  try{const {commands}=await api('/api/teacher/commands');
-    $('cmdList').innerHTML=commands.map(c=>`<option value="${esc(c.command)} ">${esc(c.description)}</option>`).join('');
-  }catch{/* Commands are convenience only; history remains available. */}
+async function boot(){
+  const shell=await hsInitShell('chat');
+  if(!shell.loggedIn){hsRenderLogin($('gate'),boot);return;}
+  $('gate').innerHTML='';$('chatView').hidden=false;
+  viewEpoch++;replyCursor=0;waiting=false;loadingReplies=false;sendEpoch=0;scopeReady=false;scopeLoading=true;uncertainSend=false;
+  if(window.hsVikaPoll){clearTimeout(window.hsVikaPoll);window.hsVikaPoll=null;}
+  seenMessages.clear();shownExpired.clear();statusById.clear();turns.clear();workflowErrors.clear();lastTurnByConversation.clear();currentTurn=null;
+  $('messages').innerHTML='<div class="welcome" id="welcome"><div class="logo">分</div><h2>今天想处理什么作业？</h2></div>';
+  targetSignature='';updateTargetOptions(shell.classes||[]);clearClarification();
+  $('chatTargetSelect').onchange=()=>{clearClarification();updateTargetHint();};
+  $('retryChatScope').onclick=()=>{if(!operationBusy())void openTimeline();};
+  setComposerBusy(true);const initialLoad=openTimeline();
+  try{const {commands}=await api('/api/teacher/commands');$('cmdList').innerHTML=commands.map(c=>'<option value="'+esc(c.command)+' ">'+esc(c.description)+'</option>').join('');}catch{}
   await initialLoad;
 }
-
-function showScopeHint(text){
-  const box=$('chatScopeHint');clearTimeout(scopeHintTimer);
-  box.textContent=text;box.hidden=!text;
-  if(text)scopeHintTimer=setTimeout(()=>{box.hidden=true;box.textContent='';},4500);
-}
-function setComposerBusy(busy=false) {
-  const disabled=busy||scopeLoading||!scopeReady||!currentClassId||operationBusy();
-  $('sendBtn').disabled=disabled;$('attachBtn').disabled=disabled;$('input').disabled=disabled;
+function setComposerBusy(busy=false){
+  const disabled=busy||scopeLoading||!scopeReady||!authorizedClasses.length||operationBusy();
+  $('sendBtn').disabled=disabled||uncertainSend;$('attachBtn').disabled=disabled;$('input').disabled=disabled;
+  $('chatTargetSelect').disabled=disabled;const c=$('clarifyConfirm'),sel=$('clarifyTarget');if(c&&sel)c.disabled=disabled||uncertainSend||!sel.value;
   for(const b of document.querySelectorAll('#quickChips button'))b.disabled=disabled;
-  const select=$('taskClassSelect');if(select)select.disabled=operationBusy();
 }
-function clearScope(scope){
-  if(currentClassId)draftByClass.set(currentClassId,{text:$('input').value,status:$('sendStatus').textContent});
-  const hadDraft=!!$('input').value&&!!currentClassId&&scope!==currentClassId;
-  const hadPending=waiting&&scope!==currentClassId;
-  viewEpoch++;sendEpoch=0;replyCursor=0;waiting=false;loadingReplies=false;
-  if(window.hsVikaPoll){clearTimeout(window.hsVikaPoll);window.hsVikaPoll=null;}
-  seenMessages.clear();shownExpired.clear();statusById.clear();turns.clear();workflowErrors.clear();
-  currentTurn=null;followMessages=true;composing=false;attachIntent=null;conversationId=null;
-  scopeReady=false;scopeLoading=false;currentClassId=scope||'';
-  $('messages').innerHTML='<div class="welcome" id="welcome"><div class="logo">分</div><h2>今天想处理什么作业？</h2></div>';
-  const saved=draftByClass.get(currentClassId);
-  $('input').value=saved?.text||'';fitComposer();$('attach').value='';
-  $('sendStatus').textContent=saved?.status||'';$('conversationStatus').textContent='';$('retryChatScope').hidden=true;
-  showScopeHint(hadPending?'原班任务继续处理，切回原班可查看结果。':hadDraft?'未发送内容已保留在原班，切回可继续编辑。':'');
+async function openTimeline(){
+  if(operationBusy())return false;const view=viewEpoch;while(sameView(view)&&loadingReplies)await new Promise(r=>setTimeout(r,25));if(!sameView(view))return false;scopeLoading=true;scopeReady=false;setComposerBusy(true);$('conversationStatus').textContent='正在同步会话…';$('retryChatScope').hidden=true;
+  try{if(!await loadHistory(replyCursor>0,true))throw new Error('无法同步历史记录');if(!sameView(view))return false;scopeReady=true;if(uncertainSend){uncertainSend=false;$('sendStatus').textContent='记录已同步，请核对原消息后决定是否手动重试。';}scheduleReplies();return true;}
+  catch(e){if(sameView(view)){$('conversationStatus').textContent=e.message+'，请重试';$('retryChatScope').hidden=false;}return false;}
+  finally{if(sameView(view)){scopeLoading=false;setComposerBusy(false);}}
 }
-async function openScope(scope,{emptyMessage='请先选择班级，查看该班会话。'}={}){
-  if(operationBusy())return false;
-  clearScope(scope);const view=viewEpoch,selected=currentClassId;
-  try{if(scopeStorageKey){if(selected)sessionStorage.setItem(scopeStorageKey,selected);else sessionStorage.removeItem(scopeStorageKey);}}catch{}
-  if(!selected){setComposerBusy(true);$('conversationStatus').textContent=emptyMessage;return true;}
-  scopeLoading=true;setComposerBusy(true);$('conversationStatus').textContent='正在加载本班会话…';
-  try{
-    const id=await ensureConversation(view,selected);
-    if(!id||!sameView(view,selected,id))return false;
-    if(!await loadHistory())throw new Error('无法同步历史记录，请重试');
-    if(!sameView(view,selected,id))return false;
-    scopeReady=true;scheduleReplies();return true;
-  }catch(e){
-    if(sameView(view,selected)){$('conversationStatus').textContent='无法加载会话：'+e.message;$('retryChatScope').hidden=false;}
-    return false;
-  }finally{if(sameView(view,selected)){scopeLoading=false;setComposerBusy(false);}}
-}
-function userBubble(content,id=null,animate=false) {
-  const bubble=addMsg('user',content,id,animate);
-  if(id){const status=document.createElement('div');status.className='message-delivery';status.setAttribute('role','status');status.hidden=true;ownerTurn(id).response.appendChild(status);statusById.set(id,status);}
+function userBubble(content,id=null,animate=false,meta={}) {
+  const bubble=addMsg('user',content,id,animate,meta);
+  if(id){const status=document.createElement('div');status.className='message-delivery';status.setAttribute('role','status');status.hidden=true;if(meta.classId)status.setAttribute('data-class-id',meta.classId);ownerTurn(id,meta).response.appendChild(status);statusById.set(id,status);}
   return bubble;
 }
-function updateJob(id,state,connected=true) {
-  const status=statusById.get(id);if(!status)return;
+function updateJob(id,state,connected=true,classId=null) {
+  const status=statusById.get(id);if(!status||classId&&status.getAttribute('data-class-id')&&status.getAttribute('data-class-id')!==classId)return;
   const pending=state==='queued'||state==='delivered';
   const label=pending?(connected?'等待回复':'暂时离线，等待连接'):state==='local'?'已本地保存，未发送 AI。':state==='expired'?'等待已停止，结果未知。不会自动重做；刷新可查看迟到回复。':'';
   status.setAttribute('data-state',state);
@@ -113,56 +106,53 @@ function updateJob(id,state,connected=true) {
   }
 }
 
-async function ensureConversation(view=viewEpoch,scope=currentClassId) {
-  if(!scope||!sameView(view,scope))return null;
-  if(conversationId)return conversationId;
-  const {conversation}=await api('/api/teacher/conversation',{method:'POST',body:JSON.stringify({classId:scope})});
-  if(!sameView(view,scope))return null;
-  if(!conversation?.id||conversation.classId!==scope)throw new Error('会话班级与当前选择不一致');
-  conversationId=conversation.id;return conversationId;
+async function ensureConversation(classId,view=viewEpoch){
+  if(!classRecord(classId)||!sameView(view))return null;
+  const {conversation}=await api('/api/teacher/conversation',{method:'POST',body:JSON.stringify({classId})});
+  if(!sameView(view))return null;
+  if(!conversation?.id||conversation.classId!==classId)throw new Error('会话班级与本轮对象不一致');
+  return conversation.id;
 }
-async function syncAfterSend(view,scope,id){
-  // A stale snapshot cannot advance another class's cursor or change its timer.
-  while(sameView(view,scope,id)&&loadingReplies)await new Promise(r=>setTimeout(r,25));
-  if(!sameView(view,scope,id))return;
-  await loadHistory(true,true);
-  if(sameView(view,scope,id))scheduleReplies();
+async function syncAfterSend(view){
+  while(sameView(view)&&loadingReplies)await new Promise(r=>setTimeout(r,25));
+  if(!sameView(view))return;
+  await loadHistory(true,true);if(sameView(view))scheduleReplies();
 }
 // 历史回显（I-22）：用户消息与工具结果卡按落库原样重现；客户端临时气泡不落库、不回显。
 function scheduleReplies() {
-  if(!waiting||window.hsVikaPoll||!currentClassId||!conversationId)return;
-  const view=viewEpoch,scope=currentClassId,id=conversationId;
+  if(!waiting||window.hsVikaPoll||!scopeReady)return;
+  const view=viewEpoch;
   const timer=setTimeout(async()=>{
     if(window.hsVikaPoll===timer)window.hsVikaPoll=null;
-    if(!sameView(view,scope,id))return;
+    if(!sameView(view))return;
     if(!loadingReplies&&!sending&&!attaching&&!confirming&&!document.hidden)await loadHistory(true);
-    if(sameView(view,scope,id))scheduleReplies();
+    if(sameView(view))scheduleReplies();
   },2000);
   window.hsVikaPoll=timer;
 }
 async function loadHistory(onlyReplies=false,forceFollow=false) {
-  if(!conversationId||!currentClassId)return false;
-  const epoch=sendEpoch,view=viewEpoch,id=conversationId,scope=currentClassId,cursor=onlyReplies?replyCursor:0;
+  const epoch=sendEpoch,view=viewEpoch,cursor=onlyReplies?replyCursor:0;
   loadingReplies=true;
   try {
-    const {messages,pending,expired=[],jobs=[],connected}=await api('/api/teacher/conversation/messages?classId='+encodeURIComponent(scope)+'&after='+cursor);
-    if(!sameView(view,scope,id))return false;
+    const {messages,pending,expired=[],jobs=[],connected,classes}=await api('/api/teacher/chat/messages?after='+cursor);
+    if(!sameView(view))return false;
     if(epoch===sendEpoch) waiting=pending;
-    $('conversationStatus').textContent='';
+    updateTargetOptions(classes);if(!uncertainSend||scopeLoading){$('conversationStatus').textContent=authorizedClasses.length?'':'请先创建班级，之后可通过会话布置作业。';$('retryChatScope').hidden=true;}
     followMessages=forceFollow||!onlyReplies||nearBottom();
     const animateNew=onlyReplies&&followMessages;
     for (const m of messages) {
       replyCursor=Math.max(replyCursor,m.seq);if(seenMessages.has(m.id))continue;seenMessages.add(m.id);
+      const turnId=m.role==='user'?m.id:m.workflow?.jobId||m.parentMessageId||(m.conversationId?lastTurnByConversation.get(m.conversationId):null)||m.id;
       if (m.role === 'assistant') {
-        if(m.workflow?.jobId){finishWorkflow(m.workflow.jobId);updateJob(m.workflow.jobId,'replied');}
-        if (!m.proposal) { const bubble=addMsg('assistant',m.content,m.workflow?.jobId||m.id,animateNew);if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);continue; }
+        if(m.workflow?.jobId){finishWorkflow(m.workflow.jobId);updateJob(m.workflow.jobId,'replied',true,m.classId);}
+        if (!m.proposal) { const bubble=addMsg('assistant',m.content,turnId,animateNew,m);turns.set(m.id,ownerTurn(turnId,m));if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);continue; }
         const action=m.proposal.action==='publish'?'发布作业':m.proposal.action==='save_draft'?'保存作业草稿':m.proposal.tool+'.'+m.proposal.action;
-        const bubble=addMsg('assistant',m.applied?'已执行：'+action:'建议'+action+'，等待你的确认。',m.workflow?.jobId,animateNew);
+        const bubble=addMsg('assistant',m.applied?'已执行：'+action:'建议'+action+'，等待你的确认。',turnId,animateNew,m);turns.set(m.id,ownerTurn(turnId,m));
         if(m.proposal.action==='save_draft'){
           const info=document.createElement('div');info.textContent='草稿：'+(m.proposal.params.title||'未命名')+'；'+(m.proposal.params.items?.length??0)+' 条题库题目。';bubble.appendChild(info);
         }
         appendDiagnostic(bubble,m.proposal.params,'查看操作参数');
-        if(m.applied){if(m.artifact?.draftId)showArtifact(ownerTurn(m.workflow?.jobId),{draftId:m.artifact.draftId},m.artifact,animateNew);continue;}
+        if(m.applied){if(m.artifact?.draftId)showArtifact(ownerTurn(turnId,m),{draftId:m.artifact.draftId},m.artifact,animateNew);continue;}
         const button=document.createElement('button');
         if(m.proposal.action==='publish') {
           if(!m.publication) {
@@ -178,29 +168,29 @@ async function loadHistory(onlyReplies=false,forceFollow=false) {
           button.textContent='确认发布给 '+p.recipients.length+' 人';
         } else button.textContent='确认执行以上操作';
         button.onclick=async()=>{
-          if(!scopeReady||operationBusy()||!sameView(view,scope,id)||button.disabled)return;
+          if(!scopeReady||operationBusy()||!sameView(view)||button.disabled)return;
           confirming=true;button.disabled=true;setComposerBusy(true);
           try {const r=await api('/api/conversations/'+m.conversationId+'/confirm/'+m.id,{method:'POST',body:JSON.stringify({confirmation:m.publication?.confirmation})});
-            if(sameView(view,scope,id))addToolResult(TOOL_LABEL[m.proposal.tool],r.toolResult,{workflow:m.workflow,artifact:r.artifact,animate:nearBottom()});
-          }catch(e){if(sameView(view,scope,id)){addMsg('note',e.message,m.workflow?.jobId);button.disabled=false;}}
-          finally{if(sameView(view,scope,id)){confirming=false;setComposerBusy(false);}}
+            if(sameView(view)){if(bubble.firstChild?.nodeType===3)bubble.firstChild.nodeValue='已执行：'+action;button.textContent='已确认执行';addToolResult(TOOL_LABEL[m.proposal.tool],r.toolResult,{workflow:m.workflow,artifact:r.artifact,messageId:turnId,classId:m.classId,className:m.className,conversationId:m.conversationId,animate:nearBottom()});}
+          }catch(e){if(sameView(view)){addMsg('note',e.message,turnId,false,m);button.disabled=false;}}
+          finally{if(sameView(view)){confirming=false;setComposerBusy(false);}}
         };
         bubble.appendChild(button);
       } else if (m.role === 'tool') {
-        try { const t=JSON.parse(m.content);addToolResult(TOOL_LABEL[t.tool]||t.tool,t.result,{workflow:m.workflow,tool:t.tool,action:t.action,artifact:m.artifact,messageId:m.parentMessageId||m.id,animate:animateNew}); } catch { /* 损坏记录 */ }
+        try { const t=JSON.parse(m.content);addToolResult(TOOL_LABEL[t.tool]||t.tool,t.result,{workflow:m.workflow,tool:t.tool,action:t.action,artifact:m.artifact,messageId:turnId,classId:m.classId,className:m.className,conversationId:m.conversationId,animate:animateNew}); } catch { /* 损坏记录 */ }
       } else if (m.role === 'user') {
-        if (m.content){const bubble=userBubble(m.content,m.id,animateNew);if(m.delivery==='local')updateJob(m.id,'local');if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);}
-        if(!m.content&&m.attachments?.length)currentTurn=newTurn(m.id);
-        for (const a of m.attachments || []) addMsg('attachment', `📎 附件：${a.name}（${a.size} 字节，仅本地保存；AI 未读取）`,null,animateNew);
+        if (m.content){const bubble=userBubble(m.content,m.id,animateNew,m);if(m.delivery==='local')updateJob(m.id,'local');if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);}
+        if(!m.content&&m.attachments?.length)currentTurn=newTurn(m.id,m);if(m.conversationId)lastTurnByConversation.set(m.conversationId,m.id);if(m.workflow?.jobId&&m.workflow.jobId!==m.id){turns.set(m.workflow.jobId,ownerTurn(m.id,m));if(statusById.has(m.id))statusById.set(m.workflow.jobId,statusById.get(m.id));}
+        for (const a of m.attachments || []) addMsg('attachment', `📎 附件：${a.name}（${a.size} 字节，仅本地保存；AI 未读取）`,m.id,animateNew,m);
       }
     }
-    for(const j of jobs)updateJob(j.id,j.state,connected);
+    for(const j of jobs)updateJob(j.id,j.state,connected,j.classId);
     for(const e of expired) if(!shownExpired.has(e.id)) {
       shownExpired.add(e.id);
-      finishWorkflow(e.id);
+      updateJob(e.id,'expired',connected,e.classId);finishWorkflow(e.id);
     }
     scrollBottom();return true;
-  }catch{if(sameView(view,scope,id))$('conversationStatus').textContent='记录同步失败，请刷新重试';return false;}finally{if(sameView(view,scope,id))loadingReplies=false;}
+  }catch{if(sameView(view)){$('conversationStatus').textContent='记录同步失败，请刷新重试';$('retryChatScope').hidden=false;}return false;}finally{if(sameView(view))loadingReplies=false;}
 }
 
 function attachRevisionLink(bubble,p) {
@@ -217,18 +207,23 @@ function nearBottom(){
 function scrollBottom(force=false){
   if(force||followMessages){const m=$('messages');m.scrollTop=m.scrollHeight;}
 }
-function newTurn(id=null) {
+function stampTurn(turn,meta={},orphan=false){
+  if(!meta.classId||turn.classId&&turn.classId!==meta.classId)return turn;
+  turn.classId=meta.classId;turn.conversationId=meta.conversationId||turn.conversationId;
+  const name=meta.className||classRecord(meta.classId)?.name;if(name&&!turn.badge){const badge=document.createElement('span');badge.className='chat-target-badge'+(orphan?' orphan':'');badge.textContent=name;turn.root.insertBefore(badge,turn.response);turn.badge=badge;}return turn;
+}
+function newTurn(id=null,meta={}) {
   $('welcome')?.remove();
   const root=document.createElement('section');root.className='chat-turn';
   const response=document.createElement('div');response.className='turn-response';
   root.appendChild(response);$('messages').appendChild(root);
-  const turn={root,response,steps:null,stepCount:0,artifacts:new Set()};
+  const turn={root,response,steps:null,stepCount:0,artifacts:new Set()};stampTurn(turn,meta,meta.role!=='user');
   if(id)turns.set(id,turn);
   return turn;
 }
-function ownerTurn(id) {
-  if(id){if(!turns.has(id))return newTurn(id);return turns.get(id);}
-  return currentTurn||newTurn();
+function ownerTurn(id,meta={}) {
+  if(id){const existing=turns.get(id);const key=existing?.classId&&meta.classId&&existing.classId!==meta.classId?id+'\u0000'+meta.classId:id;if(!turns.has(key))return newTurn(key,meta);return stampTurn(turns.get(key),meta,meta.role!=='user');}
+  return currentTurn||newTurn(null,meta);
 }
 function renderAssistant(div,text){
   // Render a deliberately small Markdown subset; escape all model output first.
@@ -252,13 +247,13 @@ function animateArrival(node, enabled) {
   node.classList.add('motion-arrival');
   setTimeout(()=>node.classList.remove('motion-arrival'),300);
 }
-function addMsg(cls,text,id=null,animate=false) {
+function addMsg(cls,text,id=null,animate=false,meta={}) {
   const div=document.createElement('div');div.className='msg '+cls;if(cls==='assistant')renderAssistant(div,text);else div.textContent=text;
   if(cls==='user'||cls==='attachment'){
-    const turn=cls==='user'?newTurn(id):ownerTurn(id);
+    const turn=cls==='user'?newTurn(id,meta):ownerTurn(id,meta);
     currentTurn=turn;
     turn.root.insertBefore(div,turn.response);
-  }else ownerTurn(id).response.appendChild(div);
+  }else ownerTurn(id,meta).response.appendChild(div);
   animateArrival(div,animate);
   scrollBottom();return div;
 }
@@ -299,7 +294,7 @@ function showArtifact(turn,result,artifact,animate=false) {
     card.appendChild(detail);
     const total=document.createElement('div');total.className='artifact-total';total.textContent='题库共 '+artifact.itemCount+' 条';card.appendChild(total);
   }
-  if(artifact?.assignmentId)appendLink(card,'/assignments.html?classId='+encodeURIComponent(currentClassId)+'&assignmentId='+encodeURIComponent(artifact.assignmentId),'查看已发布作业');else if(artifact?.status==='draft')appendLink(card,'/compose.html?draftId='+encodeURIComponent(result.draftId),'查看草稿并编辑');else if(artifact)appendLink(card,'/assignments.html?classId='+encodeURIComponent(currentClassId),'查看已发布作业');else{const unavailable=document.createElement('div');unavailable.textContent='当前草稿不可访问或不存在。';card.appendChild(unavailable);}
+  if(artifact?.assignmentId)appendLink(card,'/assignments.html?classId='+encodeURIComponent(turn.classId||'')+'&assignmentId='+encodeURIComponent(artifact.assignmentId),'查看已发布作业');else if(artifact?.status==='draft')appendLink(card,'/compose.html?draftId='+encodeURIComponent(result.draftId),'查看草稿并编辑');else if(artifact)appendLink(card,'/assignments.html?classId='+encodeURIComponent(turn.classId||''),'查看已发布作业');else{const unavailable=document.createElement('div');unavailable.textContent='当前草稿不可访问或不存在。';card.appendChild(unavailable);}
   turn.response.appendChild(card);animateArrival(card,animate);
 }
 const TOOL_LABEL = { homework_check: '/check 检查批改', homework_build: '/build 构建分层作业', homework_assign: '/assign 分发作业' };
@@ -336,7 +331,7 @@ function addToolResult(command, result, meta={}) {
   const div=document.createElement('div'); div.className='msg tool';
   const head=document.createElement('div'); head.className='tool-head'; head.textContent='工具结果 · '+command; div.appendChild(head);
   const body=document.createElement('div');
-  const jobId=meta.workflow?.jobId;const turn=ownerTurn(jobId||meta.messageId);
+  const jobId=meta.workflow?.jobId;const turn=ownerTurn(jobId||meta.messageId,meta);
   const key=jobId&&meta.tool&&meta.action?jobId+'\u0000'+meta.tool+'\u0000'+meta.action:null;
   const failed=result&&typeof result==='object'&&!!result.error;
   if(failed) {
@@ -361,13 +356,13 @@ function addToolResult(command, result, meta={}) {
         lines.push('应交 '+result.recipientCount+' 人 · 已交 '+(result.submittedCount??0)+' 人');
         if(Array.isArray(result.items))lines.push('共 '+result.items.length+' 题，逐题讲评建议请在看板里查看。');
         if(Array.isArray(result.priorityReview)&&result.priorityReview.length)lines.push('优先核对 '+result.priorityReview.length+' 份（待判断或无法判断）。');
-        link=['/dashboard.html?classId='+encodeURIComponent(currentClassId)+(result.assignmentId?'&assignmentId='+encodeURIComponent(result.assignmentId):''),'打开检查批改看板'];
+        link=['/dashboard.html?classId='+encodeURIComponent(turn.classId||'')+(result.assignmentId?'&assignmentId='+encodeURIComponent(result.assignmentId):''),'打开检查批改看板'];
       }else if(result.assignmentId){
         lines.push('已发布：作业 '+String(result.assignmentId).slice(0,8)+'，题目与评价版本已冻结。');
-        link=['/assignments.html?classId='+encodeURIComponent(currentClassId)+'&assignmentId='+encodeURIComponent(result.assignmentId),'查看已发布作业'];
+        link=['/assignments.html?classId='+encodeURIComponent(turn.classId||'')+'&assignmentId='+encodeURIComponent(result.assignmentId),'查看已发布作业'];
       }else if(Array.isArray(result.students)){
         lines.push('共 '+result.students.length+' 位学生，作答情况请在看板或作业页查看。');
-        link=['/dashboard.html?classId='+encodeURIComponent(currentClassId)+(result.assignmentId?'&assignmentId='+encodeURIComponent(result.assignmentId):''),'打开检查批改看板'];
+        link=['/dashboard.html?classId='+encodeURIComponent(turn.classId||'')+(result.assignmentId?'&assignmentId='+encodeURIComponent(result.assignmentId):''),'打开检查批改看板'];
       }
     }
     if(lines.length){for(const text of lines){const row=document.createElement('div');row.textContent=text;body.appendChild(row);}if(link)appendLink(body,...link);}
@@ -377,65 +372,59 @@ function addToolResult(command, result, meta={}) {
   return div;
 }
 
-async function send() {
-  const submittedInput=$('input').value;
-  const content=submittedInput.trim();
-  if(!scopeReady||!currentClassId||!content||operationBusy())return;
-  const view=viewEpoch,scope=currentClassId,id=conversationId;
-  if(!id)return;
-  sending=true;setComposerBusy(true);
-  $('sendStatus').textContent = '正在提交…';
-  try {
-    if(!sameView(view,scope,id))return;
-    const data = await api(`/api/conversations/${id}/messages`, {
-      method: 'POST', body: JSON.stringify({ content }),
-    });
-    if(!sameView(view,scope,id))return;
+function barePublish(content){if(/^\/assign\s+publish(?:\s|$)/iu.test(content.trim()))return true;return /^(?:(?:确认|直接)?发布(?:吧|了|这份草稿|这个作业|这份作业)?|发下去|发出去|布置吧)[。！!，,\s]*$/u.test(content.normalize('NFKC').trim());}
+async function send(){
+  const submittedInput=$('input').value,content=submittedInput.trim();if(!scopeReady||!content||operationBusy()||uncertainSend)return;
+  if(barePublish(content)){showClarification({status:'needs_draft',message:'请在具体草稿卡片中查看并确认发布，不能仅凭这一句选择最近草稿。消息尚未发送。'},submittedInput);$('sendStatus').textContent='发布对象尚未确认';return;}
+  const view=viewEpoch;let target=targetValue(),dispatched=false;clearClarification();sending=true;setComposerBusy(true);$('sendStatus').textContent='正在确认本轮对象…';
+  try{
+    if(!target){const route=await api('/api/teacher/chat/resolve',{method:'POST',body:JSON.stringify({content})});
+      if(!sameView(view))return;updateTargetOptions(route.classes);if(route.status!=='resolved'||!route.classId){$('sendStatus').textContent='消息尚未发送';showClarification(route.message?.includes('草稿卡片')?{...route,status:'needs_draft'}:route,submittedInput);return;}target=route.classId;}
+    if(!classRecord(target))throw new Error('班级不可用，请重新确认');
+    $('sendStatus').textContent='正在提交…';dispatched=true;
+    const data=await api('/api/teacher/chat/messages',{method:'POST',body:JSON.stringify({classId:target,content})});
+    if(!sameView(view))return;
     if($('input').value===submittedInput){$('input').value='';fitComposer();}
-    $('sendStatus').textContent='';
+    $('chatTargetSelect').value='';updateTargetHint();$('sendStatus').textContent='';
     if(data.routed==='queued'){sendEpoch++;waiting=true;}
-    await syncAfterSend(view,scope,id);
+    await syncAfterSend(view);
   }catch(e){
-    if(sameView(view,scope,id)){
-      if($('input').value===submittedInput)$('input').value=submittedInput;
-      $('sendStatus').textContent=`发送未确认：${e.message}。内容已保留；刷新记录核实后再重试。`;
-      addMsg('note',`发送失败：${e.message}（输入已保留）`,null,nearBottom());
-    }
-  }finally{if(sameView(view,scope,id)){sending=false;setComposerBusy(false);}}
+    if(!sameView(view))return;
+    if(e.code==='publication_requires_confirmation'||e.code==='draft_required'||e.code==='publication_target_required'||e.code==='confirmation_required'){showClarification({status:'needs_draft',message:e.message},submittedInput);$('sendStatus').textContent='发布对象尚未确认';}
+    else if(e.route){updateTargetOptions(e.route.classes);showClarification({...e.route,message:e.message||e.route.message},submittedInput);$('sendStatus').textContent='消息尚未发送';}
+    else{if(dispatched&&(!e.status||e.status>=500)){uncertainSend=true;$('conversationStatus').textContent='发送结果待核实';$('retryChatScope').hidden=false;}$('sendStatus').textContent='发送未确认：'+e.message+'。内容已保留；请先刷新记录核实，再决定是否重试。';}
+  }finally{if(sameView(view)){sending=false;setComposerBusy(false);}}
 }
 $('sendBtn').onclick = send;
 function fitComposer(){
   const input=$('input');input.style.height='auto';
   if(Number.isFinite(input.scrollHeight))input.style.height=Math.min(160,Math.max(46,input.scrollHeight))+'px';
 }
-$('input').addEventListener('input',fitComposer);
+$('input').addEventListener('input',()=>{fitComposer();if(clarification?.kind==='message')clearClarification();});
 $('input').addEventListener('compositionstart',()=>{composing=true;});
 $('input').addEventListener('compositionend',()=>{composing=false;});
 $('input').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !composing && e.keyCode!==229) { e.preventDefault(); send(); }
 });
 document.querySelectorAll('#quickChips button').forEach((b) => {
-  b.onclick=()=>{if(scopeReady&&!operationBusy()){$('input').value=b.dataset.fill;fitComposer();$('input').focus();}};
+  b.onclick=()=>{if(scopeReady&&!operationBusy()){clearClarification();$('input').value=b.dataset.fill;fitComposer();$('input').focus();}};
 });
 
-$('attachBtn').onclick=()=>{if(scopeReady&&!operationBusy()){attachIntent={view:viewEpoch,scope:currentClassId,id:conversationId};$('attach').click();}};
+function openAttachmentPicker(classId){if(scopeReady&&!operationBusy()&&classRecord(classId)){attachIntent={view:viewEpoch,classId};$('attach').click();}}
+$('attachBtn').onclick=()=>{if(!scopeReady||operationBusy())return;const target=targetValue();if(target)openAttachmentPicker(target);else showClarification({status:'needs_class',candidates:authorizedClasses,message:'请选择附件所属班级，附件仅本地保存，AI 不会读取。'},$('input').value,'attachment');};
 $('attach').onchange=async(e)=>{
   const file=e.target.files[0],intent=attachIntent;attachIntent=null;
-  if(!intent||!scopeReady||!file||operationBusy()||!sameView(intent.view,intent.scope,intent.id)){e.target.value='';return;}
-  const {view,scope,id}=intent;
-  attaching=true;setComposerBusy(true);
+  if(!intent||!scopeReady||!file||operationBusy()||!sameView(intent.view)||!classRecord(intent.classId)){e.target.value='';return;}
+  const {view,classId}=intent;attaching=true;setComposerBusy(true);
   try{
-  if(file.size>8*1024*1024)throw new Error('附件不能超过 8 MiB');
-  const buf=await file.arrayBuffer();if(!sameView(view,scope,id))return;
-  let binary = '';
-  const bytes = new Uint8Array(buf);
-  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-    await api(`/api/conversations/${id}/attachments`, {
-      method:'POST',body:JSON.stringify({name:file.name,mime:file.type,contentBase64:btoa(binary)}),
-    });
-    if(sameView(view,scope,id))await syncAfterSend(view,scope,id);
-  }catch(err){if(sameView(view,scope,id))addMsg('note',`附件上传失败：${err.message}`);}
-  finally{if(sameView(view,scope,id)){e.target.value='';attaching=false;setComposerBusy(false);}}
+    if(file.size>8*1024*1024)throw new Error('附件不能超过 8 MiB');
+    const buf=await file.arrayBuffer();if(!sameView(view))return;
+    let binary='';const bytes=new Uint8Array(buf);for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+    const id=await ensureConversation(classId,view);if(!id||!sameView(view))return;
+    await api('/api/conversations/'+id+'/attachments',{method:'POST',body:JSON.stringify({name:file.name,mime:file.type,contentBase64:btoa(binary)})});
+    if(sameView(view)){$('chatTargetSelect').value='';updateTargetHint();await syncAfterSend(view);}
+  }catch(err){if(sameView(view))$('sendStatus').textContent='附件上传失败：'+err.message;}
+  finally{if(sameView(view)){e.target.value='';attaching=false;setComposerBusy(false);}}
 };
 
 boot();

@@ -642,7 +642,7 @@ test('教师聊天真实页面：发送、查看 AI 建议、确认保存草稿�
     const {doc,$}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),
       ready:({$})=>!$('chatView').hidden && $('cmdList').innerHTML.includes('/check')});
     const post=async(path,body)=>(await fetch(fx.base+'/api/vika/'+path,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)})).json();
-    $('input').value='拟一份分层作业'; await $('sendBtn').onclick();
+    $('chatTargetSelect').value=fx.cls.id;$('input').value='拟一份分层作业'; await $('sendBtn').onclick();
     const {event}=await post('poll',{}); assert.equal(event.text,'拟一份分层作业');
     const items=Array.from({length:8},(_,i)=>({prompt:'Q'+i,itemType:'解答',difficulty:'基础'}));
     await post('reply',{id:event.id,key:'ui-check',text:JSON.stringify({tool:'homework_build',action:'save_draft',params:{title:'测试提议',items}})});
@@ -656,7 +656,7 @@ test('教师聊天真实页面：发送、查看 AI 建议、确认保存草稿�
     await button.onclick();
     assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE title='测试提议'").get().status,'draft');
     const draftId=fx.db.prepare("SELECT id FROM drafts WHERE title='测试提议'").get().id;
-    $('input').value='发布这份草稿'; await $('sendBtn').onclick();
+    $('chatTargetSelect').value=fx.cls.id;$('input').value='给一班准备发布草稿，草稿编号 '+draftId; await $('sendBtn').onclick();
     const publishEvent=(await post('poll',{})).event;
     await post('reply',{id:publishEvent.id,key:'ui-publish',text:JSON.stringify({tool:'homework_assign',action:'publish',params:{draftId}})});
     let publishButton;
@@ -672,7 +672,7 @@ test('教师聊天真实页面：发送、查看 AI 建议、确认保存草稿�
     assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE id=?").get(draftId).status,'draft');
     await publishButton.onclick();
     assert.equal(fx.db.prepare("SELECT status FROM drafts WHERE id=?").get(draftId).status,'published');
-    $('input').value='一个无回执请求';await $('sendBtn').onclick();
+    $('chatTargetSelect').value=fx.cls.id;$('input').value='一个无回执请求';await $('sendBtn').onclick();
     const missing=(await post('poll',{})).event;
     fx.db.prepare('UPDATE messages SET created_at=? WHERE id=?').run(new Date(Date.now()-6*60*1000).toISOString(),missing.id);
     for(let i=0;i<100&&!$('messages').textContent.includes('结果未知');i++) await sleep(60);
@@ -700,7 +700,7 @@ test('教师实际会话脚本：自动讲评结果和已存草稿可见，不�
     const post=async(path,body)=>(await fetch(fx.base+'/api/vika/'+path,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)})).json();
     const call=(tool,action,params)=>JSON.stringify({type:'homework.tool_call',version:1,tool,action,params});
     const quick=[...$('quickChips').querySelectorAll('button')].find(b=>b.textContent.includes('根据错题生成分层练习'));
-    assert.ok(quick);quick.onclick();assert.match($('input').value,/最近一次作业/);await $('sendBtn').onclick();
+    assert.ok(quick);quick.onclick();assert.match($('input').value,/最近一次作业/);$('chatTargetSelect').value=fx.cls.id;await $('sendBtn').onclick();
     let e=(await post('poll',{})).event;
     assert.equal(e.automation,true);assert.match(e.text,/最近一次作业.*分层|最近一次作业.*三层/);const firstJob=e.id;
     await post('reply',{id:e.id,key:'check',text:call('homework_check','review_summary',{})});
@@ -747,7 +747,7 @@ test('教师实际会话脚本：自动讲评结果和已存草稿可见，不�
     assert.ok(workflowTools.every(m=>m.workflow?.jobId===firstJob));
     assert.deepEqual(workflowTools.map(m=>m.workflow.ordinal),[1,2,3]);
     // Another request ending in a failure must stay visibly failed, not inherit prior success.
-    $('input').value='再生成巩固练习';await $('sendBtn').onclick();
+    $('chatTargetSelect').value=fx.cls.id;$('input').value='再生成巩固练习';await $('sendBtn').onclick();
     e=(await post('poll',{})).event;assert.notEqual(e.id,firstJob);
     const nextJob=e.id;
     await post('reply',{id:e.id,key:'second-error',text:call('homework_build','save_draft',{reviewId:'unknown',title:'Invalid draft',items})});
@@ -921,7 +921,7 @@ test('教师单一持续会话，旧会话完整回显并保留实际请求、�
     assert.equal($('newConversation'),null);assert.equal($('conversationSelect'),null);assert.equal($('refreshConversation'),null);
     assert.ok($('messages').textContent.includes('原来第一条回复'));
     assert.ok(!$('messages').textContent.includes('另一班机密'));
-    const send=async text=>{$('input').value=text;await $('sendBtn').onclick();};
+    const send=async text=>{$('chatTargetSelect').value=fx.cls.id;$('input').value=text;await $('sendBtn').onclick();};
     await send('继续刚刚的作业');
     await post('reply',{id:pending.id,key:'second',text:'旧会话迟到回复'});
     const waitFor=async(s)=>{for(let i=0;i<100&&!$('messages').textContent.includes(s);i++)await sleep(60);assert.ok($('messages').textContent.includes(s),s);};
@@ -930,10 +930,12 @@ test('教师单一持续会话，旧会话完整回显并保留实际请求、�
     await post('reply',{id:e.id,key:'third',text:'这次持续对话的回复'});
     await waitFor('这次持续对话的回复');
     const turns=$('messages').querySelectorAll('.chat-turn');
-    assert.equal(turns.length,3);
-    assert.match(turns[1].textContent,/原来第二个聊天的请求.*旧会话迟到回复/s);
-    assert.ok(!turns[2].textContent.includes('旧会话迟到回复'));
-    assert.match(turns[2].textContent,/继续刚刚的作业.*这次持续对话的回复/s);
+    assert.equal(turns.length,4);
+    const older=turns.find(t=>t.textContent.includes('原来第二个聊天的请求')),newer=turns.find(t=>t.textContent.includes('继续刚刚的作业'));
+    assert.match(older.textContent,/原来第二个聊天的请求.*旧会话迟到回复/s);
+    assert.ok(!newer.textContent.includes('旧会话迟到回复'));
+    assert.match(newer.textContent,/继续刚刚的作业.*这次持续对话的回复/s);
+    assert.ok($('messages').textContent.includes('另一班机密'),'同教师已授权另一班历史应进入同一时间线');
     assert.equal(fx.db.prepare('SELECT count(*) n FROM conversations WHERE class_id=?').get(fx.cls.id).n,2);
     const canonical=await Promise.all([api('/api/teacher/conversation',{classId:fx.cls.id}),api('/api/teacher/conversation',{classId:fx.cls.id})]);
     assert.ok(canonical.every(x=>x.conversation.id===original));
@@ -965,11 +967,11 @@ test('统一聊天流中的旧会话人工确认仍走真实原会话，不会�
 test('会话发送期间的新输入不会被异步成功响应清空,失去班级归属不显示历史预览',async()=>{
   const fx=await fixture('delayed-input-fixture',true);
   try{
-    const {$,sandbox}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>!$('sendBtn').disabled&&fx.db.prepare('SELECT COUNT(*) n FROM conversations').get().n>0});
+    const {$,sandbox}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>!$('sendBtn').disabled});
     const original=sandbox.fetch;
     let release;const gate=new Promise(r=>release=r);
     sandbox.fetch=async(url,opts)=>{if(String(url).includes('/messages')&&opts?.method==='POST')await gate;return original(url,opts);};
-    $('input').value='原来的发送内容';const sending=$('sendBtn').onclick();
+    $('chatTargetSelect').value=fx.cls.id;$('input').value='原来的发送内容';const sending=$('sendBtn').onclick();
     assert.ok($('input').disabled);
     $('input').value='异步期间新输入';release();await sending;
     assert.equal($('input').value,'异步期间新输入');
@@ -980,6 +982,7 @@ test('会话发送期间的新输入不会被异步成功响应清空,失去班�
     const active=fx.db.prepare('SELECT id FROM conversations WHERE class_id=?').get(fx.cls.id).id;
     const history=await fetch(fx.base+'/api/conversations/'+active+'/messages',{headers:{authorization:'Bearer '+fx.tokT}});
     assert.equal(history.status,403);const aggregate=await fetch(fx.base+'/api/teacher/conversation/messages?classId='+fx.cls.id,{headers:{authorization:'Bearer '+fx.tokT}});assert.equal(aggregate.status,403);
+    await vm.runInContext('loadHistory(true)',sandbox);assert.ok(!$('messages').textContent.includes('原来的发送内容'));assert.equal($('sendBtn').disabled,true);
     // Stop the browser timer; no real model called.
     clearTimeout(sandbox.hsVikaPoll);sandbox.hsVikaPoll=null;
   }finally{fx.server.close();}
@@ -1182,31 +1185,22 @@ test('聊天等待指示只显示在当前回复区域，真实领取、超时�
   }finally{fx.server.close();}
 });
 
-test('单班会话隐藏选班；多班在会话内显式选择且空班不创建或发送',async()=>{
+test('统一会话启动不建空会话；无班级任务只澄清，选本轮对象不清历史或草稿',async()=>{
   const fx=await fixture('chat-no-context-fixture',true);
   try{
-    const single=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>!$('sendBtn').disabled&&fx.db.prepare('SELECT count(*) n FROM conversations').get().n===1});
-    assert.equal(single.$('taskClassSelect'),null);
-    const teacher=fx.db.prepare("SELECT id FROM users WHERE role='teacher'").get();
-    const other=A.createClass(fx.db,teacher.id,'另一个班');
-    const multiple=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>$('conversationStatus').textContent.includes('请先选择班级')});
-    assert.equal(multiple.$('taskClassSelect').value,'');assert.equal(multiple.$('sendBtn').disabled,true);
-    multiple.$('input').value='发送测试';await multiple.$('sendBtn').onclick();
-    assert.equal(fx.db.prepare('SELECT count(*) n FROM conversations').get().n,1);
-    assert.equal(fx.db.prepare('SELECT count(*) n FROM messages').get().n,0);
-    const selector=multiple.$('taskClassSelect');
-    selector.value=fx.cls.id;selector.onchange();
-    for(let i=0;i<50&&multiple.$('sendBtn').disabled;i++)await sleep(20);
-    assert.equal(multiple.$('sendBtn').disabled,false);
-    assert.equal(fx.db.prepare('SELECT count(*) n FROM conversations').get().n,1);
-    multiple.$('input').value='仅一班的未发送草稿';
-    selector.value=other.id;selector.onchange();
-    for(let i=0;i<50&&multiple.$('sendBtn').disabled;i++)await sleep(20);
-    assert.equal(multiple.$('input').value,'');assert.equal(fx.db.prepare('SELECT count(*) n FROM conversations').get().n,2);
-    selector.value=fx.cls.id;selector.onchange();
-    for(let i=0;i<50&&multiple.$('sendBtn').disabled;i++)await sleep(20);
-    assert.equal(multiple.$('input').value,'仅一班的未发送草稿');
-    assert.equal(fx.db.prepare('SELECT count(*) n FROM messages').get().n,0);
+    const single=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>!$('sendBtn').disabled});
+    assert.equal(single.$('taskClassSelect'),null);assert.equal(single.$('chatTargetSelect').value,'');assert.equal(fx.db.prepare('SELECT count(*) n FROM conversations').get().n,0);
+    single.$('input').value='生成练习';await single.$('sendBtn').onclick();assert.equal(single.$('chatClarification').hidden,false);assert.equal(fx.db.prepare('SELECT count(*) n FROM messages').get().n,0);
+    const teacher=fx.db.prepare("SELECT id FROM users WHERE role='teacher'").get(),other=A.createClass(fx.db,teacher.id,'另一个班');
+    const multiple=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>!$('sendBtn').disabled});
+    const sel=multiple.$('chatTargetSelect');assert.equal(sel.value,'');
+    multiple.$('input').value='一份未发送草稿';sel.value=fx.cls.id;sel.onchange();sel.value=other.id;sel.onchange();
+    assert.equal(multiple.$('input').value,'一份未发送草稿');assert.equal(fx.db.prepare('SELECT count(*) n FROM conversations').get().n,0);
+    sel.value='';sel.onchange();multiple.$('input').value='继续处理作业';await multiple.$('sendBtn').onclick();assert.equal(fx.db.prepare('SELECT count(*) n FROM conversations').get().n,0);
+    multiple.$('clarifyTarget').value=other.id;multiple.$('clarifyTarget').onchange();await multiple.$('clarifyConfirm').onclick();
+    assert.equal(fx.db.prepare('SELECT class_id FROM conversations').get().class_id,other.id);
+    assert.equal(fx.db.prepare('SELECT count(*) n FROM messages').get().n,1);
+    assert.match(multiple.$('messages').textContent,/继续处理作业/);
     const compose=await runPage(fx,{page:'compose',scripts:TEACHER_SCRIPTS('compose'),ready:({$})=>!!$('taskClassSelect')&&$('taskClassSelect').children.length===3});
     assert.equal(compose.$('taskClassSelect').value,'');assert.equal(compose.$('sidebar').querySelector('select'),null);
   }finally{fx.server.close();}
@@ -1322,80 +1316,48 @@ test('分页回归：教师班级名单、作业历史、学生作业和通知',
  } finally {fx.server.close();}
 });
 
-test('多班会话延迟 A→B→A 状态隔离；发送/附件进行中拒绝切班且失败保留本班草稿',async()=>{
+test('统一会话选择本轮对象不清历史；发送失败先核实、附件捕获原目标',async()=>{
  const fx=await fixture();
  try{
   const teacher=fx.db.prepare("SELECT id FROM users WHERE role='teacher'").get(),other=A.createClass(fx.db,teacher.id,'合成另一班');
-  const api=async(path,body)=>{const r=await fetch(fx.base+path,{method:body===undefined?'GET':'POST',headers:{authorization:'Bearer '+fx.tokT,'content-type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});assert.ok(r.ok);return r.json();};
-  const a=(await api('/api/teacher/conversation',{classId:fx.cls.id})).conversation.id,b=(await api('/api/teacher/conversation',{classId:other.id})).conversation.id;
-  await api('/api/conversations/'+a+'/messages',{content:'A班旧记录'});
-  await api('/api/conversations/'+b+'/messages',{content:'B班独立记录'});
-  const {doc,$,sandbox}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>!!$('taskClassSelect')&&$('conversationStatus').textContent.includes('请选择')||!!$('taskClassSelect')&&$('conversationStatus').textContent.includes('请先选择')});
-  const sel=$('taskClassSelect'),select=id=>{sel.value=id;sel.onchange();};
-  const until=async(predicate)=>{for(let i=0;i<100&&!predicate();i++)await sleep(20);assert.ok(predicate());};
-  let release,started;const gate=new Promise(r=>release=r),startedGate=new Promise(r=>started=r),original=sandbox.fetch;
-  let delayed=false;sandbox.fetch=async(url,opts)=>{
-    const u=String(url);
-    if(!delayed&&u.includes('/api/teacher/conversation/messages?classId='+encodeURIComponent(fx.cls.id))){
-      delayed=true;const response=await original(url,opts);started();await gate;return response;
-    }
-    return original(url,opts);
-  };
-  select(fx.cls.id);await startedGate;
-  select(other.id);await until(()=>$('messages').textContent.includes('B班独立记录')&&!$('sendBtn').disabled);
-  assert.ok(!$('messages').textContent.includes('A班旧记录'));
-  await api('/api/conversations/'+a+'/messages',{content:'A班新记录'});
-  select(fx.cls.id);await until(()=>$('messages').textContent.includes('A班新记录')&&!$('sendBtn').disabled);
-  release();await sleep(80);
-  assert.equal($('messages').querySelectorAll('.msg.user').length,2);
-  assert.ok(!$('messages').textContent.includes('B班独立记录'));
-  let failRelease,failStarted;const failingGate=new Promise(r=>failRelease=r),hasFail=new Promise(r=>failStarted=r);
-  sandbox.fetch=async(url,opts)=>{if(String(url).endsWith('/api/conversations/'+a+'/messages')&&opts?.method==='POST'){failStarted();await failingGate;return new Response(JSON.stringify({error:'合成发送失败'}),{status:500});}return original(url,opts);};
-  $('input').value='保留在A班的未确认发送';const sending=$('sendBtn').onclick();await hasFail;
-  assert.equal(sel.disabled,true);select(other.id);assert.equal(sel.value,fx.cls.id);
-  failRelease();await sending;assert.equal($('input').value,'保留在A班的未确认发送');
-  assert.ok($('sendStatus').textContent.includes('发送未确认'));
-  sandbox.fetch=original;select(other.id);await until(()=>!$('sendBtn').disabled);assert.equal($('input').value,'');assert.equal($('sendStatus').textContent,'');
-  let bufRelease,bufStarted;const bufGate=new Promise(r=>bufRelease=r),bufReady=new Promise(r=>bufStarted=r);
-  sandbox.fetch=async(url,opts)=>{if(String(url).endsWith('/api/conversations/'+b+'/attachments'))return new Response(JSON.stringify({error:'合成拒绝附件'}),{status:500});return original(url,opts);};
-  $('attachBtn').onclick();const uploading=$('attach').onchange({target:{files:[{name:'fixture.txt',type:'text/plain',size:1,arrayBuffer:async()=>{bufStarted();await bufGate;return new Uint8Array([65]).buffer;}}],value:'fixture'}});
-  await bufReady;assert.equal(sel.disabled,true);select(fx.cls.id);assert.equal(sel.value,other.id);
-  bufRelease();await uploading;assert.ok($('messages').textContent.includes('附件上传失败'));
-  sandbox.fetch=original;select(fx.cls.id);await until(()=>!$('sendBtn').disabled);
-  assert.equal($('input').value,'保留在A班的未确认发送');assert.ok($('sendStatus').textContent.includes('发送未确认'));assert.ok(!$('messages').textContent.includes('B班独立记录'));assert.ok(!$('messages').textContent.includes('附件上传失败'));
-  assert.equal(fx.db.prepare('SELECT count(*) n FROM messages').get().n,3);
+  const call=async(path,body)=>{const r=await fetch(fx.base+path,{method:body===undefined?'GET':'POST',headers:{authorization:'Bearer '+fx.tokT,'content-type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});assert.ok(r.ok);return r.json();};
+  const a=(await call('/api/teacher/conversation',{classId:fx.cls.id})).conversation.id,b=(await call('/api/teacher/conversation',{classId:other.id})).conversation.id;
+  await call('/api/conversations/'+a+'/messages',{content:'历史A'});await call('/api/conversations/'+b+'/messages',{content:'历史B'});
+  const {$,sandbox}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>!$('sendBtn').disabled&&$('messages').textContent.includes('历史A')&&$('messages').textContent.includes('历史B')});
+  const sel=$('chatTargetSelect'),select=id=>{sel.value=id;sel.onchange();};
+  const original=sandbox.fetch;let failRelease,failStarted;const gate=new Promise(r=>failRelease=r),started=new Promise(r=>failStarted=r);let target;
+  sandbox.fetch=async(url,opts)=>{if(String(url).endsWith('/api/teacher/chat/messages')&&opts?.method==='POST'){target=JSON.parse(opts.body).classId;failStarted();await gate;return new Response(JSON.stringify({error:'合成发送失败'}),{status:500});}return original(url,opts);};
+  select(fx.cls.id);$('input').value='保留未确认发送';const sending=$('sendBtn').onclick();await started;assert.equal(sel.disabled,true);assert.equal(target,fx.cls.id);
+  select(other.id);failRelease();await sending;assert.equal($('input').value,'保留未确认发送');assert.ok($('sendStatus').textContent.includes('发送未确认'));assert.equal($('sendBtn').disabled,true);
+  assert.match($('messages').textContent,/历史A/);assert.match($('messages').textContent,/历史B/);
+  sandbox.fetch=original;await vm.runInContext('openTimeline()',sandbox);assert.equal($('sendBtn').disabled,false);assert.equal($('input').value,'保留未确认发送');
+  let bufRelease,bufStarted;const bufGate=new Promise(r=>bufRelease=r),bufReady=new Promise(r=>bufStarted=r);let attachPath;
+  sandbox.fetch=async(url,opts)=>{if(String(url).endsWith('/attachments')){attachPath=String(url);return new Response(JSON.stringify({error:'合成拒绝附件'}),{status:500});}return original(url,opts);};
+  select(other.id);$('attachBtn').onclick();const uploading=$('attach').onchange({target:{files:[{name:'fixture.txt',type:'text/plain',size:1,arrayBuffer:async()=>{bufStarted();await bufGate;return new Uint8Array([65]).buffer;}}],value:'fixture'}});
+  await bufReady;assert.equal(sel.disabled,true);select(fx.cls.id);bufRelease();await uploading;
+  assert.ok(attachPath.includes('/api/conversations/'+b+'/attachments'));assert.ok($('sendStatus').textContent.includes('附件上传失败'));
+  assert.equal($('input').value,'保留未确认发送');assert.match($('messages').textContent,/历史A/);assert.match($('messages').textContent,/历史B/);assert.equal(fx.db.prepare('SELECT count(*) n FROM messages').get().n,2);
  }finally{fx.server.close();}
 });
 
-test('多班加载失败禁输入且可重试；旧会话教师确认在途锁定班级并保留原始归属',async()=>{
+test('统一会话加载失败禁输入且可重试；旧会话人工确认不受本轮对象变化影响',async()=>{
  const token='class-confirm-synthetic-token',fx=await fixture(token);
  try{
   const call=async(path,auth,body)=>{const r=await fetch(fx.base+path,{method:'POST',headers:{authorization:'Bearer '+auth,'content-type':'application/json'},body:JSON.stringify(body)});assert.ok(r.ok);return r.json();};
   const teacher=fx.db.prepare("SELECT id FROM users WHERE role='teacher'").get(),other=A.createClass(fx.db,teacher.id,'合成班B');
   const canonical=(await call('/api/teacher/conversation',fx.tokT,{classId:fx.cls.id})).conversation.id;
   const legacy=(await call('/api/conversations',fx.tokT,{classId:fx.cls.id,title:'合成旧会话'})).conversation.id;
-  await call('/api/conversations/'+legacy+'/messages',fx.tokT,{content:'旧班请求草稿'});
-  const {event}=await call('/api/vika/poll',token,{});
+  await call('/api/conversations/'+legacy+'/messages',fx.tokT,{content:'旧班请求草稿'});const {event}=await call('/api/vika/poll',token,{});
   await call('/api/vika/reply',token,{id:event.id,key:'scope-legacy',text:JSON.stringify({tool:'homework_build',action:'save_draft',params:{title:'合成确认草稿',items:Array.from({length:8},(_,i)=>({prompt:'Fixture '+i,itemType:'解答',difficulty:'基础'}))}})});
-  const {doc,$,sandbox}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),ready:({$})=>!!$('taskClassSelect')&&$('conversationStatus').textContent.includes('请先选择')});
-  const sel=$('taskClassSelect'),select=id=>{sel.value=id;sel.onchange();};
-  const until=async(predicate)=>{for(let i=0;i<100&&!predicate();i++)await sleep(20);assert.ok(predicate());};
-  const original=sandbox.fetch;let failed=false;
-  sandbox.fetch=async(url,opts)=>{if(!failed&&String(url).includes('/api/teacher/conversation/messages?classId=')){failed=true;return new Response(JSON.stringify({error:'合成历史加载失败'}),{status:500});}return original(url,opts);};
-  select(fx.cls.id);await until(()=>!$('retryChatScope').hidden);
-  assert.equal($('sendBtn').disabled,true);assert.equal($('attachBtn').disabled,true);
-  assert.equal(fx.db.prepare("SELECT count(*) n FROM drafts WHERE title='合成确认草稿'").get().n,0);
-  sandbox.fetch=original;await $('retryChatScope').onclick();
-  await until(()=>!$('sendBtn').disabled&&doc.querySelectorAll('#messages button').some(x=>x.textContent.includes('确认执行')));
-  const button=doc.querySelectorAll('#messages button').find(x=>x.textContent.includes('确认执行'));
-  let release,started;const gate=new Promise(r=>release=r),hasStarted=new Promise(r=>started=r);let confirmedPath;
+  const {doc,$,sandbox}=await runPage(fx,{page:'teacher',scripts:TEACHER_SCRIPTS('teacher'),mutate:(src,code)=>src==='/teacher.js'?'let __failOnce=true;\n'+code.replace('const epoch=sendEpoch,view=viewEpoch,cursor=onlyReplies?replyCursor:0;','if(__failOnce){__failOnce=false;throw Error("合成历史失败");}const epoch=sendEpoch,view=viewEpoch,cursor=onlyReplies?replyCursor:0;'):code,ready:({$})=>!$('retryChatScope').hidden&&$('sendBtn').disabled});
+  assert.equal($('attachBtn').disabled,true);assert.equal(fx.db.prepare("SELECT count(*) n FROM drafts WHERE title='合成确认草稿'").get().n,0);
+  await vm.runInContext('openTimeline()',sandbox);assert.equal($('sendBtn').disabled,false);
+  const button=doc.querySelectorAll('#messages button').find(x=>x.textContent.includes('确认执行'));assert.ok(button);
+  const sel=$('chatTargetSelect');sel.value=other.id;sel.onchange();
+  let release,started;const gate=new Promise(r=>release=r),hasStarted=new Promise(r=>started=r);let confirmedPath;const original=sandbox.fetch;
   sandbox.fetch=async(url,opts)=>{if(String(url).includes('/confirm/')){confirmedPath=String(url);started();await gate;}return original(url,opts);};
-  const confirming=button.onclick();await hasStarted;
-  assert.equal(sel.disabled,true);select(other.id);assert.equal(sel.value,fx.cls.id);
-  assert.ok(confirmedPath.includes('/api/conversations/'+legacy+'/confirm/'));assert.ok(!confirmedPath.includes(canonical));
-  release();await confirming;assert.equal(sel.disabled,false);
-  const saved=fx.db.prepare("SELECT class_id FROM drafts WHERE title='合成确认草稿'").get();assert.equal(saved.class_id,fx.cls.id);
-  select(other.id);await until(()=>!$('sendBtn').disabled);assert.ok(!$('messages').textContent.includes('合成确认草稿'));
-  select(fx.cls.id);await until(()=>!$('sendBtn').disabled);assert.ok($('messages').textContent.includes('合成确认草稿'));
+  const confirming=button.onclick();await hasStarted;assert.equal(sel.disabled,true);assert.ok(confirmedPath.includes('/api/conversations/'+legacy+'/confirm/'));assert.ok(!confirmedPath.includes(canonical));release();await confirming;
+  const saved=fx.db.prepare("SELECT class_id FROM drafts WHERE title='合成确认草稿'").get();assert.equal(saved.class_id,fx.cls.id);assert.equal(sel.disabled,false);
+  sel.value=other.id;sel.onchange();assert.ok($('messages').textContent.includes('合成确认草稿'));
  }finally{fx.server.close();}
 });

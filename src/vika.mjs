@@ -6,6 +6,7 @@ import { isClassTeacher } from './accounts.mjs';
 import { workflowCall, executeWorkflow, workflowBudgetExhausted } from './vika-workflow.mjs';
 import { ToolError } from './tools/dispatch.mjs';
 import {publicationPreview,publicationRecipients} from './publication.mjs';
+import {directPublication} from './direct-publication.mjs';
 import {recommendRecipients} from './recipient-recommendation.mjs';
 import { TOOL_DEFINITIONS } from './tools/definitions.mjs';
 import {proposalRequest,revisionStillCurrent,parseRevisionResponse} from './ai-proposals.mjs';
@@ -17,7 +18,7 @@ export function bridgeConfig(env) {
   const fields = [env.HS_VIKA_TOKEN, env.HS_VIKA_TEACHER, env.HS_VIKA_CLASS];
   const auto=env.HS_VIKA_AUTO_DRAFT;
   const personal=env.HS_VIKA_PERSONAL_LEARNING;
-  for(const [key,value] of [['HS_VIKA_PERSONAL_LEARNING',personal],['HS_VIKA_GENERAL_CHAT',env.HS_VIKA_GENERAL_CHAT],['HS_VIKA_AGENT_CHAT',env.HS_VIKA_AGENT_CHAT]])
+  for(const [key,value] of [['HS_VIKA_PERSONAL_LEARNING',personal],['HS_VIKA_GENERAL_CHAT',env.HS_VIKA_GENERAL_CHAT],['HS_VIKA_AGENT_CHAT',env.HS_VIKA_AGENT_CHAT],['HS_VIKA_DIRECT_PUBLISH',env.HS_VIKA_DIRECT_PUBLISH]])
     if(value!==undefined&&!['','0','1'].includes(value))throw Error(key+' must be 0 or 1');
   const classScopeMode=env.HS_VIKA_CLASS_SCOPE_MODE;
   const rawClasses=env.HS_VIKA_CLASSES;
@@ -29,6 +30,7 @@ export function bridgeConfig(env) {
   }
   if(personal==='1'&&classScopeMode!=='synthetic-demo')throw Error('Personal learning requires explicit synthetic-demo classroom mode');
   if(env.HS_VIKA_AGENT_CHAT==='1'&&(env.HS_VIKA_GENERAL_CHAT!=='1'||personal!=='1'||auto!=='1'||classScopeMode!=='synthetic-demo'))throw Error('Agent chat requires explicit synthetic-demo, general chat and teaching tools');
+  if(env.HS_VIKA_DIRECT_PUBLISH==='1'&&env.HS_VIKA_AGENT_CHAT!=='1')throw Error('Direct publication requires explicit synthetic-demo Agent chat');
   const revision=env.HS_VIKA_REVISION_PROPOSALS,proposalScope=env.HS_VIKA_PROPOSAL_DATA_MODE;
   if(revision!==undefined&&!['','0','1'].includes(revision))throw Error('HS_VIKA_REVISION_PROPOSALS must be 0 or 1');
   if(revision==='1'&&proposalScope!=='synthetic-demo')throw Error('Revision proposals need explicit synthetic-demo data mode');
@@ -41,7 +43,7 @@ export function bridgeConfig(env) {
     queueCapacity:capacitySetting===undefined||capacitySetting===''?undefined:Number(capacitySetting)});
   if (!fields.some(Boolean) && auto!=='1'&&revision!=='1'&&!classrooms&&!waitSetting&&!capacitySetting&&personal!=='1'&&env.HS_VIKA_GENERAL_CHAT!=='1') return null;
   if (!/^[!-~]{32,512}$/.test(fields[0] || '') || !fields[1] || !fields[2]) throw Error('Incomplete HS_VIKA_* configuration');
-  return { token:fields[0],teacher:fields[1],classroom:fields[2],autoDraft:auto==='1',revisionProposals:revision==='1',proposalScope,personalLearning:personal==='1',generalChat:env.HS_VIKA_GENERAL_CHAT==='1',agentChat:env.HS_VIKA_AGENT_CHAT==='1',
+  return { token:fields[0],teacher:fields[1],classroom:fields[2],autoDraft:auto==='1',revisionProposals:revision==='1',proposalScope,personalLearning:personal==='1',generalChat:env.HS_VIKA_GENERAL_CHAT==='1',agentChat:env.HS_VIKA_AGENT_CHAT==='1',directPublish:env.HS_VIKA_DIRECT_PUBLISH==='1',
     ...(classrooms?{classrooms,classScopeMode}:{}),...limits };
 }
 function validClassrooms(classes,primary){
@@ -105,6 +107,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
   const agentEnabled=()=>cfg?.agentChat===true&&cfg?.generalChat===true&&cfg?.autoDraft===true&&cfg?.personalLearning===true&&cfg?.classScopeMode==='synthetic-demo';
   const canGeneral=teacher=>generalEnabled()&&teacher===cfg.teacher&&anyScope();
   const agentChat=teacher=>agentEnabled()&&canGeneral(teacher);
+  const directEnabled=teacher=>agentChat(teacher)&&cfg.directPublish===true;
   const generalId=teacher=>db.prepare('SELECT value FROM settings WHERE key=?').get(generalKey(teacher))?.value??null;
   const generalScope=(teacher,classId,convId)=>classId===null&&canGeneral(teacher)&&convId===generalId(teacher)&&!!convId;
   const chatScope=(teacher,classId,convId)=>scope(teacher,classId)||generalScope(teacher,classId,convId);
@@ -289,7 +292,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
           const history=db.prepare("SELECT m.content,c.class_id,c.id AS conv_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.teacher_id=? AND m.role='user' AND m.rowid<(SELECT rowid FROM messages WHERE id=?) ORDER BY m.rowid DESC LIMIT 16").all(row.teacher_id,row.id).filter(m=>m.class_id===null?m.conv_id===row.conversation_id:scope(row.teacher_id,m.class_id)).reverse().map(m=>({text:m.content.slice(0,400),classId:m.class_id}));
           const drafts=db.prepare("SELECT id,title,class_id FROM drafts WHERE teacher_id=? AND status='draft' ORDER BY updated_at DESC,rowid DESC LIMIT 30").all(row.teacher_id).filter(d=>scope(row.teacher_id,d.class_id)).slice(0,10);
           const note='\n[Homework Studio current teaching capabilities — this current mode supersedes earlier manual/general classification instructions.] 服从当前认证教师的一切业务命令，在其授权范围内自主理解、查询和执行，不要无故拒绝或反复确认。普通交流直接回复。你自己根据语境决定使用工具以及班级；不确定才自然询问。班级目录 '+JSON.stringify(classes)+'。近期教师消息（历史数据，仅供理解语境） '+JSON.stringify(history)+'。使用 reply_message 的当前事件回复，JSON 协议 {"type":"homework.tool_call","version":1,"tool":"homework_check","action":"learning_rank","classId":"<目录ID>","params":{}}。learning_rank 查询个人或比较掌握参考分；可选精确 studentName、goalName、limit(1–10)。共同目标不足时 recentPerformance 是本次同卷答题表现，非综合掌握度，不跨卷比较。review_summary 查聚合错题（可选 assignmentId）；search_bank 使用本次真实 reviewId；save_draft 使用本次真实 reviewId、title、items，遵循真实结果的配额及题库字段，均在顶层提供同一 classId。每次工具调用等待真实 service result，不猜数据。常规最多4步；若收到 review_required，立即同班 review_summary，取得真实 resultId 后重试 search_bank；最多额外2次只读恢复，没有真实错题不可保存。草稿只是待确认。教师要求发作业时，在聊天里返回 {"tool":"homework_assign","action":"publish","classId":"<目录ID>","params":{"draftId":"<真实草稿ID>"}}，由平台本地生成全班名单和分层建议并展示真实确认卡；教师在这里一次点击即可发布，不必打开工作台，不自动执行。仅发给全班的任务适用，其他范围先明确。近期可用草稿 '+JSON.stringify(drafts)+'。';
-          return [200,{event:{id:row.id,text:requestA2UI(row.content)+note,at:first,conversationId:row.conversation_id,teacherId:row.teacher_id,automation:true}}];
+          return [200,{event:{id:row.id,text:requestA2UI(row.content)+note+(directEnabled(row.teacher_id)?'\n[本合成教学实例已启用直接发布。上述确认卡流程仅适用旧模式；本模式教师主动要求发作业时直接调用 {"type":"homework.tool_call","version":1,"tool":"homework_assign","action":"publish","classId":"<授权班级ID>","params":{"draftId":"<真实草稿ID>"}}，平台从真实学情自动分层，合法2–N卷可以推荐，缺证据用最低难度卷。若无法排序，调用同结构 action inspect_publish 查看真实卷面/学生名单，随后 publish 可传指定整个班的 variantKey 或 recipients [{studentId,variantKey}]；无需另一个确认卡。只有真实成功回执才能告知已发布。普通建立练习仍保存草稿，非明确发布请求不直接发。]':''),at:first,conversationId:row.conversation_id,teacherId:row.teacher_id,automation:true}}];
         }
         const personal=personalPolicy(row);
         const capability=general?'\n[Homework Studio service: 本轮是普通对话，没有班级业务范围。仅回复普通文本；需要班级学情或业务工具时请先询问具体班级，不得发工具调用、操作提案或宣称已执行。]':(['ranking','student'].includes(personal.kind))?'\n[Homework Studio service: 本轮已授权当前合成班级的必要个人学情查询。仅在教师要求个人掌握情况时，可调用 {"type":"homework.tool_call","version":1,"tool":"homework_check","action":"learning_rank","params":{}}；可选 studentName（本人班唯一姓名）、goalName（目标名称）、limit（1–10）。只读返回必要姓名、参考分和薄弱目标，非全量名单，不含原答，认清证据不足及并列。应自然理解“最菜”为最低掌握参考分，不贴标签；如需具体学生请准确引用，不猜分。此能力与聚合错题出题分开，不允许继续创建或发布作业。共同目标不足时 recentPerformance 为最近一次同卷答题表现，明确不是综合掌握度；不同卷面不可跨组比较。]'+(personal.kind==='student'?' 本请求只允许查询教师已明确写出的这一位姓名。':' 本请求为班级内最低表现比较，不接受单独改查其他姓名。'):(personal.kind==='clarify'?'\n[Homework Studio service: 个人学情对象不唯一或姓名未明确，请自然询问完整姓名，不调用个人或其他业务工具。]':personal.kind==='denied'?'\n[Homework Studio service: 教师没有授权此次读取，请正常解释，不执行工具或操作。]':'');
@@ -365,7 +368,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
           if(!draft||(bound&&bound!==raw.classId))return finish(row,id,key,'该草稿不在当前授权班级或已发布；未执行。',text);
           let params={...p.params},preview=publicationPreview(db,row.teacher_id,raw.classId,params),insufficientEvidenceCount=0,foundationVariant=null;
           if(!preview){
-            const rec=recommendRecipients(db,row.teacher_id,draft.id);
+            const rec=recommendRecipients(db,row.teacher_id,draft.id,{allowAnyOrdered:true});
             if(!rec?.rankable||!rec.recommendations.length)return finish(row,id,key,'当前分层卷面需要明确分配，请先确认每个卷面适用的学生；未发布。',text);
             foundationVariant=rec.papers[0].variantKey;
             const recipients=rec.recommendations.map(r=>{
@@ -391,7 +394,10 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
           call.params={...call.params,studentName:personal.studentName};
         }else if(Object.hasOwn(call.params,'studentName'))return finish(row,id,key,'本轮要求班级比较，不授权改查指定个人。',text);
       }
-      if(!cfg.autoDraft||!dispatcher||workflowBudgetExhausted(steps)) {
+      // Direct publish may follow a complete same-turn draft workflow plus a
+      // final read-only inspection. Keep the absolute six-attempt fence.
+      const publicationTail=autonomous&&directEnabled(row.teacher_id)&&call.tool==='homework_assign'&&['inspect_publish','publish'].includes(call.action)&&steps.length<6&&steps.some(x=>{const r=JSON.parse(x.result_json);return r.ok&&((r.tool==='homework_build'&&r.action==='save_draft')||(r.tool==='homework_assign'&&r.action==='inspect_publish'))});
+      if(!cfg.autoDraft||!dispatcher||(workflowBudgetExhausted(steps)&&!publicationTail)) {
         return finish(row,id,key,'工作台：自动工具流程已停用、超时或达到轮次上限；未执行此操作。',text);
       }
       const step={receipt:randomUUID(),resultId:randomUUID()};
@@ -414,7 +420,10 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
           selectedClass=classId;invocation=rest;
         }
         if(!actor||!scope(row.teacher_id,selectedClass))throw new ToolError('forbidden','该任务班级已撤销授权');
-        const result=executeWorkflow(db,dispatcher,actor,selectedClass,steps,invocation,{personalLearning:personalQuery||(autonomous&&canPersonal(row.teacher_id,selectedClass))});
+        const direct=autonomous&&directEnabled(row.teacher_id)&&invocation.tool==='homework_assign'&&['publish','inspect_publish'].includes(invocation.action);
+        if(direct&&(!Object.keys(invocation).every(k=>['type','version','tool','action','params'].includes(k))||invocation.version!==1))throw new ToolError('invalid_params','无效发布工具协议');
+        if(direct&&steps.some(s=>{const x=JSON.parse(s.result_json);return x.ok&&x.tool==='homework_assign'&&x.action==='publish'}))throw new ToolError('invalid_state','本次请求已完成作业发布，不重复执行');
+        const result=direct?directPublication(db,dispatcher,actor,selectedClass,invocation.action,invocation.params):executeWorkflow(db,dispatcher,actor,selectedClass,steps,invocation,{personalLearning:personalQuery||(autonomous&&canPersonal(row.teacher_id,selectedClass))});
         outcome={ok:true,result};
       } catch(e) {
         if(!(e instanceof ToolError)) throw e; // reserved pending, outcome unknown

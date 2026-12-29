@@ -51,7 +51,7 @@ function batchEvidence(db,classId,assignmentId){
   return new Map(rows.map(row=>[row.student_id,row]));
 }
 
-export function recommendRecipients(db,teacherId,draftId) {
+export function recommendRecipients(db,teacherId,draftId,{allowAnyOrdered=false}={}) {
   const draft=db.prepare("SELECT * FROM drafts WHERE id=? AND teacher_id=? AND status='draft'").get(draftId,teacherId);
   if(!draft || !isClassTeacher(db,draft.class_id,teacherId)) return null;
   const members=db.prepare('SELECT user_id FROM class_members WHERE class_id=? ORDER BY user_id').all(draft.class_id);
@@ -63,7 +63,7 @@ export function recommendRecipients(db,teacherId,draftId) {
   }).sort((a,b)=>(a.points??Infinity)-(b.points??Infinity)||a.variantKey.localeCompare(b.variantKey));
   // Require three distinct, fully classified levels; don't make up meaning
   // in arbitrary A/B/C labels or choose silently among identical papers.
-  const rankable=papers.length===3&&papers.every(p=>p.points!==null)&&papers[0].points<papers[1].points&&papers[1].points<papers[2].points;
+  const rankable=(allowAnyOrdered?papers.length>=2:papers.length===3)&&papers.every((p,i)=>p.points!==null&&(i===0||papers[i-1].points<p.points));
   const source=draft.unit?.trim()?db.prepare(
     'SELECT id,title,published_at FROM assignments WHERE teacher_id=? AND class_id=? AND unit=? ORDER BY published_at DESC,rowid DESC LIMIT 1'
   ).get(teacherId,draft.class_id,draft.unit):null;
@@ -79,9 +79,9 @@ export function recommendRecipients(db,teacherId,draftId) {
       unjudged:previous.total-previous.correct-previous.partial-previous.wrong,total:previous.total};
     if(evidence.total<3 || evidence.unjudged>0)return unknown('已判证据不足（至少三题且全部有效判定），请教师手动分配',evidence);
     const rate=(evidence.correct+evidence.partial*0.5)/evidence.total;
-    const index=rate<0.5?0:rate>=0.8?2:1;
-    return {studentId,variantKey:papers[index].variantKey,hints:index!==2,evidence,
-      reason:index===0?'加强基础练习':index===1?'巩固与拓展':'尝试挑战练习'};
+    const index=rate<0.5?0:rate>=0.8?papers.length-1:papers.length===2?0:Math.min(papers.length-2,1+Math.floor((rate-0.5)/0.3*(papers.length-2)));
+    return {studentId,variantKey:papers[index].variantKey,hints:index!==papers.length-1,evidence,
+      reason:index===0?'加强基础练习':index===papers.length-1?'尝试挑战练习':'巩固与拓展'};
   });
   return {draftId:draft.id,revision:draft.revision,source:source?{...source}:null,rankable,papers,recommendations};
 }

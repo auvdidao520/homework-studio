@@ -7,7 +7,7 @@ import {bridgeConfig,createBridge} from '../src/vika.mjs';
 import {learningRank} from '../src/learning-rank.mjs';
 const token='synthetic-natural-chat-token-for-tests-only';
 const invocation=(tool,action,params)=>JSON.stringify({type:'homework.tool_call',version:1,tool,action,params});
-async function fixture(t,agentChat=false){
+async function fixture(t,agentChat=false,directPublish=false){
  const db=openDb(':memory:');const teacher=A.createUser(db,{role:'teacher',username:'owner',displayName:'Owner',password:'pw'}),stranger=A.createUser(db,{role:'teacher',username:'stranger',displayName:'Stranger',password:'pw'});
  const a=A.createClass(db,teacher.id,'算法训练一班'),b=A.createClass(db,teacher.id,'算法训练二班'),x=A.createClass(db,stranger.id,'外部实验班');
  const students=['低甲','低乙','高丙','缺证据'].map((displayName,i)=>A.createUser(db,{role:'student',username:'student-'+i,displayName,password:'pw'}));
@@ -25,7 +25,7 @@ async function fixture(t,agentChat=false){
  }
  paper('a1',a,teacher,students[0],'wrong');paper('a2',a,teacher,students[1],'wrong');paper('a3',a,teacher,students[2],'correct');paper('a4',a,teacher,students[3],'partial');
  paper('b1',b,teacher,students[0],'correct');paper('x1',x,stranger,outside,'correct');
- const cfg={token,teacher:teacher.id,classroom:a.id,classrooms:[a.id,b.id],classScopeMode:'synthetic-demo',autoDraft:true,personalLearning:true,generalChat:true,agentChat};
+ const cfg={token,teacher:teacher.id,classroom:a.id,classrooms:[a.id,b.id],classScopeMode:'synthetic-demo',autoDraft:true,personalLearning:true,generalChat:true,agentChat,directPublish};
  const app=createAppServer({db,vika:cfg});await new Promise(r=>app.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+app.address().port;
  t.after(async()=>{app.closeAllConnections();await new Promise(r=>app.close(r));db.close()});
  const api=async(path,auth,body)=>{const r=await fetch(base+path,{method:body===undefined?'GET':'POST',headers:{'content-type':'application/json',...(auth?{authorization:'Bearer '+auth}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});return {status:r.status,data:await r.json()}};
@@ -212,4 +212,52 @@ test('unified chat displays a real tiered publication preview and one teacher cl
  assert.deepEqual(f.count(['assignments','assignment_recipients','notifications']),after);
  const h=(await f.api('/api/teacher/chat/messages?after=0',f.auth)).data.messages.find(x=>x.id===m.id);
  assert.equal(h.applied,true);assert.equal(h.artifact.assignmentId,assignmentId);
+});
+
+test('explicit synthetic direct publication uses two ordered tiers and actual student papers without confirmation',async t=>{
+ const f=await fixture(t,true,true),db=f.db,at=new Date().toISOString();
+ db.prepare('INSERT INTO assignments(id,class_id,teacher_id,title,unit,created_at,published_at) VALUES(?,?,?,?,?,?,?)').run('direct-source',f.a.id,f.teacher.id,'source','unit',at,at);
+ for(let i=0;i<3;i++)db.prepare("INSERT INTO assignment_items(id,assignment_id,ordinal,prompt,item_type,difficulty,goal_id) VALUES(?,?,?,?,'解答','基础','g')").run('direct-i'+i,'direct-source',i+1,'old'+i);
+ for(let i=0;i<4;i++){
+  const stu=f.students[i];db.prepare('INSERT INTO assignment_recipients(id,assignment_id,student_id) VALUES(?,?,?)').run('direct-r'+i,'direct-source',stu.id);
+  if(i===3)continue;
+  db.prepare("INSERT INTO submissions(id,assignment_id,student_id,kind,received_at) VALUES(?,?,?,'initial',?)").run('direct-s'+i,'direct-source',stu.id,at);
+  for(let j=0;j<3;j++){let id='direct-answer'+i+'-'+j;db.prepare('INSERT INTO answers(id,submission_id,assignment_item_id,text,created_at) VALUES(?,?,?,?,?)').run(id,'direct-s'+i,'direct-i'+j,'synthetic',at);db.prepare("INSERT INTO judgments(id,answer_id,source,verdict,created_at) VALUES(?,?,'teacher',?,?)").run(id+'-j',id,i===2?'correct':'wrong',at);}
+ }
+ async function make(equal=false){
+  const items=['基础',equal?'基础':'中等'].flatMap((difficulty,i)=>Array.from({length:8},(_,j)=>({prompt:'tier-'+i+'-'+j,itemType:'解答',difficulty,variantKey:['foundation','challenge'][i]})));
+  const made=await f.api('/api/teacher/drafts',f.auth,{classId:f.a.id,title:'two papers',unit:'unit',items});assert.equal(made.status,200,JSON.stringify(made.data));return made.data.draftId;
+ }
+ const draftId=await make();
+ const baseline=f.count(['assignments','assignment_recipients','notifications']);
+ const call=(action,params,classId=f.a.id)=>JSON.stringify({type:'homework.tool_call',version:1,tool:'homework_assign',action,classId,params});
+ async function start(text='发出去，给学生'){const r=await f.send(text,null);assert.equal(r.status,202);const e=await f.poll();assert.equal(e.id,r.data.messageId);assert.match(e.text,/已启用直接发布/);return e}
+ async function tool(e,action,params,classId){const response=await f.reply(e.id,call(action,params,classId));assert.equal(response.status,200);const next=await f.poll();assert.ok(next);return {next,result:JSON.parse(next.text)};}
+ let e=await start();let r=await tool(e,'publish',{draftId},f.b.id);assert.equal(r.result.ok,false);await f.reply(r.next.id,'未发布');assert.deepEqual(f.count(['assignments','assignment_recipients','notifications']),baseline);
+ e=await start();r=await tool(e,'inspect_publish',{draftId});assert.equal(r.result.ok,true);assert.equal(r.result.result.rankable,true);assert.equal(r.result.result.studentCount,4);assert.ok(!r.next.text.includes('SECRET RAW ANSWER'));assert.deepEqual(f.count(['assignments','assignment_recipients','notifications']),baseline);
+ const publish=await tool(r.next,'publish',{draftId});assert.equal(publish.result.ok,true,JSON.stringify(publish.result));const got=publish.result.result;assert.equal(got.recipientCount,4);assert.equal(got.insufficientEvidenceCount,1);assert.deepEqual(got.variantCounts,{foundation:3,challenge:1});
+ await f.reply(publish.next.id,'已发布');
+ const assignment=got.assignmentId;
+ for(let i=0;i<4;i++){
+  const auth=(await f.api('/api/login',null,{username:'student-'+i,password:'pw'})).data.token;
+  const detail=await f.api('/api/student/assignments/'+assignment,auth);assert.equal(detail.status,200);
+  assert.equal(detail.data.items.length,8);assert.ok(detail.data.items.every(x=>x.prompt.startsWith('tier-'+(i===2?1:0)+'-')));
+ }
+ const after=f.count(['assignments','assignment_recipients','notifications']);
+ e=await start();r=await tool(e,'publish',{draftId});assert.equal(r.result.ok,true);assert.equal(r.result.result.assignmentId,assignment);assert.equal(r.result.result.alreadyPublished,true);await f.reply(r.next.id,'此前已发布');assert.deepEqual(f.count(['assignments','assignment_recipients','notifications']),after);
+ const tied=await make(true);e=await start();r=await tool(e,'publish',{draftId:tied});assert.equal(r.result.ok,false);assert.equal(r.result.error,'variant_selection_required');
+ const inspected=await tool(r.next,'inspect_publish',{draftId:tied});assert.equal(inspected.result.ok,true);assert.equal(inspected.result.result.rankable,false);
+ const invalid=await tool(inspected.next,'publish',{draftId:tied,recipients:[{studentId:f.students[0].id,variantKey:'made-up'}]});assert.equal(invalid.result.ok,false);
+ const valid=await tool(invalid.next,'publish',{draftId:tied,variantKey:'challenge'});assert.equal(valid.result.ok,true,JSON.stringify(valid.result));assert.equal(valid.result.result.recipientCount,4);
+ await f.reply(valid.next.id,'已发布');
+ const hist=(await f.api('/api/teacher/chat/messages?after=0',f.auth)).data.messages;
+ assert.ok(hist.some(m=>m.role==='tool'&&m.artifact?.assignmentId===assignment));
+});
+test('direct publish defaults closed without explicit synthetic capability',async t=>{
+ const f=await fixture(t,true,false),draft=(await f.api('/api/teacher/drafts',f.auth,{classId:f.a.id,title:'single',items:Array.from({length:8},(_,i)=>({prompt:'q'+i,itemType:'解答',difficulty:'基础'}))})).data.draftId;
+ const baseline=f.count(['assignments','assignment_recipients','notifications']);
+ const sent=await f.send('发出去',null),e=await f.poll();assert.equal(e.id,sent.data.messageId);assert.ok(!e.text.includes('已启用直接发布'));
+ await f.reply(e.id,JSON.stringify({type:'homework.tool_call',version:1,tool:'homework_assign',action:'publish',classId:f.a.id,params:{draftId:draft}}));
+ const receipt=await f.poll();assert.equal(JSON.parse(receipt.text).ok,false);await f.reply(receipt.id,'未发布');assert.deepEqual(f.count(['assignments','assignment_recipients','notifications']),baseline);
+ assert.throws(()=>bridgeConfig({HS_VIKA_DIRECT_PUBLISH:'1'}),/requires/);
 });

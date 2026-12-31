@@ -1,0 +1,58 @@
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {openDb} from '../src/db.mjs';
+import * as A from '../src/accounts.mjs';
+import {createDispatcher} from '../src/tools/dispatch.mjs';
+import {buildHandlers} from '../src/build.mjs';
+import {assignHandlers} from '../src/assign.mjs';
+import {gradingHandlers,failTask,retryTask} from '../src/grading.mjs';
+import {checkHandlers} from '../src/check.mjs';
+import {submitAnswers} from '../src/submissions.mjs';
+test('grading claims are scoped, retried with a new attempt, idempotent and notify atomically',()=>{
+ const db=openDb(':memory:');
+ try{
+ const t=A.createUser(db,{role:'teacher',username:'t',displayName:'Teacher',password:'pw'}),other=A.createUser(db,{role:'teacher',username:'other',displayName:'Other',password:'pw'});
+ const c=A.createClass(db,t.id,'A'),b=A.createClass(db,t.id,'B'),foreign=A.createClass(db,other.id,'Foreign');
+ const [s]=A.importStudents(db,t.id,c.id,[{username:'student',displayName:'Student',password:'pw'}]);
+ const d=createDispatcher({db,handlers:[buildHandlers(),assignHandlers(),gradingHandlers(),checkHandlers()]});
+ const ctx={classId:c.id},items=Array.from({length:8},(_,i)=>({prompt:'题'+i,itemType:'解答',difficulty:'基础'}));
+ const {draftId}=d.dispatch(t,'homework_build','save_draft',{title:'练习',items},ctx);
+ const {assignmentId}=d.dispatch(t,'homework_assign','publish',{draftId},ctx);
+ const paper=db.prepare('SELECT id FROM assignment_items WHERE assignment_id=? ORDER BY ordinal').all(assignmentId);
+ submitAnswers(db,s.id,assignmentId,Object.fromEntries(paper.slice(0,3).map(x=>[x.id,'实际作答'])));
+ const record=(task,claim={},context=ctx,actor=t)=>d.dispatch(actor,'homework_check','record_judgment',{answerId:task.answerId,taskId:task.taskId,claimAttempt:task.claimAttempt,verdict:'correct',evidenceQuote:'实际作答',...claim},context);
+ const claims=d.dispatch(t,'homework_check','fetch_pending',{},ctx).tasks;
+ assert.equal(claims.length,3);assert(claims.every(x=>x.claimAttempt===1));
+ assert.equal(d.dispatch(t,'homework_check','fetch_pending',{},ctx).tasks.length,0);
+ assert.throws(()=>record(claims[0],{},{classId:b.id}),e=>e.code==='forbidden');
+ assert.throws(()=>record(claims[0],{},{classId:foreign.id},other),e=>e.code==='forbidden');
+ assert.throws(()=>record(claims[0],{claimAttempt:2}),e=>e.code==='stale_judgment');
+ assert.equal(db.prepare('SELECT count(*) n FROM judgments').get().n,0);
+ const r=record(claims[0]);assert.equal(r.recorded,true);
+ const repeat=record(claims[0]);assert.equal(repeat.judgmentId,r.judgmentId);assert.equal(repeat.recorded,true);
+ const altered=record(claims[0],{verdict:'wrong',cause:'different'});assert.equal(altered.recorded,false);
+ assert.equal(db.prepare('SELECT count(*) n FROM judgments').get().n,1);
+ assert.equal(db.prepare("SELECT count(*) n FROM notifications WHERE type='judgment_done'").get().n,1);
+ failTask(db,claims[0].answerId,'late failure');assert.equal(db.prepare('SELECT status FROM ai_tasks WHERE id=?').get(claims[0].taskId).status,'done');
+ failTask(db,claims[1].answerId,'retry');retryTask(db,claims[1].answerId);
+ assert.throws(()=>record(claims[1]),e=>e.code==='invalid_state');
+ const next=d.dispatch(t,'homework_check','fetch_pending',{},ctx).tasks[0];assert.equal(next.claimAttempt,2);assert.equal(next.answerId,claims[1].answerId);
+ assert.throws(()=>record(claims[1]),e=>e.code==='stale_judgment');
+ db.exec("CREATE TRIGGER fail_durable_notice BEFORE INSERT ON notifications WHEN NEW.type='judgment_done' BEGIN SELECT RAISE(ABORT,'synthetic notice failure'); END");
+ assert.throws(()=>record(next),/synthetic notice failure/);assert.equal(db.prepare('SELECT status FROM ai_tasks WHERE id=?').get(next.taskId).status,'processing');
+ assert.equal(db.prepare('SELECT count(*) n FROM judgments').get().n,1);db.exec('DROP TRIGGER fail_durable_notice');assert.equal(record(next).recorded,true);
+ const last=claims[2];
+ assert.throws(()=>d.dispatch(t,'homework_check','correct',{answerId:last.answerId,verdict:'bad',reason:'x'},ctx),e=>e.code==='invalid_params');
+ assert.throws(()=>d.dispatch(t,'homework_check','correct',{answerId:last.answerId,verdict:'wrong',reason:''},ctx),e=>e.code==='invalid_params');
+ const judged=d.dispatch(t,'homework_check','manual_judge',{answerId:last.answerId,verdict:'wrong',cause:'教师核对',expectedJudgmentId:null},ctx);
+ assert.throws(()=>d.dispatch(t,'homework_check','manual_judge',{answerId:last.answerId,verdict:'correct',expectedJudgmentId:null},ctx),e=>e.code==='stale_judgment');
+ assert.equal(record(last).reason,'teacher_judged');
+ const cor=d.dispatch(t,'homework_check','correct',{answerId:last.answerId,verdict:'correct',reason:'复核',expectedJudgmentId:judged.judgmentId},ctx);
+ assert.throws(()=>d.dispatch(t,'homework_check','correct',{answerId:last.answerId,verdict:'wrong',reason:'旧页面',expectedJudgmentId:judged.judgmentId},ctx),e=>e.code==='stale_judgment');
+ assert.equal(db.prepare("SELECT count(*) n FROM notifications WHERE type='judgment_done'").get().n,3);
+ assert.equal(db.prepare("SELECT count(*) n FROM notifications WHERE type='judgment_corrected'").get().n,1);
+ assert.equal(db.prepare('SELECT count(*) n FROM corrections WHERE answer_id=?').get(last.answerId).n,1);
+ assert.ok(cor.judgmentId);
+ }finally{db.close();}
+});

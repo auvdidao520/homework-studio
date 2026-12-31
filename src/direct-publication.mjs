@@ -3,6 +3,7 @@ import {recommendRecipients} from './recipient-recommendation.mjs';
 import {publicationPreview,publicationRecipients} from './publication.mjs';
 import {assignmentQuery} from './assignment-queries.mjs';
 import {publicationRoster} from './assign.mjs';
+import {restrictDraftRoster} from './draft-recipient-scope.mjs';
 
 const bad=(code,message)=>{throw new ToolError(code,message)};
 const obj=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
@@ -24,7 +25,7 @@ export function directPublication(db,dispatcher,actor,classId,action,params){
     return {draftId:draft.id,assignmentId:assignment.id,recipientCount:db.prepare('SELECT count(*) n FROM assignment_recipients WHERE assignment_id=?').get(assignment.id).n,alreadyPublished:true,sampleRecipient:sample};
   }
   if(draft.status!=='draft')bad('invalid_state','草稿状态不允许发布');
-  const roster=publicationRoster(db,classId),rec=recommendRecipients(db,actor.id,draft.id,{allowAnyOrdered:true});
+  const roster=restrictDraftRoster(db,draft,publicationRoster(db,classId)),rec=recommendRecipients(db,actor.id,draft.id,{allowAnyOrdered:true});
   if(!rec?.papers.length||!roster.length)bad('invalid_state','没有完整卷面或有效学生');
   const choices=new Set(rec.papers.map(p=>p.variantKey));const rosterIds=new Set(roster.map(r=>r.user_id));
   const suggested=new Map(rec.recommendations.map(r=>[r.studentId,r]));

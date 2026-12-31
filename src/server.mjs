@@ -971,6 +971,16 @@ export function createAppServer({ db, uploadDir = 'data/uploads', vika = bridgeC
           const rows = db.prepare("SELECT c.*,(SELECT substr(m.content,1,70) FROM messages m WHERE m.conversation_id=c.id AND m.role='user' AND trim(m.content)<>'' ORDER BY m.rowid LIMIT 1) AS preview FROM conversations c WHERE c.teacher_id=? AND (c.class_id IS NULL OR EXISTS(SELECT 1 FROM classes k WHERE k.id=c.class_id AND k.teacher_id=c.teacher_id)) ORDER BY c.created_at DESC,c.rowid DESC").all(user.id);
           return sendJson(res, 200, { conversations: rows });
         }
+        const teacherActionMatch=/^\/api\/conversations\/([\w-]+)\/teacher-action\/([\w-]+)$/.exec(path);
+        if(req.method==='POST'&&teacherActionMatch){
+          const conv=db.prepare('SELECT * FROM conversations WHERE id=? AND teacher_id=?').get(teacherActionMatch[1],user.id);
+          if(!conv)return sendJson(res,404,{error:'会话不存在'});
+          if(conv.class_id&&!A.isClassTeacher(db,conv.class_id,user.id))return sendJson(res,403,{error:'无权访问该班级会话'});
+          const body=actorBody;
+          if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['confirmation','decision'].includes(k)))return sendJson(res,400,{error:'确认参数无效'});
+          const [status,data]=bridge.confirmTeacherAction(user,conv,teacherActionMatch[2],dispatcher,body.confirmation,body.decision);
+          return sendJson(res,status,data);
+        }
         const confirmMatch = /^\/api\/conversations\/([\w-]+)\/confirm\/([\w-]+)$/.exec(path);
         if (req.method === 'POST' && confirmMatch) {
           const conv = db.prepare('SELECT * FROM conversations WHERE id=? AND teacher_id=?').get(confirmMatch[1],user.id);

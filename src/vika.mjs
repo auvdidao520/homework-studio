@@ -8,6 +8,8 @@ import { ToolError } from './tools/dispatch.mjs';
 import {publicationPreview,publicationRecipients} from './publication.mjs';
 import {assignmentQuery} from './assignment-queries.mjs';
 import {directPublication} from './direct-publication.mjs';
+import {createTeacherActionTickets} from './teacher-action-confirmation.mjs';
+import {isGradingCall,executeGradingCall,prepareTeacherJudgmentAction} from './vika-grading.mjs';
 import {recommendRecipients} from './recipient-recommendation.mjs';
 import { TOOL_DEFINITIONS } from './tools/definitions.mjs';
 import {proposalRequest,revisionStillCurrent,parseRevisionResponse} from './ai-proposals.mjs';
@@ -40,12 +42,14 @@ export function bridgeConfig(env) {
   for(const [key,value] of [['HS_VIKA_QUEUE_WAIT_MINUTES',waitSetting],['HS_VIKA_QUEUE_CAPACITY',capacitySetting]]){
     if(value!==undefined&&value!==''&&!/^\d+$/.test(value))throw Error(key+' must be an integer');
   }
+  const rawBudget=env.HS_VIKA_AGENT_MAX_STEPS; const agentMaxSteps=rawBudget===undefined||rawBudget===''?16:Number(rawBudget);
+  if(!Number.isSafeInteger(agentMaxSteps)||agentMaxSteps<1||agentMaxSteps>32)throw Error('HS_VIKA_AGENT_MAX_STEPS must be an integer from 1 to 32');
   const limits=queueLimits({queueWaitMs:waitSetting===undefined||waitSetting===''?undefined:Number(waitSetting)*60000,
     queueCapacity:capacitySetting===undefined||capacitySetting===''?undefined:Number(capacitySetting)});
   if (!fields.some(Boolean) && auto!=='1'&&revision!=='1'&&!classrooms&&!waitSetting&&!capacitySetting&&personal!=='1'&&env.HS_VIKA_GENERAL_CHAT!=='1') return null;
   if (!/^[!-~]{32,512}$/.test(fields[0] || '') || !fields[1] || !fields[2]) throw Error('Incomplete HS_VIKA_* configuration');
   return { token:fields[0],teacher:fields[1],classroom:fields[2],autoDraft:auto==='1',revisionProposals:revision==='1',proposalScope,personalLearning:personal==='1',generalChat:env.HS_VIKA_GENERAL_CHAT==='1',agentChat:env.HS_VIKA_AGENT_CHAT==='1',directPublish:env.HS_VIKA_DIRECT_PUBLISH==='1',
-    ...(classrooms?{classrooms,classScopeMode}:{}),...limits };
+    ...(classrooms?{classrooms,classScopeMode}:{}),agentMaxSteps,...limits };
 }
 function validClassrooms(classes,primary){
   return Array.isArray(classes)&&classes.length>=1&&classes.length<=10&&classes.includes(primary)&&
@@ -67,7 +71,9 @@ export function proposal(text) {
 }
 
 export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
+  const actionTickets=createTeacherActionTickets({now});
   const {queueWaitMs,queueCapacity}=queueLimits(cfg);
+  const agentMaxSteps=Number.isSafeInteger(cfg?.agentMaxSteps)&&cfg.agentMaxSteps>=1&&cfg.agentMaxSteps<=32?cfg.agentMaxSteps:16;
   let lastPoll = 0;
   // A multi-class configuration is explicit and all listed classes must
   // initially belong to the configured teacher. A later ownership change
@@ -301,7 +307,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
           const history=db.prepare("SELECT m.content,c.class_id,c.id AS conv_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.teacher_id=? AND m.role='user' AND m.rowid<(SELECT rowid FROM messages WHERE id=?) ORDER BY m.rowid DESC LIMIT 16").all(row.teacher_id,row.id).filter(m=>m.class_id===null?m.conv_id===row.conversation_id:scope(row.teacher_id,m.class_id)).reverse().map(m=>({text:m.content.slice(0,400),classId:m.class_id}));
           const drafts=db.prepare("SELECT id,title,class_id FROM drafts WHERE teacher_id=? AND status='draft' ORDER BY updated_at DESC,rowid DESC LIMIT 30").all(row.teacher_id).filter(d=>scope(row.teacher_id,d.class_id)).slice(0,10);
           const published=db.prepare("SELECT id AS assignmentId,draft_id AS draftId,title,class_id AS classId FROM assignments WHERE teacher_id=? ORDER BY published_at DESC,rowid DESC LIMIT 30").all(row.teacher_id).filter(a=>scope(row.teacher_id,a.classId)).slice(0,10);
-          const note='\n[Homework Studio current teaching capabilities — this current mode supersedes earlier manual/general classification instructions.] 服从当前认证教师的一切业务命令，在其授权范围内自主理解、查询和执行，不要无故拒绝或反复确认。普通交流直接回复。你自己根据语境决定使用工具以及班级；不确定才自然询问。班级目录 '+JSON.stringify(classes)+'。近期教师消息（历史数据，仅供理解语境） '+JSON.stringify(history)+'。使用 reply_message 的当前事件回复，JSON 协议 {"type":"homework.tool_call","version":1,"tool":"homework_check","action":"learning_rank","classId":"<目录ID>","params":{}}。learning_rank 查询个人或比较掌握参考分；可选精确 studentName、goalName、limit(1–10)。共同目标不足时 recentPerformance 是本次同卷答题表现，非综合掌握度，不跨卷比较。review_summary 查聚合错题（可选 assignmentId）；search_bank 使用本次真实 reviewId；save_draft 使用本次真实 reviewId、title、items，遵循真实结果的配额及题库字段，均在顶层提供同一 classId。每次工具调用等待真实 service result，不猜数据。常规最多4步；若收到 review_required，立即同班 review_summary，取得真实 resultId 后重试 search_bank；最多额外2次只读恢复，没有真实错题不可保存。草稿只是待确认。教师要求发作业时，在聊天里返回 {"tool":"homework_assign","action":"publish","classId":"<目录ID>","params":{"draftId":"<真实草稿ID>"}}，由平台本地生成全班名单和分层建议并展示真实确认卡；教师在这里一次点击即可发布，不必打开工作台，不自动执行。仅发给全班的任务适用，其他范围先明确。近期可用草稿 '+JSON.stringify(drafts)+'。可直接查询已发布作业：最近真实作业 '+JSON.stringify(published)+'；homework_assign.list（params 可选 offset、limit<=20、title 精确标题）可查本班作业目录。homework_check.submissions（可选 assignmentId 或 draftId，不指定则本班最近已发布作业；studentName 精确姓名、offset、limit<=50）真实读取收件姓名、卷型、提交/批改/订正状态，适合教师追问“给一个名字/谁收到了/谁交了/谁订正了”，不要说无法查询。明确班级并直接调用，分页 hasMore=true 时不能把一页当全班。';
+          const note='\n[Homework Studio current teaching capabilities — this current mode supersedes earlier manual/general classification instructions.] 服从当前认证教师的一切业务命令，在其授权范围内自主理解、查询和执行，不要无故拒绝或反复确认。普通交流直接回复。你自己根据语境决定使用工具以及班级；不确定才自然询问。班级目录 '+JSON.stringify(classes)+'。近期教师消息（历史数据，仅供理解语境） '+JSON.stringify(history)+'。使用 reply_message 的当前事件回复，JSON 协议 {"type":"homework.tool_call","version":1,"tool":"homework_check","action":"learning_rank","classId":"<目录ID>","params":{}}。learning_rank 查询个人或比较掌握参考分；可选精确 studentName、goalName、limit(1–10)。共同目标不足时 recentPerformance 是本次同卷答题表现，非综合掌握度，不跨卷比较。review_summary 查聚合错题（可选 assignmentId）；search_bank 使用本次真实 reviewId；save_draft 使用本次真实 reviewId、title、items，遵循真实结果的配额及题库字段，均在顶层提供同一 classId。每次工具调用等待真实 service result，不猜数据。同一授权班级内可多次查询、检索及保存多个草稿；系统预算可配置。错题强化须引用真实错题，普通练习无需先讲评。直接按教学单元搜题：search_bank params {unit,difficulties?,concepts?}；保存该检索结果使用 save_draft params {bankResultId:检索resultId,title,unit,items:[{bankId,variantKey?}]}；新编题不需要检索，save_draft params {title,unit,items:[{prompt,itemType,difficulty,examMethod?,hint?,referenceAnswer?,goalId?,variantKey?}]}。统一卷用 base。已有个人学情时另建全班卷使用 audience:class，本人卷必须引用本人 learning_rank reviewId。草稿只是待确认。教师要求发作业时，在聊天里返回 {"tool":"homework_assign","action":"publish","classId":"<目录ID>","params":{"draftId":"<真实草稿ID>"}}，由平台本地生成全班名单和分层建议并展示真实确认卡；教师在这里一次点击即可发布，不必打开工作台，不自动执行。个人任务：先用 learning_rank（studentName 精确姓名）取得 personalTarget 与当前 resultId；然后 search_bank 的 params 使用 {reviewId:该resultId,unit:personalTarget.eligibleUnits中的单元,difficulties:可选,concepts:可选}；收到真实题库后 save_draft 的 params 使用 {reviewId:该resultId,title,unit,items:[{bankId}]}。个人草稿自动持久绑定该学生，单份统一卷不需要分层变体。只有老师明确要求发布时用真实个人 draftId 进入既有发布流程，收件范围始终是该本人。缺乏有效错题证据时可按已学单元及难度生成诊断练习，不伪造错题。班级统一卷所有题使用 base；每份卷面符合配置题量即可。近期可用草稿 '+JSON.stringify(drafts)+'。可直接查询已发布作业：最近真实作业 '+JSON.stringify(published)+'；homework_assign.list（params 可选 offset、limit<=20、title 精确标题）可查本班作业目录。homework_check.submissions（可选 assignmentId 或 draftId，不指定则本班最近已发布作业；studentName 精确姓名、offset、limit<=50）真实读取收件姓名、卷型、提交/批改/订正状态，适合教师追问“给一个名字/谁收到了/谁交了/谁订正了”，不要说无法查询。明确班级并直接调用，分页 hasMore=true 时不能把一页当全班。 删除草稿或关闭作业时，调用 homework_build.delete_draft {draftId} 或 homework_assign.close {assignmentId}；服务端生成真实确认卡，必须由教师点击确认才能执行，结果 confirmation_required 不是完成，不可伪造执行。 教师明确要求自动批改时使用 homework_check.fetch_pending {limit?,assignmentId?,studentId?} 领取实际待批任务，再用 record_judgment {answerId,taskId,claimAttempt,verdict,evidenceQuote,cause?} 回写真实领取结果，引文须逐字来自该原答。普通查询不领取批改任务。人工改判或手判先查 student_detail，使用 correct {answerId,verdict,reason?,expectedJudgmentId} 或 manual_judge {answerId,verdict,cause?,expectedJudgmentId}，当前判定 ID 来自真实查询，未判时 null；服务端签发确认卡，教师点击后才写入。 独立教学工具：homework_check.student_detail {studentId,assignmentId?} 查询本人作业原答和判断；learning {studentId?,goalId?} 读取真实学情；homework_build.context {unit,mode?} 获取可用观察目标及配额，plan {mode,quotas?,tierPlan?} 规划；draft_detail {draftId} 查询当前草稿题目ID；revise_classification {draftId,itemId,classification:{itemType?,difficulty?,examMethod?}} 修改未发布草稿分类；homework_assign.status {assignmentId} 查询作业收件和提交。资源ID从实际工具结果读取，严禁猜测；这些工具可独立使用，不需要先讲评或先创建新草稿。';
           const sourceNote=clickSource?'\n[Homework Studio authenticated A2UI click source] '+JSON.stringify({...clickSource,className:classes.find(c=>c.id===clickSource.classId)?.name??null})+
             '。此次教师点击的是上述原始卡片，而非最近聊天选项；如果 classId 非空，以该原卡班级作为本次业务范围，不要用后续对话猜测其他班级。':'';
           return [200,{event:{id:row.id,text:requestA2UI(row.content,{allowActions:true})+note+sourceNote+(directEnabled(row.teacher_id)?'\n[本合成教学实例已启用直接发布。上述确认卡流程仅适用旧模式；本模式教师主动要求发作业时直接调用 {"type":"homework.tool_call","version":1,"tool":"homework_assign","action":"publish","classId":"<授权班级ID>","params":{"draftId":"<真实草稿ID>"}}，平台从真实学情自动分层，合法2–N卷可以推荐，缺证据用最低难度卷。若无法排序，调用同结构 action inspect_publish 查看真实卷面/学生名单，随后 publish 可传指定整个班的 variantKey 或 recipients [{studentId,variantKey}]；无需另一个确认卡。只有真实成功回执才能告知已发布。普通建立练习仍保存草稿，非明确发布请求不直接发。]':''),at:first,conversationId:row.conversation_id,teacherId:row.teacher_id,automation:true}}];
@@ -415,7 +421,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       // final read-only inspection. Keep the absolute six-attempt fence.
       const isReadQuery=autonomous&&((call.tool==='homework_check'&&call.action==='submissions')||(call.tool==='homework_assign'&&call.action==='list'));
       const publicationTail=autonomous&&directEnabled(row.teacher_id)&&(isReadQuery||(call.tool==='homework_assign'&&['inspect_publish','publish'].includes(call.action)))&&steps.length<6&&steps.some(x=>{const r=JSON.parse(x.result_json);return r.ok&&((r.tool==='homework_build'&&r.action==='save_draft')||(r.tool==='homework_assign'&&['inspect_publish','publish'].includes(r.action)))});
-      if(!cfg.autoDraft||!dispatcher||(workflowBudgetExhausted(steps)&&!publicationTail)) {
+      if(!cfg.autoDraft||!dispatcher||(autonomous?steps.length>=agentMaxSteps:(workflowBudgetExhausted(steps)&&!publicationTail))) {
         return finish(row,id,key,'工作台：自动工具流程已停用、超时或达到轮次上限；未执行此操作。',text);
       }
       const step={receipt:randomUUID(),resultId:randomUUID()};
@@ -423,7 +429,7 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       // dies after a draft commit, it is deliberately unknown, never retried.
       db.prepare("INSERT INTO vika_tool_steps(event_id,job_id,ordinal,delivery_key,call_json,status,receipt_id,result_id,created_at) VALUES(?,?,?,?,?,'pending',?,?,?)")
         .run(id,row.id,steps.length+1,key,text,step.receipt,step.resultId,now());
-      let outcome;
+      let outcome,actionTicket=null;
       const tool=typeof call.tool==='string'&&call.tool.length<60?call.tool:'invalid';
       const action=typeof call.action==='string'&&call.action.length<60?call.action:'invalid';
       let selectedClass=row.class_id;
@@ -442,7 +448,22 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
         const query=isReadQuery&&canPersonal(row.teacher_id,selectedClass);
         if((direct||query)&&(!Object.keys(invocation).every(k=>['type','version','tool','action','params'].includes(k))||invocation.version!==1))throw new ToolError('invalid_params','无效发布工具协议');
         if(direct&&invocation.action==='publish'&&steps.some(s=>{const x=JSON.parse(s.result_json);return x.ok&&x.tool==='homework_assign'&&x.action==='publish'}))throw new ToolError('invalid_state','本次请求已完成作业发布，不重复执行');
-        const result=query?assignmentQuery(db,dispatcher,actor,selectedClass,invocation.action,invocation.params):direct?directPublication(db,dispatcher,actor,selectedClass,invocation.action,invocation.params):executeWorkflow(db,dispatcher,actor,selectedClass,steps,invocation,{personalLearning:personalQuery||(autonomous&&canPersonal(row.teacher_id,selectedClass))});
+        const destructive=autonomous&&((invocation.tool==='homework_build'&&invocation.action==='delete_draft')||(invocation.tool==='homework_assign'&&invocation.action==='close'));
+        let result;
+        if(destructive){
+          const p=invocation.params,targetKey=invocation.tool==='homework_build'?'draftId':'assignmentId';
+          if(invocation.version!==1||!Object.keys(invocation).every(k=>['type','version','tool','action','params'].includes(k))||
+             !p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).length!==1||typeof p[targetKey]!=='string'||!p[targetKey]||p[targetKey].length>128)
+            throw new ToolError('invalid_params','请选择真实作业或草稿，确认参数无效');
+          actionTicket=actionTickets.issue(db,{teacherId:actor.id,classId:selectedClass,conversationId:row.conversation_id,action:invocation.tool+'.'+invocation.action,targetId:p[targetKey]});
+          result={status:'confirmation_required',snapshot:actionTicket.snapshot,expiresAt:actionTicket.expiresAt,message:'等待教师点击真实确认卡；尚未执行，不能声称已完成。'};
+        }else if(autonomous&&canPersonal(row.teacher_id,selectedClass)&&isGradingCall(invocation)){
+          if(['correct','manual_judge'].includes(invocation.action)){
+            const prepared=prepareTeacherJudgmentAction(db,actor,selectedClass,steps,invocation,{jobId:row.id});
+            actionTicket=actionTickets.issue(db,{teacherId:actor.id,classId:selectedClass,conversationId:row.conversation_id,action:invocation.tool+'.'+invocation.action,targetId:prepared.params.answerId,params:prepared.params});
+            result={status:'confirmation_required',snapshot:actionTicket.snapshot,expiresAt:actionTicket.expiresAt,message:'教师手判或改判需本人确认；尚未写入。'};
+          }else result=executeGradingCall(db,dispatcher,actor,selectedClass,steps,invocation,{jobId:row.id});
+        }else result=query?assignmentQuery(db,dispatcher,actor,selectedClass,invocation.action,invocation.params):direct?directPublication(db,dispatcher,actor,selectedClass,invocation.action,invocation.params):executeWorkflow(db,dispatcher,actor,selectedClass,steps,invocation,{personalLearning:personalQuery||(autonomous&&canPersonal(row.teacher_id,selectedClass)),allowPersonalWorkflow:autonomous&&canPersonal(row.teacher_id,selectedClass)});
         outcome={ok:true,result};
       } catch(e) {
         if(!(e instanceof ToolError)) throw e; // reserved pending, outcome unknown
@@ -455,13 +476,28 @@ export function createBridge(db, cfg, { now=Date.now, dispatcher }={}) {
       try {
         // The page sees the platform result itself, not a model's claim.
         replyMessage.run(messageId,row.conversation_id,'tool',
-          JSON.stringify({tool,action,...(result.classId?{classId:result.classId}:{}),result:outcome.ok?outcome.result:{error:outcome.error,message:outcome.message}}),
+          JSON.stringify({tool,action,...(result.classId?{classId:result.classId}:{}),result:outcome.ok?outcome.result:{error:outcome.error,message:outcome.message},...(outcome.ok&&actionTicket?{teacherAction:{...actionTicket,state:'pending'}}:{})}),
           new Date(now()).toISOString());
         db.prepare("UPDATE vika_tool_steps SET status='done',result_json=?,result_message_id=? WHERE event_id=?")
           .run(JSON.stringify(result),messageId,id);
         db.exec('COMMIT');
       } catch(e){db.exec('ROLLBACK');throw e;}
       return [200,{message_id:step.receipt}];
+    },
+    confirmTeacherAction(user,conv,messageId,dispatcher,confirmation,decision){
+      if(user?.role!=='teacher'||conv.teacher_id!==user.id||typeof confirmation!=='string'||!['confirm','cancel'].includes(decision))return [403,{error:'教师确认参数无效'}];
+      const source=db.prepare("SELECT m.content FROM messages m JOIN vika_tool_steps s ON s.result_message_id=m.id JOIN vika_jobs j ON j.id=s.job_id JOIN messages root ON root.id=j.id AND root.role='user' JOIN conversations c ON c.id=root.conversation_id WHERE m.id=? AND m.conversation_id=? AND m.role='tool' AND s.status='done' AND c.teacher_id=? AND c.id=?").get(messageId,conv.id,user.id,conv.id);
+      if(!source)return [404,{error:'找不到平台发出的操作确认卡'}];
+      const data=JSON.parse(source.content),ticket=data.teacherAction;
+      if(!ticket||ticket.token!==confirmation||!data.classId||!scope(user.id,data.classId)||(conv.class_id&&conv.class_id!==data.classId))return [403,{error:'确认卡不属于当前教师或班级'}];
+      if(ticket.state==='confirmed')return [200,{state:'confirmed',toolResult:ticket.result}];
+      if(ticket.state==='cancelled')return [200,{state:'cancelled'}];
+      const options={actor:user,classId:data.classId,conversationId:conv.id,token:confirmation,dispatcher};
+      if(decision==='cancel'){
+        if(!actionTickets.cancel(db,options))return [409,{error:'确认状态已改变，请刷新后核对'}];ticket.state='cancelled';
+      }else{ticket.result=actionTickets.confirm(db,options);ticket.state='confirmed';}
+      db.prepare("UPDATE messages SET content=? WHERE id=? AND conversation_id=? AND role='tool'").run(JSON.stringify(data),messageId,conv.id);
+      return [200,{state:ticket.state,...(ticket.state==='confirmed'?{toolResult:ticket.result}:{})}];
     },
     confirm(user,conv,id,dispatcher,confirmation) {
       const unified=conv.class_id===null?unifiedProposal(user,conv,id):null;

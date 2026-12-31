@@ -5,10 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>homework-studio · 作业</title>
 <link rel="stylesheet" href="/app.css">
-<style>
-</style>
+<link rel="stylesheet" href="/assignments.css">
 </head>
-<body>
+<body class="hs-assignments-page">
 <div class="shell">
   <aside class="sidebar" id="sidebar"></aside>
   <div class="main-col">
@@ -19,19 +18,18 @@
     </div>
     <div id="gate"></div>
     <div class="page" id="wrap" hidden>
-      <div class="page-head">
-        <div><h1>作业</h1></div>
+      <div class="page-head" id="assignmentListHead">
+        <div><h1>已发布作业</h1></div>
         <div class="task-class-scope" id="taskClassScope" hidden></div>
         <span class="spacer"></span>
         <a class="btn secondary" href="/dashboard.html">打开检查批改看板</a>
         <a class="btn" href="/teacher.html">＋ 在会话里出新作业</a>
       </div>
-      <div class="list-detail">
-        <div class="grid" id="list"></div>
-        <div class="detail-col" id="detail">
-          <div class="empty"><div class="big">选一份作业看详情</div>左侧点开任意一份：题目快照（发布即冻结）、逐题作答情况、收件人提交状态。</div>
-        </div>
-      </div>
+      <div id="assignmentListMode"><div class="grid" id="list"></div></div>
+      <section id="assignmentDetailMode" hidden>
+        <div class="assignment-detail-nav"><button class="ghost small" id="assignmentBack" type="button"><span aria-hidden="true">‹</span> 返回作业列表</button></div>
+        <div id="detail"></div>
+      </section>
     </div>
   </div>
 </div>

@@ -1,4 +1,5 @@
 import { isClassTeacher } from './accounts.mjs';
+import {restrictDraftRoster} from './draft-recipient-scope.mjs';
 
 import { publishableVariants } from './variants.mjs';
 
@@ -54,7 +55,7 @@ function batchEvidence(db,classId,assignmentId){
 export function recommendRecipients(db,teacherId,draftId,{allowAnyOrdered=false}={}) {
   const draft=db.prepare("SELECT * FROM drafts WHERE id=? AND teacher_id=? AND status='draft'").get(draftId,teacherId);
   if(!draft || !isClassTeacher(db,draft.class_id,teacherId)) return null;
-  const members=db.prepare('SELECT user_id FROM class_members WHERE class_id=? ORDER BY user_id').all(draft.class_id);
+  const members=restrictDraftRoster(db,draft,db.prepare('SELECT m.user_id FROM class_members m JOIN users u ON u.id=m.user_id AND u.role=\'student\' WHERE class_id=? ORDER BY m.user_id').all(draft.class_id));
   const items=db.prepare('SELECT * FROM draft_items WHERE draft_id=? ORDER BY ordinal').all(draft.id);
   const variants=publishableVariants(items,JSON.parse(draft.quotas));
   const papers=variants.map(({variant,count})=>{

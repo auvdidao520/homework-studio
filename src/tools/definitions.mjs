@@ -33,7 +33,7 @@ export const TOOL_DEFINITIONS = [
         description: '教师改判：对某条作答写更正（结论+理由），原判断保留在更正链中，迟到的自动判断不得覆盖。',
         params: {
           answerId: S('作答 id'), verdict: S('结论：correct / wrong / partial'),
-          reason: S('改判理由'),
+          reason: S('改判理由'),expectedJudgmentId:{type:'string',nullable:true,description:'当前实际判定 ID；尚无则 null'},
         },
         required: ['answerId', 'verdict'],
       },
@@ -42,7 +42,7 @@ export const TOOL_DEFINITIONS = [
         params: {
           answerId: S('作答 id'),
           verdict: S('结论：correct / wrong / partial / unjudgeable'),
-          cause: S('错因说明（结论非 correct 时必填，长度受限）'),
+          cause: S('错因说明（结论非 correct 时必填，长度受限）'),expectedJudgmentId:{type:'string',nullable:true,description:'当前实际判定 ID；尚无则 null'},
         },
         required: ['answerId', 'verdict'],
       },
@@ -52,12 +52,12 @@ export const TOOL_DEFINITIONS = [
       },
       fetch_pending: {
         description: '批改管线：取待批作答（含题目快照与冻结的判据版本），供批改执行方逐题判断。空白题不进管线。',
-        params: { limit: N('最多取几条，默认 20') },
+        params: { limit: N('最多取几条，默认 20'),assignmentId:S('可选：当前授权班级中实际作业ID'),studentId:S('可选：当前授权班级中实际学生ID') },
       },
       record_judgment: {
         description: '批改管线：回写一条自动判断。必须带与原答逐字匹配的引文证据；校验不过则该题进暂无法判断，不落伪造判断。',
         params: {
-          answerId: S('作答 id'),
+          answerId: S('作答 id'),taskId:S('fetch_pending 返回的实际批改任务 ID'),claimAttempt:N('fetch_pending 返回的领取轮次'),
           verdict: S('结论：correct / wrong / partial'),
           evidenceQuote: S('原答中的逐字引文'),
           cause: S('错因说明（结论非 correct 时必填，长度受限）'),

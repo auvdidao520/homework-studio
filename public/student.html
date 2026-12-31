@@ -16,28 +16,14 @@
   .orig { background: #fafafc; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; margin-top: 6px; white-space: pre-wrap; word-break: break-word; font-size: 14px; }
   [hidden] { display: none !important; }
 </style>
+<link rel="stylesheet" href="/student.css">
 </head>
 <body class="hs-student-page">
-<main>
-  <header class="top">
-    <div class="student-brand"><span class="student-brand-mark" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 26 26" fill="none" focusable="false">
+<div class="shell" id="studentShell"><aside class="sidebar" id="sidebar" aria-label="学生导航"><div class="brand"><div class="logo" aria-hidden="true"><svg width="26" height="26" viewBox="0 0 26 26" fill="none" focusable="false">
         <path d="m3 10 9.2-5a1.7 1.7 0 0 1 1.6 0l9.2 5-9.2 5a1.7 1.7 0 0 1-1.6 0Z" fill="currentColor"/>
         <path d="m4.2 14.1 8 4.4a1.7 1.7 0 0 0 1.6 0l8-4.4M4.2 17.8l8 4.4a1.7 1.7 0 0 0 1.6 0l8-4.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
         <path d="m9 9.9 4.5-2.45" stroke="#0071e3" stroke-width="1.2" stroke-linecap="round"/>
-      </svg></span><div><span class="student-brand-caption">Homework Studio</span><h1>我的作业</h1></div></div>
-    <span style="display:flex;gap:8px;align-items:center"><span id="who" class="muted"></span><button class="ghost small" id="notifBtn" hidden>通知</button><button class="ghost small" id="logoutBtn" hidden>退出</button></span>
-  </header>
-
-  <section id="notifView" class="card" hidden style="margin-bottom:12px">
-    <h2 style="margin-top:0;font-size:18px">通知</h2>
-    <div id="notifList"></div>
-    <div style="margin-top:10px;display:flex;gap:8px">
-      <button id="notifReadBtn" class="secondary small">全部标已读</button>
-      <button id="notifCloseBtn" class="ghost small">收起</button>
-    </div>
-  </section>
-
-  <section id="loginView" class="login-wrap" hidden>
+      </svg></div><div><div class="name">Homework Studio</div></div><button class="icon-btn hs-mobile-close" id="studentMobileClose" title="收起侧栏" aria-label="收起侧栏">×</button></div><div class="nav-block"><h3>工作台</h3><button class="nav-item active" id="studentAssignmentsBtn" aria-current="page"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="4" width="14" height="16" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg></span>我的作业</button><button class="nav-item" id="notifBtn"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 17h14l-2-3v-3a5 5 0 0 0-10 0v3zM10 20h4"/></svg></span>通知<span class="notif-badge" id="studentUnread" hidden></span></button><button class="nav-item" id="passwordBtn" aria-controls="pwView"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-2a7 7 0 0 1 14 0v2"/></svg></span>账号设置</button></div><div class="bottom"><div class="user-card"><div class="avatar" id="studentAvatar">学</div><div class="grow"><div class="nm" id="who"></div></div><button class="ghost small" id="logoutBtn">退出</button></div></div></aside><div class="main-col"><div class="topbar"><button class="icon-btn" id="studentToggleSidebar" aria-controls="sidebar" aria-expanded="true" aria-label="收起或展开侧栏" title="收起/展开左栏">☰</button><span class="title" id="studentPageTitle">我的作业</span></div><div id="gate">  <section id="loginView" class="login-wrap" hidden>
     <div class="login-card">
       <div class="brand-c"><div class="logo" aria-hidden="true"><svg width="38" height="38" viewBox="0 0 26 26" fill="none" focusable="false">
         <path d="m3 10 9.2-5a1.7 1.7 0 0 1 1.6 0l9.2 5-9.2 5a1.7 1.7 0 0 1-1.6 0Z" fill="currentColor"/>
@@ -52,16 +38,25 @@
     <button id="loginBtn" style="width:100%">登录</button>
       </div>
     </div>
+  </section></div><main id="studentContent"><section id="notifView" class="card" hidden style="margin-bottom:12px">
+    <h2 style="margin-top:0;font-size:18px">通知</h2>
+    <div id="notifList"></div>
+    <div style="margin-top:10px;display:flex;gap:8px">
+      <button id="notifReadBtn" class="secondary small">全部标已读</button>
+      <button id="notifCloseBtn" class="ghost small" hidden>收起</button>
+    </div>
   </section>
 
+
+
   <section id="pwView" class="card" hidden style="margin-bottom:12px">
-    <h2 style="margin-top:0;font-size:18px">修改密码</h2>
+    <div class="student-panel-head"><h2 style="font-size:18px">账号设置 · 修改密码</h2><button class="ghost small" id="pwCloseBtn" hidden>关闭</button></div>
     <label>当前密码<input id="stuCurPass" type="password" autocomplete="current-password"></label>
     <label>新密码<input id="stuNewPass" type="password" autocomplete="new-password"></label>
     <label>再输一次新密码<input id="stuNewPass2" type="password" autocomplete="new-password"></label>
     <p id="stuPwErr" class="error"></p>
     <p id="stuPwOk" class="muted"></p>
-    <button id="stuChangeBtn">修改密码</button>
+    <div class="student-panel-actions"><button id="stuChangeBtn">修改密码</button></div>
   </section>
 
   <section id="listView" class="stack" hidden></section>
@@ -70,7 +65,7 @@
     <button class="secondary" id="backBtn">← 返回列表</button>
     <div id="detailBody" style="margin-top:12px"></div>
   </section>
-</main>
+</main></div></div>
 <script src="/shell.js"></script>
 <script src="/student.js"></script>
 </body>

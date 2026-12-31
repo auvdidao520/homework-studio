@@ -35,7 +35,7 @@ async function fixture(t,agentChat=false,directPublish=false){
  const poll=async()=> (await api('/api/vika/poll',token,{})).data.event;
  const reply=(id,text)=>api('/api/vika/reply',token,{id,key:'key-'+id,text});
  const count=tables=>tables.map(t=>db.prepare('SELECT count(*) n FROM '+t).get().n);
- return {db,teacher,stranger,a,b,x,students,auth,other,student,api,resolve,send,poll,reply,count,cfg};
+ return {base,db,teacher,stranger,a,b,x,students,auth,other,student,api,resolve,send,poll,reply,count,cfg};
 }
 test('named learning ranking is limited, comparable, scoped, and uses same mastery evidence without raw answers',async t=>{
  const f=await fixture(t);const baseline=f.count(['assignments','drafts','submissions','judgments']);
@@ -285,4 +285,134 @@ test('authorized Agent queries exact published recipients, paginated assignments
  e=await start('查询');r=await tool(e,'homework_check','submissions',{assignmentId:published},f.b.id);assert.equal(r.data.ok,false);await f.reply(r.next.id,'不能跨班查询');assert.deepEqual(f.count(['assignments','assignment_recipients','submissions','judgments','notifications']),baseline);
  e=await start('查未收到的同学');r=await tool(e,'homework_check','submissions',{assignmentId:published,studentName:'外班不可见'});assert.equal(r.data.ok,true);assert.equal(r.data.result.queryStatus,'not_found');assert.equal(r.data.result.students.length,0);await f.reply(r.next.id,'未找到');
  e=await start('查看原发布');r=await tool(e,'homework_assign','inspect_publish',{draftId,limit:1});assert.equal(r.data.ok,true);assert.equal(r.data.result.assignmentId,published);assert.equal(r.data.result.students.length,1);await f.reply(r.next.id,'已查');
+});
+
+test('independent tools: detail+learning+context+plan+classification+status and scoped resources',async t=>{
+ const f=await fixture(t,true,true);
+ await f.send('检查低甲的作业详情、规划练习并修订草稿分类',null);let e=await f.poll();
+ const run=async(tool,action,params,cls=f.a.id)=>{assert.equal((await f.reply(e.id,JSON.stringify({type:'homework.tool_call',version:1,classId:cls,tool,action,params}))).status,200);e=await f.poll();assert.ok(e);return JSON.parse(e.text);};
+ let r=await run('homework_check','student_detail',{studentId:f.students[0].id,assignmentId:'a1'});
+ assert.equal(r.ok,true,JSON.stringify(r));assert.equal(r.result.items[0].currentRound.text,'SECRET RAW ANSWER student-0');
+ r=await run('homework_check','student_detail',{studentId:f.students[0].id,assignmentId:'b1'});assert.equal(r.ok,false);
+ r=await run('homework_check','student_detail',{studentId:f.students[1].id,assignmentId:'a1'});assert.equal(r.ok,false);
+ r=await run('homework_check','learning',{studentId:f.students[0].id});assert.equal(r.ok,true,JSON.stringify(r));assert.ok(!JSON.stringify(r).includes('SECRET RAW ANSWER'));
+ r=await run('homework_build','context',{unit:'unit'});assert.equal(r.ok,true,JSON.stringify(r));
+ r=await run('homework_build','plan',{mode:'by_goal',tierPlan:[{key:'base',total:8}]});assert.equal(r.ok,true,JSON.stringify(r));
+ r=await run('homework_build','plan',{mode:'by_goal',tierPlan:[{key:'base',total:999999}]});assert.equal(r.ok,false);
+ r=await run('homework_assign','status',{assignmentId:'a1'});assert.equal(r.ok,true,JSON.stringify(r));assert.equal(r.result.recipientCount,1);
+ r=await run('homework_assign','status',{assignmentId:'x1'});assert.equal(r.ok,false);
+ r=await run('homework_build','save_draft',{title:'新编草稿',unit:'unit',items:Array.from({length:8},(_,i)=>({prompt:'真实合成题'+i,itemType:'解答',difficulty:'基础'}))});assert.equal(r.ok,true,JSON.stringify(r));const d=r.result.draftId;
+ r=await run('homework_build','draft_detail',{draftId:d});assert.equal(r.ok,true,JSON.stringify(r));const item=r.result.items[0].itemId;
+ r=await run('homework_build','revise_classification',{draftId:d,itemId:item,classification:{difficulty:'中等'}});assert.equal(r.ok,true,JSON.stringify(r));assert.equal(f.db.prepare('SELECT difficulty FROM draft_items WHERE id=?').get(item).difficulty,'中等');
+ r=await run('homework_build','revise_classification',{draftId:d,itemId:'a1i',classification:{difficulty:'中等'}});assert.equal(r.ok,false);assert.equal(f.db.prepare('SELECT difficulty FROM assignment_items WHERE id=?').get('a1i').difficulty,'基础');await f.reply(e.id,'独立工具检查完毕');
+});
+
+test('autonomous same-class tools use direct unit search, repeat reads and create multiple uniform drafts',async t=>{
+ const f=await fixture(t,true,true);const {importLeetCodeQuestionBank,importPythonQuestionBank}=await import('../src/question-bank.mjs');
+ importLeetCodeQuestionBank(f.db);importPythonQuestionBank(f.db);await f.send('出两份不同练习草稿',null);let e=await f.poll();
+ const run=async(tool,action,params)=>{assert.equal((await f.reply(e.id,JSON.stringify({type:'homework.tool_call',version:1,classId:f.a.id,tool,action,params}))).status,200);e=await f.poll();assert.ok(e);return JSON.parse(e.text);};
+ const rank=await run('homework_check','learning_rank',{studentName:'低甲'});assert.equal(rank.ok,true,JSON.stringify(rank));const unit=rank.result.personalTarget.eligibleUnits.find(x=>x.questionCount>=8).unit;
+ const a=await run('homework_build','search_bank',{unit});assert.equal(a.ok,true,JSON.stringify(a));
+ const b=await run('homework_build','search_bank',{unit});assert.equal(b.ok,true,JSON.stringify(b));assert.equal(b.result.quotas.hardConstraints.minimumNamedVariants,0);
+ const n=b.result.quotas.hardConstraints.minItemsPerPaper,base={bankResultId:b.resultId,unit,items:b.result.questions.slice(0,n).map(q=>({bankId:q.bankId})),audience:'class'};
+ const c=await run('homework_build','save_draft',{...base,title:'统一卷甲'});assert.equal(c.ok,true,JSON.stringify(c));
+ const d=await run('homework_build','save_draft',{...base,title:'统一卷乙'});assert.equal(d.ok,true,JSON.stringify(d));assert.notEqual(c.result.draftId,d.result.draftId);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM drafts WHERE id IN (?,?)').get(c.result.draftId,d.result.draftId).n,2);await f.reply(e.id,'两个草稿已建');
+});
+
+test('autonomous personal practice: named learning, actual bank, draft and exact recipient publication',async t=>{
+ const f=await fixture(t,true,true);const {importLeetCodeQuestionBank,importPythonQuestionBank}=await import('../src/question-bank.mjs');
+ importLeetCodeQuestionBank(f.db);importPythonQuestionBank(f.db);
+ const sent=await f.send('给低甲布置一份适合的练习',null);assert.equal(sent.status,202);let e=await f.poll();
+ const run=async(tool,action,params,cls=f.a.id)=>{assert.equal((await f.reply(e.id,JSON.stringify({type:'homework.tool_call',version:1,classId:cls,tool,action,params}))).status,200);e=await f.poll();assert.ok(e);return JSON.parse(e.text);};
+ const a=await run('homework_check','learning_rank',{studentName:'低甲'});assert.equal(a.ok,true,JSON.stringify(a));assert.equal(a.result.personalTarget.studentId,f.students[0].id);
+ const unit=a.result.personalTarget.eligibleUnits.find(u=>u.questionCount>=8)?.unit;assert.ok(unit);
+ const b=await run('homework_build','search_bank',{reviewId:a.resultId,unit});assert.equal(b.ok,true,JSON.stringify(b));
+ const n=b.result.quotas.hardConstraints.minItemsPerPaper;
+ const c=await run('homework_build','save_draft',{reviewId:a.resultId,unit,title:'低甲专属练习',items:b.result.questions.slice(0,n).map(q=>({bankId:q.bankId}))});assert.equal(c.ok,true,JSON.stringify(c));
+ const d=await run('homework_assign','publish',{draftId:c.result.draftId});assert.equal(d.ok,true,JSON.stringify(d));assert.equal(d.result.recipientCount,1);
+ assert.equal(f.db.prepare('SELECT student_id FROM assignment_recipients WHERE assignment_id=?').get(d.result.assignmentId).student_id,f.students[0].id);await f.reply(e.id,'已发布本人');
+});
+test('teacher confirms explicit resource actions in actual chat; model cannot confirm',async t=>{
+ const f=await fixture(t,true,true);
+ const call=(tool,action,params)=>JSON.stringify({type:'homework.tool_call',version:1,classId:f.a.id,tool,action,params});
+ await f.send('建立一个草稿并删除它',null);let e=await f.poll();
+ const run=async(tool,action,params)=>{assert.equal((await f.reply(e.id,call(tool,action,params))).status,200);e=await f.poll();assert.ok(e);return JSON.parse(e.text);};
+ const card=async(action)=>{const res=await f.api('/api/teacher/chat/messages?after=0',f.auth);assert.equal(res.status,200);const row=res.data.messages.filter(m=>m.role==='tool').map(m=>({m,t:JSON.parse(m.content)})).filter(x=>x.t.teacherAction?.snapshot.action===action).at(-1);assert.ok(row);return {path:'/api/conversations/'+row.m.conversationId+'/teacher-action/'+row.m.id,token:row.t.teacherAction.token,data:row.t.teacherAction};};
+ let r=await run('homework_build','save_draft',{title:'待删除草稿',unit:'unit',items:Array.from({length:8},(_,i)=>({prompt:'删除测试题'+i,itemType:'解答',difficulty:'基础'}))});assert.equal(r.ok,true,JSON.stringify(r));const d=r.result.draftId;
+ r=await run('homework_build','delete_draft',{draftId:d});assert.equal(r.ok,true,JSON.stringify(r));assert.equal(r.result.status,'confirmation_required');assert.ok(!Object.hasOwn(r.result,'token'));assert.ok(f.db.prepare('SELECT id FROM drafts WHERE id=?').get(d));
+ let ticket=await card('homework_build.delete_draft');assert.ok(!e.text.includes(ticket.token));
+ assert.notEqual((await f.api(ticket.path,f.other,{confirmation:ticket.token,decision:'confirm'})).status,200);
+ assert.notEqual((await f.api(ticket.path,f.student,{confirmation:ticket.token,decision:'confirm'})).status,200);
+ assert.notEqual((await f.api(ticket.path,f.auth,{confirmation:'forged',decision:'confirm'})).status,200);
+ assert.ok(f.db.prepare('SELECT id FROM drafts WHERE id=?').get(d));
+ let out=await f.api(ticket.path,f.auth,{confirmation:ticket.token,decision:'confirm'});assert.equal(out.status,200,JSON.stringify(out));assert.equal(out.data.state,'confirmed');assert.equal(f.db.prepare('SELECT id FROM drafts WHERE id=?').get(d),undefined);
+ out=await f.api(ticket.path,f.auth,{confirmation:ticket.token,decision:'confirm'});assert.equal(out.status,200);assert.equal(out.data.state,'confirmed');
+ r=await run('homework_assign','close',{assignmentId:'a1'});assert.equal(r.ok,true,JSON.stringify(r));ticket=await card('homework_assign.close');
+ assert.equal(f.db.prepare("SELECT status FROM assignments WHERE id='a1'").get().status,'published');
+ out=await f.api(ticket.path,f.auth,{confirmation:ticket.token,decision:'cancel'});assert.equal(out.status,200,JSON.stringify(out));assert.equal(out.data.state,'cancelled');
+ assert.equal(f.db.prepare("SELECT status FROM assignments WHERE id='a1'").get().status,'published');
+ r=await run('homework_assign','close',{assignmentId:'a1'});assert.equal(r.ok,true,JSON.stringify(r));ticket=await card('homework_assign.close');
+ out=await f.api(ticket.path,f.auth,{confirmation:ticket.token,decision:'confirm'});assert.equal(out.status,200,JSON.stringify(out));assert.equal(f.db.prepare("SELECT status FROM assignments WHERE id='a1'").get().status,'closed');
+ r=await run('homework_check','student_detail',{assignmentId:'a1',studentId:f.students[0].id});assert.equal(r.ok,true,JSON.stringify(r));
+ const actual=r.result.items[0].currentRound;assert.equal(actual.judgment.verdict,'wrong');
+ r=await run('homework_check','correct',{answerId:actual.answerId,verdict:'correct',expectedJudgmentId:actual.judgment.id,reason:'老师复核'});assert.equal(r.ok,true,JSON.stringify(r));assert.equal(r.result.status,'confirmation_required');ticket=await card('homework_check.correct');assert.ok(!e.text.includes(ticket.token));
+ assert.equal(f.db.prepare("SELECT count(*) n FROM corrections WHERE answer_id=?").get(actual.answerId).n,0);
+ out=await f.api(ticket.path,f.auth,{confirmation:ticket.token,decision:'confirm'});assert.equal(out.status,200,JSON.stringify(out));assert.equal(out.data.state,'confirmed');
+ assert.equal(f.db.prepare("SELECT count(*) n FROM corrections WHERE answer_id=?").get(actual.answerId).n,1);
+ assert.equal((await card('homework_check.correct')).data.state,'confirmed');
+ await f.reply(e.id,'确认操作完成');
+});
+test('autonomous automatic grading works through real HTTP, manual judgment awaits real confirmation',async t=>{
+ const f=await fixture(t,true,true);
+ const call=(tool,action,params)=>JSON.stringify({type:'homework.tool_call',version:1,classId:f.a.id,tool,action,params});
+ await f.send('创建测试卷并布置给全班',null);let e=await f.poll();
+ const run=async(tool,action,params)=>{assert.equal((await f.reply(e.id,call(tool,action,params))).status,200);e=await f.poll();assert.ok(e);return JSON.parse(e.text);};
+ let r=await run('homework_build','save_draft',{title:'批改验证卷',unit:'unit',items:Array.from({length:8},(_,i)=>({prompt:'合成批改题'+i,itemType:'解答',difficulty:'基础',referenceAnswer:'实际作答'}))});assert.equal(r.ok,true,JSON.stringify(r));
+ r=await run('homework_assign','publish',{draftId:r.result.draftId});assert.equal(r.ok,true,JSON.stringify(r));const assignmentId=r.result.assignmentId;
+ await f.reply(e.id,'试卷已发');
+ const items=f.db.prepare('SELECT id FROM assignment_items WHERE assignment_id=? ORDER BY ordinal').all(assignmentId);
+ const sub=await f.api('/api/student/assignments/'+assignmentId+'/submit',f.student,{answers:Object.fromEntries(items.slice(0,2).map(i=>[i.id,'实际作答']))});assert.equal(sub.status,200,JSON.stringify(sub));
+ await f.send('批改低甲两道作答',null);e=await f.poll();
+ r=await run('homework_check','fetch_pending',{assignmentId,studentId:f.students[0].id});assert.equal(r.ok,true,JSON.stringify(r));assert.equal(r.result.tasks.length,2);
+ const [claimed,manual]=r.result.tasks,params={answerId:claimed.answerId,taskId:claimed.taskId,claimAttempt:claimed.claimAttempt,verdict:'correct',evidenceQuote:'实际作答'};
+ r=await run('homework_check','record_judgment',{...params,claimAttempt:claimed.claimAttempt+1});assert.equal(r.ok,false);
+ r=await run('homework_check','record_judgment',params);assert.equal(r.ok,true,JSON.stringify(r));assert.equal(r.result.recorded,true);
+ r=await run('homework_check','student_detail',{assignmentId,studentId:f.students[0].id});assert.equal(r.ok,true,JSON.stringify(r));
+ r=await run('homework_check','manual_judge',{answerId:manual.answerId,verdict:'wrong',cause:'教师复核',expectedJudgmentId:null});assert.equal(r.ok,true,JSON.stringify(r));assert.equal(r.result.status,'confirmation_required');
+ const history=(await f.api('/api/teacher/chat/messages?after=0',f.auth)).data.messages;
+ const source=history.filter(m=>m.role==='tool').map(m=>({m,t:JSON.parse(m.content)})).find(x=>x.t.teacherAction?.snapshot.action==='homework_check.manual_judge');assert.ok(source);
+ assert.ok(!e.text.includes(source.t.teacherAction.token));assert.equal(f.db.prepare('SELECT count(*) n FROM judgments WHERE answer_id=?').get(manual.answerId).n,0);
+ const out=await f.api('/api/conversations/'+source.m.conversationId+'/teacher-action/'+source.m.id,f.auth,{confirmation:source.t.teacherAction.token,decision:'confirm'});
+ assert.equal(out.status,200,JSON.stringify(out));assert.equal(f.db.prepare('SELECT count(*) n FROM judgments WHERE answer_id=?').get(manual.answerId).n,1);
+ await f.reply(e.id,'批改已完成');
+});
+
+test('Chrome teacher action card confirms only on real teacher click',{skip:!process.env.HS_CHROME_EXECUTABLE},async t=>{
+ const f=await fixture(t,true,true);
+ await f.send('关闭这份作业 a1',null);let e=await f.poll();
+ const envelope=JSON.stringify({type:'homework.tool_call',version:1,classId:f.a.id,tool:'homework_assign',action:'close',params:{assignmentId:'a1'}});
+ assert.equal((await f.reply(e.id,envelope)).status,200);e=await f.poll();assert.equal(JSON.parse(e.text).result.status,'confirmation_required');await f.reply(e.id,'请教师确认');
+ assert.equal(f.db.prepare("SELECT status FROM assignments WHERE id='a1'").get().status,'published');
+ const {spawn}=await import('node:child_process'),fs=await import('node:fs'),os=await import('node:os'),path=await import('node:path');
+ const pause=n=>new Promise(r=>setTimeout(r,n)),profile=fs.mkdtempSync(path.join(os.tmpdir(),'teacher-action-ui-'));
+ const child=spawn(process.env.HS_CHROME_EXECUTABLE,['--headless=new','--disable-gpu','--disable-extensions','--no-first-run','--disable-background-networking','--remote-debugging-port=0','--user-data-dir='+profile,'--window-size=1365,900',f.base],{windowsHide:true,stdio:'ignore'});
+ let ws;try{
+  let port;for(let i=0;i<100&&!port;i++){await pause(100);try{port=fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split(/\s+/)[0]}catch{}}
+  const tabs=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();ws=new WebSocket(tabs.find(x=>x.type==='page').webSocketDebuggerUrl);await new Promise(r=>ws.addEventListener('open',r));let idx=0;const pending=new Map;ws.onmessage=e=>{const m=JSON.parse(e.data);if(pending.has(m.id)){pending.get(m.id)(m);pending.delete(m.id);}};
+  const send=(method,params={})=>new Promise(r=>{const id=++idx;pending.set(id,r);ws.send(JSON.stringify({id,method,params}));});
+  const ev=async(fn,...args)=>{const m=await send('Runtime.evaluate',{expression:'('+fn.toString()+')(...'+JSON.stringify(args)+')',returnByValue:true,awaitPromise:true});if(m.result?.exceptionDetails)throw Error(m.result.exceptionDetails.exception?.description);return m.result.result.value;};
+  const waitFor=async fn=>{for(let i=0;i<80;i++){try{if(await ev(fn))return}catch{}await pause(100)}throw Error('timeout '+fn);};
+  await waitFor(()=>document.readyState==='complete');await ev(token=>localStorage.setItem('hs_teacher_token',token),f.auth);
+  await send('Page.navigate',{url:f.base+'/teacher.html'});await waitFor(()=>document.querySelector('.teacher-action-card .teacher-action-buttons button:last-child'));
+  assert.equal(await ev(()=>document.querySelector('.teacher-action-card h3').textContent),'确认关闭作业');
+  assert.equal(await ev(()=>document.querySelector('.teacher-action-card .teacher-action-target').textContent),'a1');
+  assert.equal(await ev(()=>document.querySelector('.teacher-action-card .teacher-action-status').textContent),'等待教师确认，尚未执行。');
+  assert.equal(f.db.prepare("SELECT status FROM assignments WHERE id='a1'").get().status,'published');
+  await ev(()=>document.querySelector('.teacher-action-card .teacher-action-buttons button:last-child').click());
+  await waitFor(()=>document.querySelector('.teacher-action-card .teacher-action-status').textContent==='作业已关闭');
+  assert.equal(f.db.prepare("SELECT status FROM assignments WHERE id='a1'").get().status,'closed');
+  await send('Page.navigate',{url:f.base+'/teacher.html'});await waitFor(()=>document.querySelector('.teacher-action-card .teacher-action-status')?.textContent==='作业已关闭');
+  assert.equal(await ev(()=>document.querySelector('.teacher-action-card .teacher-action-buttons').hidden),true);
+ }finally{if(ws)ws.close();child.kill();}
 });

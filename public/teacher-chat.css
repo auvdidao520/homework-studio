@@ -1,0 +1,30 @@
+/* Chat column follows the actual width available after the sidebar. */
+#chatView{min-width:0;container-type:inline-size}
+body.hs-authenticated #chatView .chat-wrap{
+  width:min(100%,max(760px,76%));max-width:1200px;min-width:0;
+  padding-inline:clamp(12px,2.1cqw,28px);
+  gap:4px;align-items:stretch
+}
+#chatView #messages{width:100%;min-width:0;padding-inline:0;overflow-x:hidden}
+#chatView .chat-session-bar,#chatView .quick-chips,#chatView .composer,
+#chatView #chatClarification{width:100%;min-width:0}
+#chatView .msg.user,#chatView .msg.attachment{width:fit-content;max-width:min(84%,74ch);padding-inline:clamp(12px,1.8cqw,20px);overflow-wrap:anywhere}
+#chatView .msg.assistant,#chatView .msg.note{max-width:min(100%,91ch);min-width:0;overflow-wrap:anywhere;align-self:flex-start;width:100%}
+#chatView .msg.assistant:has(.a2ui-host),#chatView .a2ui-host,#chatView .a2ui-surface,#chatView .msg.tool{max-width:100%;min-width:0;width:100%}
+#chatView .composer textarea{flex:1 1 auto;min-width:0;max-width:100%;font-size:clamp(15px,1.6cqw,17px)}
+#chatView .quick-chips{flex-wrap:wrap}
+#chatView .quick-chips>*{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+#chatView .a2ui-table-scroll{overflow:auto;max-width:100%}
+@container (max-width:560px){
+  body.hs-authenticated #chatView .chat-wrap{padding-inline:12px}
+  #chatView .msg.user,#chatView .msg.attachment{max-width:90%}
+  #chatView .quick-chips{gap:6px;flex-wrap:nowrap;overflow-x:auto}
+  #chatView .quick-chips>*{flex-shrink:0;max-width:88%}
+  #chatView .composer #sendBtn{padding-inline:12px}
+}
+#chatView .teacher-action-card{padding:20px;border:1px solid #dce8f4;border-radius:16px;box-shadow:0 7px 24px #3b628310;background:#fff;max-width:min(100%,680px)}
+#chatView .teacher-action-card h3{font-size:16px;font-weight:720;color:#274763;margin:0 0 13px}
+#chatView .teacher-action-target{display:block;color:#203d57;font-size:18px;overflow-wrap:anywhere}
+#chatView .teacher-action-card p{margin:8px 0;font-size:14px;line-height:1.55;color:#536d86}
+#chatView .teacher-action-status{font-weight:650}
+#chatView .teacher-action-buttons{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:9px;margin-top:15px}

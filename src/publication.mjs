@@ -5,12 +5,13 @@ import {parseDueAt,publicationRoster} from './assign.mjs';
 import {validateFrozenDraftItems} from './build.mjs';
 import {publishableVariants} from './variants.mjs';
 import {draftScopeIssue} from './criteria.mjs';
+import {personalDraftBinding,restrictDraftRoster} from './draft-recipient-scope.mjs';
 
 // Resolve the same publish scope as assign.publish; pass a nonempty explicit list
 // back to that handler so a changed roster cannot silently broaden the operation.
 export function publicationPreview(db,teacher,classId,params) {
   if (typeof params?.draftId!=='string'||!isClassTeacher(db,classId,teacher)) return null;
-  const draft=db.prepare("SELECT id,title,status,updated_at,revision,quotas,unit,criteria_version_id FROM drafts WHERE id=? AND teacher_id=? AND class_id=?")
+  const draft=db.prepare("SELECT id,title,status,updated_at,revision,quotas,unit,criteria_version_id,class_id,teacher_id FROM drafts WHERE id=? AND teacher_id=? AND class_id=?")
     .get(params.draftId ?? '',teacher,classId);
   if (!draft || draft.status!=='draft') return null;
   const items=db.prepare('SELECT * FROM draft_items WHERE draft_id=? ORDER BY ordinal,id').all(draft.id);
@@ -22,7 +23,8 @@ export function publicationPreview(db,teacher,classId,params) {
   const valid=[...complete.keys()];
   const named=variants.some(k=>k!=='base');
   const classroom=db.prepare('SELECT name FROM classes WHERE id=?').get(classId);
-  const members=publicationRoster(db,classId);
+  let members,personal;
+  try{personal=personalDraftBinding(db,draft);members=restrictDraftRoster(db,draft,publicationRoster(db,classId));}catch{return null;}
   if (!valid.length || !members.length) return null;
   const given=params.recipients;
   let targets;
@@ -45,7 +47,7 @@ export function publicationPreview(db,teacher,classId,params) {
   const plan={draftId:draft.id,draftTitle:draft.title,className:classroom.name,dueAt,
     recipients:targets.map(r=>{const member=members.find(m=>m.user_id===r.studentId);return {...r,displayName:member.display_name,username:member.username,
       itemCount:complete.get(r.variantKey)};}),
-    allClass:given===undefined};
+    allClass:given===undefined&&!personal};
   const confirmation=createHash('sha256').update(JSON.stringify({teacher,classId,draft,items,members,plan})).digest('hex');
   return {...plan,confirmation};
 }

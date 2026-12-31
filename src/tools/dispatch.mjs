@@ -28,7 +28,7 @@ export function validateParams(actionDef, params) {
     }
   }
   for (const [name, spec] of Object.entries(actionDef.params ?? {})) {
-    if (p[name] === undefined) continue;
+    if (p[name] === undefined || (p[name]===null&&spec.nullable===true)) continue;
     const check = TYPE_CHECKS[spec.type];
     if (check && !check(p[name])) {
       throw new ToolError('invalid_params', `参数 ${name} 类型应为 ${spec.type}`);

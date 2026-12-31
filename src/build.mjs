@@ -10,6 +10,7 @@ import { isClassTeacher } from './accounts.mjs';
 import {paperItemCounts,variantKeyValid} from './variants.mjs';
 import {searchCuratedBank} from './curated-bank.mjs';
 import {masteryDifficulty} from './difficulty.mjs';
+import {bindPersonalDraft,validatePersonalStudent} from './draft-recipient-scope.mjs';
 
 const now = () => new Date().toISOString();
 const normPrompt = (s) => String(s).normalize('NFKC').replace(/\s+/g, '').trim();
@@ -130,8 +131,11 @@ export function validateFrozenDraftItems(rows, quotas) {
   })), quotas);
 }
 
-function saveDraft(ctx, { title, unit = '', items, mode = 'by_goal', quotas: quotasOverride }) {
+function saveDraft(ctx, { title, unit = '', items, mode = 'by_goal', quotas: quotasOverride, personalStudentId }) {
   const classId = requireClass(ctx);
+  if((mode==='personalized')!==(personalStudentId!==undefined))throw new ToolError('invalid_params','个人草稿模式与收件学生必须同时提供');
+  const personal=mode==='personalized'?validatePersonalStudent(ctx.db,ctx.actor.id,classId,personalStudentId):null;
+  if(personal)mode='reinforcement';
   const quotas = validatedDraftQuotas(ctx,classId,quotasOverride);
   const errors = validateItems(items, quotas);
   if (errors.length) {
@@ -165,12 +169,13 @@ function saveDraft(ctx, { title, unit = '', items, mode = 'by_goal', quotas: quo
         it.itemType, it.difficulty, it.examMethod ?? null, String(it.hint ?? ''), String(it.referenceAnswer ?? ''), it.goalId ?? null,
         classification, classification);
     });
+    if(personal)bindPersonalDraft(ctx.db,draft.id,personal);
     ctx.db.exec('COMMIT');
   } catch (e) {
     ctx.db.exec('ROLLBACK');
     throw e;
   }
-  return { draftId: draft.id, status: 'draft', itemCount: items.length, published: false };
+  return { draftId: draft.id, status: 'draft', itemCount: items.length, published: false, ...(personal?{personalStudentId:personal.studentId}:{}) };
 }
 
 // Teacher-only full revision. Keep the draft id and frozen criteria/quotas;
@@ -256,20 +261,25 @@ function reviseClassification(ctx, { draftId, itemId, classification }) {
 }
 
 function deleteDraft(ctx, { draftId }) {
-  const draft = ctx.db.prepare('SELECT * FROM drafts WHERE id = ?').get(draftId);
-  if (!draft) throw new ToolError('not_found', '草稿不存在');
-  if (draft.teacher_id !== ctx.actor.id) throw new ToolError('forbidden', '无权删除他人草稿');
-  if (draft.status !== 'draft') throw new ToolError('invalid_state', '已发布草稿不可删除');
-  ctx.db.exec('BEGIN');
+  const db = ctx.db;
+  db.exec('BEGIN IMMEDIATE');
   try {
-    ctx.db.prepare('DELETE FROM draft_items WHERE draft_id = ?').run(draftId);
-    ctx.db.prepare('DELETE FROM drafts WHERE id = ?').run(draftId);
-    ctx.db.exec('COMMIT');
+    const draft = db.prepare('SELECT * FROM drafts WHERE id = ?').get(draftId);
+    if (!draft) throw new ToolError('not_found', '草稿不存在');
+    if (draft.teacher_id !== ctx.actor.id || !isClassTeacher(db, draft.class_id, ctx.actor.id) ||
+        (ctx.classId != null && draft.class_id !== ctx.classId))
+      throw new ToolError('forbidden', '无权删除他人草稿或其他班级草稿');
+    if (draft.status !== 'draft') throw new ToolError('invalid_state', '已发布草稿不可删除');
+    db.prepare('DELETE FROM draft_items WHERE draft_id = ?').run(draftId);
+    db.prepare('DELETE FROM settings WHERE key = ?').run('personal-draft:' + draftId);
+    const deleted = db.prepare("DELETE FROM drafts WHERE id = ? AND status = 'draft'").run(draftId);
+    if (deleted.changes !== 1) throw new ToolError('invalid_state', '草稿状态已变更，未删除');
+    db.exec('COMMIT');
+    return { draftId, deleted: true };
   } catch (e) {
-    ctx.db.exec('ROLLBACK');
+    db.exec('ROLLBACK');
     throw e;
   }
-  return { draftId, deleted: true };
 }
 
 export function buildHandlers() {

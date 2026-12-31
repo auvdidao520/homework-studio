@@ -188,7 +188,7 @@ async function loadHistory(onlyReplies=false,forceFollow=false) {
         };
         bubble.appendChild(button);
       } else if (m.role === 'tool') {
-        try { const t=JSON.parse(m.content);addToolResult(TOOL_LABEL[t.tool]||t.tool,t.result,{workflow:m.workflow,tool:t.tool,action:t.action,artifact:m.artifact,messageId:turnId,classId:m.classId,className:m.className,conversationId:m.conversationId,animate:animateNew,a2ui:m.a2ui,a2uiSource:m.a2uiSource}); } catch { /* 损坏记录 */ }
+        try { const t=JSON.parse(m.content);if(t.teacherAction&&m.workflow?.jobId){renderTeacherAction(m,t.teacherAction,turnId,view);continue;}addToolResult(TOOL_LABEL[t.tool]||t.tool,t.result,{workflow:m.workflow,tool:t.tool,action:t.action,artifact:m.artifact,messageId:turnId,classId:m.classId,className:m.className,conversationId:m.conversationId,animate:animateNew,a2ui:m.a2ui,a2uiSource:m.a2uiSource}); } catch { /* 损坏记录 */ }
       } else if (m.role === 'user') {
         if (m.content){const bubble=userBubble(m.content,m.id,animateNew,m);if(m.delivery==='local')updateJob(m.id,'local');if(m.revisionProposal)attachRevisionLink(bubble,m.revisionProposal);}
         if(!m.content&&m.attachments?.length)currentTurn=newTurn(m.id,m);if(m.conversationId)lastTurnByConversation.set(m.conversationId,m.id);if(m.workflow?.jobId&&m.workflow.jobId!==m.id){turns.set(m.workflow.jobId,ownerTurn(m.id,m));if(statusById.has(m.id))statusById.set(m.workflow.jobId,statusById.get(m.id));}
@@ -372,6 +372,9 @@ function addToolResult(command, result, meta={}) {
         lines.push('已发布：题目与评价版本已冻结。');
         if(Number.isSafeInteger(result.recipientCount))lines.push('已分发给 '+result.recipientCount+' 人。');
         link=['/assignments.html?classId='+encodeURIComponent(turn.classId||'')+'&assignmentId='+encodeURIComponent(result.assignmentId),'查看已发布作业'];
+      }else if(meta.action==='draft_detail'){lines.push('草稿：'+String(result.title??'')+' · '+(result.items?.length??0)+' 题');
+      }else if(meta.action==='revise_classification'){lines.push('草稿题目分类已更新。');
+      }else if(meta.action==='student_detail'){lines.push('已读取本人作业，共 '+(result.items?.length??0)+' 题；完整原答与批改结果见下方工具详情。');appendDiagnostic(body,result,'查看学生作答详情');
       }else if(result.draftId){
         lines.push(agentChat?'草稿已保存；可在此继续指示后续工作。':'草稿已保存；是否发布请在草稿页查看。');
         if(Number.isSafeInteger(result.itemCount))lines.push('本次共保存 '+result.itemCount+' 条题库题目（含公共题与各层专属题）。');
@@ -395,6 +398,34 @@ function addToolResult(command, result, meta={}) {
   }
   div.appendChild(body);addStep(turn,div);if(visibleSurface){turn.response.appendChild(visibleSurface);animateArrival(visibleSurface,meta.animate);}if(!failed)showArtifact(turn,result,meta.artifact,meta.animate,publication);scrollBottom();
   return div;
+}
+
+function renderTeacherAction(m,ticket,turnId,view){
+  const snapshot=ticket.snapshot;
+  if(!snapshot||typeof ticket.token!=='string'||!['homework_build.delete_draft','homework_assign.close','homework_check.correct','homework_check.manual_judge'].includes(snapshot.action))return;
+  const deleting=snapshot.action==='homework_build.delete_draft',grading=snapshot.action.startsWith('homework_check.'),correcting=snapshot.action==='homework_check.correct';
+  const verdict=v=>({correct:'正确',wrong:'错误',partial:'部分正确',unjudgeable:'无法判断'}[v]||'未判断');
+  const actionLabel=grading?(correcting?'改判':'手判'):(deleting?'删除草稿':'关闭作业');
+  const card=document.createElement('section');card.className='teacher-action-card';
+  const title=document.createElement('h3');title.textContent='确认'+actionLabel;
+  const target=document.createElement('strong');target.className='teacher-action-target';target.textContent=grading?snapshot.studentName+' · '+snapshot.title:snapshot.title;
+  const facts=document.createElement('p');facts.textContent=(snapshot.className||m.className||'')+(grading?' · '+verdict(snapshot.currentVerdict)+' → '+verdict(snapshot.proposedVerdict):deleting?' · '+snapshot.itemCount+' 道题':' · '+snapshot.submittedCount+'/'+snapshot.recipientCount+' 人已交');
+  const impact=document.createElement('p');impact.textContent=grading?'题目：'+snapshot.prompt+' / 原答：'+snapshot.answerText+' / '+(correcting?'改判理由：':'判定说明：')+(snapshot.reason??snapshot.cause??''):(deleting?'删除未发布草稿及其题目，无法通过聊天撤销。':'关闭首次提交；已提交作业与现有批改记录保留。');
+  const status=document.createElement('p');status.className='teacher-action-status';status.setAttribute('role','status');
+  const actions=document.createElement('div');actions.className='teacher-action-buttons';const cancel=document.createElement('button'),confirm=document.createElement('button');
+  cancel.type=confirm.type='button';cancel.className='secondary small';cancel.textContent='取消';confirm.className='small';confirm.textContent='确认'+actionLabel;
+  const renderState=state=>{actions.hidden=state!=='pending';status.textContent=state==='confirmed'?(grading?'判定已保存':deleting?'已删除草稿':'作业已关闭'):state==='cancelled'?'已取消，未执行':state==='expired'?'确认已过期，未能核实是否执行，请检查状态后重新提出请求。':'等待教师确认，尚未执行。';};
+  renderState(ticket.state==='pending'&&Number(ticket.expiresAt)<=Date.now()?'expired':ticket.state);
+  const decide=async decision=>{
+    if(!scopeReady||operationBusy()||!sameView(view)||confirm.disabled)return;
+    confirming=true;confirm.disabled=cancel.disabled=true;setComposerBusy(true);
+    try{const result=await api('/api/conversations/'+encodeURIComponent(m.conversationId)+'/teacher-action/'+encodeURIComponent(m.id),{method:'POST',body:JSON.stringify({confirmation:ticket.token,decision})});if(sameView(view))renderState(result.state);}
+    catch(e){if(sameView(view)){status.textContent='未能确认结果：'+e.message;confirm.disabled=cancel.disabled=false;}}
+    finally{if(sameView(view)){confirming=false;setComposerBusy(false);}}
+  };
+  cancel.onclick=()=>decide('cancel');confirm.onclick=()=>decide('confirm');
+  actions.append(cancel,confirm);card.append(title,target,facts,impact,status,actions);
+  ownerTurn(turnId,m).response.appendChild(card);scrollBottom();
 }
 
 function barePublish(content){if(/^\/assign\s+publish(?:\s|$)/iu.test(content.trim()))return true;return /^(?:(?:确认|直接)?发布(?:吧|了|这份草稿|这个作业|这份作业)?|发下去|发出去|布置吧)[。！!，,\s]*$/u.test(content.normalize('NFKC').trim());}

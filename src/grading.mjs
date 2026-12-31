@@ -20,41 +20,40 @@ export function getEffectiveJudgment(db, answerId) {
   ).get(answerId) ?? null;
 }
 
-function fetchPending(ctx, { limit = 20 } = {}) {
+function fetchPending(ctx, { limit = 20, assignmentId, studentId } = {}) {
   const db = ctx.db;
+  if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw new ToolError('invalid_params','待批数量须为1至100的整数');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+  if(assignmentId!==undefined&&!db.prepare('SELECT 1 FROM assignments a JOIN classes c ON c.id=a.class_id AND c.teacher_id=a.teacher_id WHERE a.id=? AND a.teacher_id=? AND (? IS NULL OR a.class_id=?)').get(assignmentId,ctx.actor.id,ctx.classId??null,ctx.classId??null))throw new ToolError('forbidden','作业不在当前班级');
   const rows = db.prepare(
-    `SELECT t.id AS task_id, t.answer_id, an.text AS answer_text,
-            ai.prompt, ai.item_type, a.id AS assignment_id, a.title AS assignment_title,
+    `SELECT t.id AS task_id, t.answer_id, t.attempts, an.text AS answer_text,
+            ai.prompt, ai.item_type, ai.reference_answer, ai.difficulty, ai.exam_method, a.id AS assignment_id, a.title AS assignment_title,
             cv.content AS criteria_content, cv.version AS criteria_version
      FROM ai_tasks t
      JOIN answers an ON an.id = t.answer_id
      JOIN submissions s ON s.id = an.submission_id
      JOIN assignments a ON a.id = s.assignment_id
      JOIN classes c ON c.id=a.class_id AND c.teacher_id=a.teacher_id
-     JOIN assignment_items ai ON ai.id = an.assignment_item_id
+     JOIN assignment_recipients ar ON ar.assignment_id=a.id AND ar.student_id=s.student_id
+     JOIN assignment_items ai ON ai.id = an.assignment_item_id AND ai.assignment_id=a.id AND (ai.variant_key='base' OR ai.variant_key=ar.variant_key)
      LEFT JOIN criteria_versions cv ON cv.id = a.criteria_version_id
      WHERE t.status = 'pending' AND a.teacher_id = ? AND (? IS NULL OR a.class_id=?)
-     ORDER BY t.created_at LIMIT ?`,
-  ).all(ctx.actor.id,ctx.classId??null,ctx.classId??null,Math.max(1, Math.min(100, limit)));
+       AND (? IS NULL OR a.id=?) AND (? IS NULL OR s.student_id=?)
+     ORDER BY t.created_at,t.id LIMIT ?`,
+  ).all(ctx.actor.id,ctx.classId??null,ctx.classId??null,assignmentId??null,assignmentId??null,studentId??null,studentId??null,limit);
   const claim = db.prepare(
-    "UPDATE ai_tasks SET status = 'processing', attempts = attempts + 1, updated_at = ? WHERE id = ?",
+    "UPDATE ai_tasks SET status = 'processing', attempts = attempts + 1, updated_at = ? WHERE id = ? AND status='pending' AND attempts=?",
   );
-  db.exec('BEGIN');
-  try {
-    for (const r of rows) claim.run(now(), r.task_id);
-    db.exec('COMMIT');
-  } catch (e) {
-    db.exec('ROLLBACK');
-    throw e;
-  }
-  return {
-    tasks: rows.map((r) => ({
-      taskId: r.task_id, answerId: r.answer_id, assignmentId: r.assignment_id,
-      assignmentTitle: r.assignment_title, prompt: r.prompt, itemType: r.item_type,
+    const claimed=rows.filter(r=>claim.run(now(),r.task_id,r.attempts).changes===1);
+    const result={tasks:claimed.map((r) => ({
+      taskId: r.task_id, claimAttempt:r.attempts+1, answerId: r.answer_id, assignmentId: r.assignment_id,
+      assignmentTitle: r.assignment_title, prompt: r.prompt, itemType: r.item_type,difficulty:r.difficulty,examMethod:r.exam_method,referenceAnswer:r.reference_answer??'',
       answerText: r.answer_text,
       criteria: r.criteria_content ? { version: r.criteria_version, content: JSON.parse(r.criteria_content) } : null,
-    })),
-  };
+    }))};
+    db.exec('COMMIT');return result;
+  }catch(e){db.exec('ROLLBACK');throw e;}
 }
 
 function finishTask(db, answerId, error = null) {
@@ -124,6 +123,14 @@ function judgmentView(db,answerId){
   const j=getEffectiveJudgment(db,answerId);
   return j?{id:j.id,verdict:j.verdict,cause:j.cause,source:j.source,evidenceQuote:j.evidence_quote}:null;
 }
+function validateTeacherJudgment(verdict,cause,answer){
+  const problems=[];
+  if(!['correct','wrong','partial','unjudgeable'].includes(verdict))problems.push('判定结论不在枚举内');
+  if(typeof answer.text!=='string'||!answer.text.trim())problems.push('空白作答不进批改管线');
+  if(typeof cause!=='string')problems.push('错因说明须为文字');
+  else {if(verdict!=='correct'&&!cause.trim())problems.push('非 correct 结论须带错因说明');if(cause.length>MAX_CAUSE_LENGTH)problems.push(`错因说明超过 ${MAX_CAUSE_LENGTH} 字`);}
+  if(problems.length)throw new ToolError('invalid_params',problems.join('；'));
+}
 function manualJudge(ctx,{answerId,verdict,cause='',expectedJudgmentId}){
   const db=ctx.db;
   db.exec('BEGIN IMMEDIATE');
@@ -132,12 +139,7 @@ function manualJudge(ctx,{answerId,verdict,cause='',expectedJudgmentId}){
     const prev=getEffectiveJudgment(db,answerId);
     verifyExpectedJudgment(expectedJudgmentId,prev);
     if(prev)throw new ToolError(expectedJudgmentId===undefined?'invalid_state':'stale_judgment','该作答已有判断，请用改判');
-    const problems=[];
-    if(!['correct','wrong','partial','unjudgeable'].includes(verdict))problems.push(`结论 ${verdict} 不在枚举内`);
-    if(!answer.text.trim())problems.push('空白作答不进批改管线');
-    if(verdict!=='correct'&&!String(cause).trim())problems.push('非 correct 结论须带错因说明');
-    if(String(cause).length>MAX_CAUSE_LENGTH)problems.push(`错因说明超过 ${MAX_CAUSE_LENGTH} 字`);
-    if(problems.length)throw new ToolError('invalid_params',problems.join('；'));
+    validateTeacherJudgment(verdict,cause,answer);
     const jid=insertTeacherJudgment(db,{answerId,verdict,cause:String(cause),criteriaVersionId:assignment.criteria_version_id});
     finishTask(db,answerId);
     notifyJudgmentDone(db,answer,assignment);
@@ -147,20 +149,21 @@ function manualJudge(ctx,{answerId,verdict,cause='',expectedJudgmentId}){
   }catch(e){db.exec('ROLLBACK');throw e;}
 }
 
-function recordJudgment(ctx, { answerId, verdict, evidenceQuote, cause = '' }) {
+function recordJudgment(ctx, { answerId, verdict, evidenceQuote, cause = '', taskId, claimAttempt }) {
   const db = ctx.db;
-  const answer = db.prepare(
-    `SELECT an.*, s.assignment_id, s.student_id FROM answers an JOIN submissions s ON s.id = an.submission_id WHERE an.id = ?`,
-  ).get(answerId);
-  if (!answer) throw new ToolError('not_found', '作答不存在');
-  const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(answer.assignment_id);
-  if (assignment.teacher_id !== ctx.actor.id) throw new ToolError('forbidden', '无权回写他人作业的判断');
+  const strictClaim=taskId!==undefined||claimAttempt!==undefined;
+  if(strictClaim&&(typeof taskId!=='string'||!taskId||!Number.isSafeInteger(claimAttempt)||claimAttempt<1))throw new ToolError('invalid_params','须提供真实 taskId 和 claimAttempt');
+  db.exec('BEGIN IMMEDIATE');
+  try{
+  const {answer,assignment}=teacherJudgmentTarget(db,ctx.actor.id,ctx.classId,answerId);
+  const task=db.prepare('SELECT * FROM ai_tasks WHERE answer_id=?').get(answerId);
+  if(strictClaim&&(!task||task.id!==taskId||task.attempts!==claimAttempt))throw new ToolError('stale_judgment','批改领取已变化，请重新获取任务');
 
   // 教师改判优先：已有更正时，迟到的自动判断不落、不覆盖
   const corrected = db.prepare('SELECT id FROM corrections WHERE answer_id = ? LIMIT 1').get(answerId);
   if (corrected) {
     finishTask(db, answerId);
-    return { recorded: false, reason: 'teacher_corrected' };
+    db.exec('COMMIT');return { recorded: false, reason: 'teacher_corrected' };
   }
   // 教师手判优先（I-27）：已有教师首次判断时，迟到的自动判断同样不落库
   const teacherJudged = db.prepare(
@@ -168,15 +171,26 @@ function recordJudgment(ctx, { answerId, verdict, evidenceQuote, cause = '' }) {
   ).get(answerId);
   if (teacherJudged) {
     finishTask(db, answerId);
-    return { recorded: false, reason: 'teacher_judged' };
+    db.exec('COMMIT');return { recorded: false, reason: 'teacher_judged' };
   }
 
+  if(!task)throw new ToolError('invalid_state','该作答没有待批任务');
+  const current=getEffectiveJudgment(db,answerId);
+  if(current||task.status==='done'){
+    db.exec('COMMIT');
+    return {recorded:!!current&&current.source==='auto'&&current.verdict===verdict&&current.evidence_quote===evidenceQuote&&current.cause===cause,reason:'already_recorded',...(current?{judgmentId:current.id}:{})};
+  }
+  // Older trusted local callers may submit synchronously without a separate fetch.
+  // The claim still occurs atomically; autonomous callers must supply both claim fields.
+  if(task.status==='pending'&&!strictClaim){
+    if(db.prepare("UPDATE ai_tasks SET status='processing',attempts=attempts+1,updated_at=? WHERE id=? AND status='pending' AND attempts=?").run(now(),task.id,task.attempts).changes!==1)throw new ToolError('stale_judgment','批改任务领取已变化');
+  }else if(task.status!=='processing')throw new ToolError('invalid_state','批改任务尚未领取或已失效');
   const problems = [];
   if (!AUTO_VERDICTS.includes(verdict)) problems.push(`结论 ${verdict} 不在枚举内`);
   if (!answer.text.trim()) problems.push('空白作答不进批改管线');
-  if (!evidenceQuote || !answer.text.includes(evidenceQuote)) problems.push('引文与原答不逐字匹配');
-  if (verdict !== 'correct' && !String(cause).trim()) problems.push('非 correct 结论须带错因说明');
-  if (String(cause).length > MAX_CAUSE_LENGTH) problems.push(`错因说明超过 ${MAX_CAUSE_LENGTH} 字`);
+  if (typeof evidenceQuote!=='string'||!evidenceQuote.trim() || !answer.text.includes(evidenceQuote)) problems.push('引文与原答不逐字匹配');
+  if(typeof cause!=='string')problems.push('错因说明须为文字');
+  else {if (verdict !== 'correct' && !cause.trim()) problems.push('非 correct 结论须带错因说明');if (cause.length > MAX_CAUSE_LENGTH) problems.push(`错因说明超过 ${MAX_CAUSE_LENGTH} 字`);}
 
   if (problems.length) {
     // 校验不过：只落「暂无法判断」，声称的结论不落库
@@ -187,7 +201,7 @@ function recordJudgment(ctx, { answerId, verdict, evidenceQuote, cause = '' }) {
     ).run(jid, answerId, `证据校验未通过：${problems.join('；')}`, assignment.criteria_version_id, now());
     finishTask(db, answerId);
     notifyJudgmentDone(db, answer, assignment);
-    return { recorded: false, unjudgeable: true, judgmentId: jid, reason: problems.join('；') };
+    db.exec('COMMIT');return { recorded: false, unjudgeable: true, judgmentId: jid, reason: problems.join('；') };
   }
 
   const jid = randomUUID();
@@ -197,11 +211,12 @@ function recordJudgment(ctx, { answerId, verdict, evidenceQuote, cause = '' }) {
   ).run(jid, answerId, verdict, String(cause), evidenceQuote, assignment.criteria_version_id, now());
   finishTask(db, answerId);
   notifyJudgmentDone(db, answer, assignment);
-  return { recorded: true, judgmentId: jid };
+  db.exec('COMMIT');return { recorded: true, judgmentId: jid };
+  }catch(e){db.exec('ROLLBACK');throw e;}
 }
 
 export function failTask(db, answerId, error) {
-  db.prepare("UPDATE ai_tasks SET status = 'failed', last_error = ?, updated_at = ? WHERE answer_id = ?")
+  db.prepare("UPDATE ai_tasks SET status = 'failed', last_error = ?, updated_at = ? WHERE answer_id = ? AND status IN ('pending','processing')")
     .run(String(error), now(), answerId);
 }
 
@@ -209,7 +224,7 @@ export function retryTask(db, answerId) {
   const t = db.prepare('SELECT * FROM ai_tasks WHERE answer_id = ?').get(answerId);
   if (!t) throw new ToolError('not_found', '批改任务不存在');
   if (t.status !== 'failed') throw new ToolError('invalid_state', '只有 failed 任务可重试');
-  db.prepare("UPDATE ai_tasks SET status = 'pending', updated_at = ? WHERE answer_id = ?").run(now(), answerId);
+  if(db.prepare("UPDATE ai_tasks SET status = 'pending', updated_at = ? WHERE answer_id = ? AND status='failed'").run(now(), answerId).changes!==1)throw new ToolError('invalid_state','任务已变化，请刷新后重试');
   return { answerId, status: 'pending' };
 }
 
@@ -221,11 +236,13 @@ export function applyTeacherCorrection(db,{teacherId,classId=null,answerId,verdi
     const {answer,assignment}=teacherJudgmentTarget(db,teacherId,classId,answerId);
     const prev=getEffectiveJudgment(db,answerId);
     verifyExpectedJudgment(expectedJudgmentId,prev);
+    validateTeacherJudgment(verdict,reason,answer);
     const t=now();
     db.prepare("UPDATE judgments SET superseded=1 WHERE answer_id=? AND source='auto'").run(answerId);
     const jid=insertTeacherJudgment(db,{answerId,verdict,cause:reason,criteriaVersionId:assignment.criteria_version_id});
     db.prepare('INSERT INTO corrections (id,answer_id,teacher_id,from_judgment_id,verdict,reason,created_at) VALUES (?,?,?,?,?,?,?)')
       .run(randomUUID(),answerId,teacherId,prev?.id??null,verdict,reason,t);
+    finishTask(db,answerId);
     notifyCorrection(db,answer,assignment);
     const judgment=judgmentView(db,answerId);
     db.exec('COMMIT');

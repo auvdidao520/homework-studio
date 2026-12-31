@@ -1,0 +1,194 @@
+/* Student workspace: local, scoped visual system. */
+body.hs-student-page { --student-ink:#162c43; --student-muted:#64768d; --student-border:#dce7f1; --student-blue:#0874d9; color:var(--student-ink); }
+body.hs-student-page.hs-authenticated {background:radial-gradient(ellipse at 15% 3%,#dceeff 0,transparent 52%),linear-gradient(145deg,#f3f7fc,#edf4fb 70%,#f7f9fc);background-attachment:fixed;}
+body.hs-student-page.hs-authenticated main {width:min(1200px,100%);max-width:none;padding:22px 30px 64px;margin:0 auto;}
+body.hs-student-page.hs-authenticated header.top {top:12px;margin:0 0 28px;min-height:68px;padding:13px 20px;border-radius:20px;gap:14px;}
+.hs-student-page .student-brand {gap:12px}
+.hs-student-page .student-brand-mark {width:40px;height:40px;flex-basis:40px;border-radius:13px;}
+.hs-student-page .student-brand-caption {font-size:11px;letter-spacing:.04em;}
+.hs-student-page .student-brand h1 {font-size:19px;font-weight:740;letter-spacing:.02em;}
+.hs-student-page .student-tools {display:flex;align-items:center;gap:5px;flex-wrap:wrap;justify-content:flex-end;}
+.hs-student-page #who {font-size:13px;font-weight:600;color:#395474;padding:0 10px 0 0;border-right:1px solid #dbe7f2;}
+.hs-student-page button.ghost.small {border-radius:9px;padding:8px 13px;color:#285f94;}
+.hs-student-page button.ghost.small:hover {background:#e6f1fe;}
+.hs-student-page .card {border:1px solid var(--student-border);border-radius:18px;background:#fff;box-shadow:0 2px 12px #31506e08; }
+.hs-student-page .muted {color:var(--student-muted);}
+.hs-student-page #listView {gap:0;}
+.hs-student-page .student-overview {display:flex;align-items:center;justify-content:space-between;gap:30px;padding:8px 4px 26px;flex-wrap:wrap;}
+.hs-student-page .student-kicker {color:#4783ab;text-transform:uppercase;letter-spacing:.12em;font-size:11px;font-weight:740;margin:0 0 8px;}
+.hs-student-page .student-overview h2 {font-size:34px;line-height:1.2;letter-spacing:-.035em;font-weight:750;margin:0 0 8px;}
+.hs-student-page .student-overview p {font-size:14px;color:var(--student-muted);margin:0;}
+.hs-student-page .student-summary {display:flex;align-items:center;gap:22px;padding:8px 0;}
+.hs-student-page .student-metric {display:grid;gap:2px;min-width:78px;text-align:left;}
+.hs-student-page .student-metric+.student-metric {border-left:1px solid #d9e5f1;padding-left:22px;}
+.hs-student-page .student-metric strong {font-size:31px;font-weight:720;font-variant-numeric:tabular-nums;line-height:1.2;}
+.hs-student-page .student-metric span {font-size:12px;color:#64768d;}
+.hs-student-page .student-metric.pending strong {color:#0874d9;}
+.hs-student-page .student-list-panel {border:1px solid #dbe6f1;background:rgba(255,255,255,.91);border-radius:20px;overflow:hidden;box-shadow:0 12px 35px #33567a0c;}
+.hs-student-page .student-list-head {padding:18px 24px 15px;display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #e8eff6;}
+.hs-student-page .student-list-head h3 {font-size:16px;margin:0;font-weight:700;}
+.hs-student-page .student-list-head span {color:var(--student-muted);font-size:12px;}
+.hs-student-page #listView .item-row {display:grid;grid-template-columns:44px minmax(0,1fr) auto;align-items:center;gap:16px;border:0;border-radius:0;box-shadow:none;border-bottom:1px solid #e8eff6;margin:0;padding:17px 24px;background:transparent;min-height:86px;transition:background .15s ease;}
+.hs-student-page #listView .item-row:last-of-type {border-bottom:0;}
+.hs-student-page #listView .item-row:hover {background:#f5faff;}
+.hs-student-page .student-task-icon {display:grid;place-items:center;width:44px;height:44px;border-radius:12px;background:#eaf2fc;color:#4d81ae;border:1px solid #e2ecf7;}
+.hs-student-page .item-row.is-pending .student-task-icon {background:#e5f1ff;color:#0874d9;border-color:#cce3fc;}
+.hs-student-page .student-task-icon svg {width:23px;height:23px;}
+.hs-student-page .student-task-main {min-width:0;}
+.hs-student-page .student-task-main strong {font-size:15px;color:#203a54;font-weight:680;display:block;overflow-wrap:anywhere;margin-bottom:4px;}
+.hs-student-page .student-task-main .muted {font-size:12px;overflow-wrap:anywhere;}
+.hs-student-page .student-task-actions {display:flex;align-items:center;justify-content:flex-end;gap:12px;}
+.hs-student-page .student-task-actions .chip {padding:5px 10px;border-radius:8px;font-size:11px;font-weight:650;}
+.hs-student-page .student-task-actions button {min-width:88px;min-height:35px;border-radius:10px;background:#edf4fd;color:#1762a3;font-weight:600;white-space:nowrap;}
+.hs-student-page .student-task-actions button:hover {background:#dcedfd;}
+.hs-student-page .item-row.is-pending .student-task-actions button {background:#0874d9;color:#fff;box-shadow:0 3px 9px #0874d927;}
+.hs-student-page .student-empty {padding:48px 24px;text-align:center;color:#64768d;}
+.hs-student-page #listView .roster-pager {padding:14px 24px;border-top:1px solid #e8eff6;margin:0;background:#fafdff;}
+.hs-student-page #notifView,.hs-student-page #pwView {margin-bottom:22px!important;padding:22px 26px;}
+.hs-student-page #pwView {max-width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;}
+.hs-student-page #pwView h2,.hs-student-page #pwView p,.hs-student-page #pwView .student-panel-actions {grid-column:1/-1;}
+.hs-student-page #pwView p:empty {display:none;}
+.hs-student-page .student-panel-head {grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;gap:12px}
+.hs-student-page .student-panel-head h2 {margin:0!important;}
+.hs-student-page #notifList .notif-row {padding:14px 0;}
+.hs-student-page .student-panel-actions {display:flex;gap:10px;justify-content:flex-end;}
+.hs-student-page #detailView {max-width:1060px;margin:0 auto;}
+.hs-student-page #backBtn {border-radius:10px;background:#e7f1fc;color:#225d92;font-weight:650;padding:8px 14px;}
+.hs-student-page #detailBody {display:grid;gap:16px;margin-top:16px!important;}
+.hs-student-page #detailBody>.card {margin-top:0!important;padding:24px;}
+.hs-student-page #detailBody>.student-detail-header {background:linear-gradient(125deg,#fff,#eff7ff);border-color:#cfdeee;padding:27px 30px;}
+.hs-student-page .student-detail-header h2 {font-size:25px!important;line-height:1.35;margin:0 0 9px!important;overflow-wrap:anywhere;}
+.hs-student-page .student-detail-header .muted {font-size:14px;}
+.hs-student-page .student-answer-form {padding:24px 28px!important;}
+.hs-student-page .student-answer-form h3,.hs-student-page #detailBody>.card>h3 {font-size:19px!important;font-weight:700;color:#254057;}
+.hs-student-page .student-question {padding:22px 0;border-top:1px solid #e6eef7;display:grid;gap:10px;}
+.hs-student-page .student-question:first-of-type {margin-top:15px;}
+.hs-student-page .student-question label {font-size:14px;font-weight:700;color:#215b92;}
+.hs-student-page .student-prompt {font-size:15px;color:#253c50;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere;}
+.hs-student-page .student-question textarea {min-height:102px;resize:vertical;background:#f8fbff;border-color:#d6e4f2;border-radius:12px;line-height:1.7;padding:13px 16px;color:#203950;}
+.hs-student-page .student-question textarea:focus {background:#fff;border-color:#6aa7e1;}
+.hs-student-page .student-question details {padding:10px 12px;background:#f1f7ff;border-radius:10px;line-height:1.6;color:#3b6a9a;}
+.hs-student-page .student-submit-area {display:flex;justify-content:space-between;align-items:center;gap:12px;padding-top:20px;border-top:1px solid #e6eef7;flex-wrap:wrap;}
+.hs-student-page .student-submit-area button {padding:11px 26px;border-radius:12px;min-width:120px;font-weight:650;}
+.hs-student-page .student-submit-area label {display:flex;align-items:center;gap:7px;font-size:13px;}
+.hs-student-page .student-submit-area input {margin:0;}
+.hs-student-page .fb-row {padding:18px 0;gap:12px;}
+.hs-student-page .orig {background:#f2f7fb;border-color:#d7e5f0;padding:12px 15px;}
+.hs-student-page .login-wrap {padding:28px;}
+.hs-student-page .login-card {max-width:420px;}
+.hs-student-page .login-card .card {padding:30px;border-radius:22px;}
+.hs-student-page .login-card .field label {font-size:13px;font-weight:600;color:#425a75;}
+.hs-student-page .login-card input {background:#f7faff;border-color:#dce7f3;padding:12px;}
+.hs-student-page .login-card #loginBtn {border-radius:12px;min-height:44px;font-weight:700;}
+@media(max-width:720px){body.hs-student-page.hs-authenticated main{padding:12px 14px 38px;}body.hs-student-page.hs-authenticated header.top{top:8px;gap:10px;padding:10px 12px;margin-bottom:20px;align-items:flex-start;flex-wrap:wrap;} .hs-student-page .student-tools{justify-content:flex-start;gap:2px;} .hs-student-page #who {padding-right:6px;} .hs-student-page button.ghost.small{padding:7px 8px;} .hs-student-page .student-overview{padding:4px 2px 20px;gap:12px;} .hs-student-page .student-overview h2{font-size:27px;} .hs-student-page .student-summary {gap:14px;width:100%;justify-content:space-between;} .hs-student-page .student-metric{min-width:0;flex:1;} .hs-student-page .student-metric+.student-metric {padding-left:15px;} .hs-student-page .student-metric strong{font-size:26px;} .hs-student-page .student-list-head{padding:15px;} .hs-student-page #listView .item-row{grid-template-columns:36px minmax(0,1fr);gap:9px 12px;padding:14px 15px;} .hs-student-page .student-task-icon{width:36px;height:36px;} .hs-student-page .student-task-actions{grid-column:2;justify-content:space-between;gap:8px;} .hs-student-page .student-task-main strong{font-size:14px;} .hs-student-page #pwView{grid-template-columns:1fr;padding:16px;} .hs-student-page #detailBody>.card,.hs-student-page .student-answer-form{padding:16px!important;} .hs-student-page .student-detail-header h2{font-size:21px!important;} .hs-student-page .student-submit-area{align-items:stretch;} }
+@media(prefers-reduced-motion:reduce){.hs-student-page *{scroll-behavior:auto!important;transition:none!important;animation:none!important;}}
+
+/* Student assignment workspace: navigation, writing, and feedback. */
+.hs-student-page .student-answer-layout {display:grid;grid-template-columns:180px minmax(0,1fr);align-items:start;gap:20px;min-width:0}
+.hs-student-page .student-answer-layout-empty {grid-template-columns:minmax(0,1fr)}
+.hs-student-page .student-answer-content {display:grid;gap:16px;min-width:0}
+.hs-student-page .student-question-nav {position:sticky;top:100px;padding:14px;border:1px solid #dce8f4;border-radius:14px;background:#fff}
+.hs-student-page .student-question-nav-head {display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 10px;margin-bottom:12px;color:#254057;font-size:14px}
+.hs-student-page .student-question-progress {color:#58718b;font-size:12px;font-variant-numeric:tabular-nums}
+.hs-student-page .student-question-links {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.hs-student-page .student-question-links .student-question-link {width:100%;min-height:34px;padding:0 2px;background:#f4f8fc;border:1px solid #e1eaf4;border-radius:8px;color:#49657f;font-size:13px;font-weight:600;line-height:1.15}
+.hs-student-page .student-question-links .student-question-link:hover {background:#e9f3fd;border-color:#b7d8f6}
+.hs-student-page .student-question-links .student-question-link.is-answered {background:#dceeff;border-color:#a5d0f6;color:#145b99}
+.hs-student-page .student-question-links .student-question-link[aria-current] {border-color:#4187cd;box-shadow:inset 0 0 0 1px #4187cd}
+.hs-student-page .student-question-links .student-question-link:focus-visible {outline:2px solid #2469a8;outline-offset:2px}
+.hs-student-page .student-question {scroll-margin-top:106px}
+.hs-student-page .student-question:focus {outline:0}
+.hs-student-page .student-question:focus-visible > label {text-decoration:underline;text-decoration-color:#a5c9e8;text-underline-offset:4px}
+.hs-student-page .student-question textarea {width:100%;box-sizing:border-box}
+.hs-student-page .student-question details summary {display:inline-flex;align-items:center;gap:7px;cursor:pointer;list-style:none;font-weight:600}
+.hs-student-page .student-question details summary::-webkit-details-marker {display:none}
+.hs-student-page .student-question details summary::before {content:'+';width:14px;text-align:center}
+.hs-student-page .student-question details[open] summary::before {content:'−'}
+.hs-student-page .student-question details[open] summary+div {margin-top:6px;white-space:pre-wrap;overflow-wrap:anywhere}
+.hs-student-page .student-answer-content>.student-feedback,.hs-student-page .student-answer-content>.student-submission-history {margin:0!important;min-width:0;padding:20px 24px;overflow-wrap:anywhere}
+.hs-student-page .student-feedback h3,.hs-student-page .student-submission-history h3 {color:#254057;font-weight:700}
+.hs-student-page .student-submission-history .roster-pager {margin-top:12px}
+.hs-student-page .student-receipt {margin-top:14px;overflow-wrap:anywhere}
+.hs-student-page .student-receipt:empty {display:none}
+.hs-student-page .student-receipt .error {margin:0}
+.hs-student-page .student-receipt-confirmation {padding:15px 17px;background:#eff7ff;border-left:3px solid #4a95d9;border-radius:8px;color:#254b70}
+.hs-student-page .student-receipt-confirmation .muted {margin-top:4px}
+@media(max-width:720px){
+  .hs-student-page .student-answer-layout {grid-template-columns:minmax(0,1fr);gap:12px}
+  .hs-student-page .student-answer-content {gap:12px}
+  .hs-student-page .student-question-nav {position:static;padding:12px}
+  .hs-student-page .student-question-nav-head {margin-bottom:8px}
+  .hs-student-page .student-question-links {grid-template-columns:repeat(auto-fit,minmax(34px,1fr))}
+  .hs-student-page .student-question {scroll-margin-top:130px}
+  .hs-student-page .student-answer-content>.student-feedback,.hs-student-page .student-answer-content>.student-submission-history {padding:16px}
+}
+
+/* Compact student assignment workspace; independent from answer workspace. */
+.hs-student-page #listView .student-overview-compact{padding:5px 2px 18px;display:block}
+.hs-student-page #listView .student-overview-compact h2{font-size:29px;margin:0;font-weight:740;letter-spacing:-.025em}
+.hs-student-page #listView .student-list-head{padding:12px 20px;min-height:60px}
+.hs-student-page .student-list-filters{display:flex;gap:5px;align-items:center;padding:3px;background:#f0f5fb;border-radius:11px;flex-wrap:wrap}
+.hs-student-page #listView .student-filter-btn{display:flex;align-items:center;gap:7px;background:transparent;color:#64768d;border:0;border-radius:8px;padding:8px 12px;white-space:nowrap;font-size:13px;font-weight:650;box-shadow:none;line-height:1.3}
+.hs-student-page #listView .student-filter-btn span{font-size:11px;color:inherit;font-variant-numeric:tabular-nums}
+.hs-student-page #listView .student-filter-btn[aria-pressed=true]{background:#fff;color:#1466b6;box-shadow:0 1px 4px #1b416b14}
+.hs-student-page #listView .student-filter-btn:focus-visible{outline:2px solid #0874d9;outline-offset:2px}
+.hs-student-page #listView .item-row{grid-template-columns:38px minmax(0,1fr) 216px;gap:14px;min-height:72px;padding:12px 21px}
+.hs-student-page #listView .student-task-icon{width:38px;height:38px;border-radius:10px}
+.hs-student-page #listView .student-task-icon svg{width:20px;height:20px}
+.hs-student-page #listView .student-task-main strong{margin-bottom:3px}
+.hs-student-page #listView .student-task-actions{display:grid;grid-template-columns:minmax(0,1fr) 90px;justify-items:end;gap:10px}
+.hs-student-page #listView .student-task-actions button{min-width:90px;background:transparent;color:#276391;border:1px solid #dbe7f3;box-shadow:none}
+.hs-student-page #listView .student-task-actions button:hover{background:#eef6fd}
+.hs-student-page #listView .item-row.is-pending .student-task-actions button{background:#0874d9;color:#fff;border-color:#0874d9}
+.hs-student-page #listView .item-row.is-pending .student-task-actions button:hover{background:#0667c2}
+.hs-student-page #listView .student-task-actions .chip{max-width:100%;white-space:normal;text-align:center}
+@media(max-width:720px){.hs-student-page #listView .student-overview-compact h2{font-size:25px}.hs-student-page #listView .student-list-head{padding:11px 12px}.hs-student-page #listView .student-list-order{display:none}.hs-student-page #listView .student-list-filters{max-width:100%}.hs-student-page #listView .student-filter-btn{padding:8px 10px}.hs-student-page #listView .item-row{grid-template-columns:36px minmax(0,1fr);gap:9px 12px;padding:13px 14px}.hs-student-page #listView .student-task-actions{grid-column:2;display:flex;justify-content:space-between;gap:6px}.hs-student-page #listView .student-task-icon{width:36px;height:36px}}
+
+/* Shared teacher/student shell */
+body.hs-student-page.hs-authenticated #studentContent{width:min(1280px,100%);max-width:none;padding:24px 24px 64px;margin:0 auto;}
+.hs-student-page.hs-authenticated #studentShell #gate{display:none}
+.hs-student-page #studentShell .user-card{cursor:default}
+.hs-student-page #studentShell .user-card #logoutBtn{padding:7px 8px;min-height:40px}
+.hs-student-page #studentShell .nav-item #studentUnread{margin-left:auto;margin-right:10px}
+.hs-student-page #studentShell .nav-item{padding-right:20px}
+.hs-student-page #studentShell #notifView,.hs-student-page #studentShell #pwView{max-width:920px;margin:0 auto!important}
+.hs-student-page #studentShell #pwView{grid-template-columns:minmax(0,1fr);gap:16px}
+.hs-student-page #studentShell #pwView label{display:grid;gap:7px;max-width:440px;font-weight:600;color:#43566e}
+.hs-student-page #studentShell #pwView .student-panel-actions{justify-content:flex-start}
+.hs-student-page #studentShell #pwView .student-panel-actions button{min-width:112px}
+.hs-student-page:not(.hs-authenticated) #studentShell #gate:has(#loginView[hidden])::before{content:"正在验证登录…";display:flex;align-items:center;justify-content:center;min-height:100dvh;color:var(--sub)}
+@media(max-width:760px){body.hs-student-page.hs-authenticated #studentContent{padding:16px 14px 38px}.hs-student-page #studentShell #pwView,.hs-student-page #studentShell #notifView{padding:16px}}
+
+/* Adaptive student workspace based on available main-column width */
+body.hs-student-page.hs-authenticated #studentContent{width:100%;max-width:none;padding:clamp(14px,2vw,28px) clamp(14px,2vw,28px) 48px;container-type:inline-size;}
+.hs-student-page #listView{display:grid;grid-template-columns:minmax(0,1fr);gap:20px;align-items:start;}
+.hs-student-page #listView>.student-list-panel,.hs-student-page #listView>.student-learning-rail{min-width:0;}
+.hs-student-page #listView .item-row{min-height:83px;padding:15px 22px;}
+.hs-student-page #listView .student-list-head{padding:15px 21px;min-height:66px;}
+.hs-student-page #listView .student-learning-panel{background:rgba(255,255,255,.91);border:1px solid #dbe6f1;border-radius:20px;box-shadow:0 12px 35px #33567a0c;padding:22px;}
+.hs-student-page #listView .student-learning-panel h3{font-size:16px;font-weight:720;margin:0 0 25px;color:#243c56;}
+.hs-student-page #listView .student-progress-head{display:flex;align-items:end;justify-content:space-between;gap:8px;color:#536e89;font-size:13px;font-weight:600;}
+.hs-student-page #listView .student-progress-head strong{font-size:34px;line-height:1;letter-spacing:-.04em;color:#125fb0;font-variant-numeric:tabular-nums;font-weight:740;}
+.hs-student-page #listView .student-progress-head small{font-size:18px;margin-left:2px;}
+.hs-student-page #listView .student-progress-track{height:9px;background:#e7eff8;border-radius:20px;overflow:hidden;margin:14px 0 9px;}
+.hs-student-page #listView .student-progress-track>div{height:100%;background:linear-gradient(90deg,#318fec,#0874d9);border-radius:inherit;}
+.hs-student-page #listView .student-progress-caption{font-size:12px;margin:0;color:#64768d;}
+.hs-student-page #listView .student-progress-counts{margin:20px 0 0;padding:0;display:grid;gap:12px;}
+.hs-student-page #listView .student-progress-counts>div{display:flex;justify-content:space-between;align-items:center;gap:8px;}
+.hs-student-page #listView .student-progress-counts dt{color:#536e89;font-size:13px;}
+.hs-student-page #listView .student-progress-counts dd{font-size:18px;font-variant-numeric:tabular-nums;font-weight:700;margin:0;color:#213d5d;}
+.hs-student-page #listView .student-upcoming{margin-top:24px;border-top:1px solid #e5edf5;padding-top:20px;}
+.hs-student-page #listView .student-upcoming h4{font-size:14px;color:#294461;margin:0 0 10px;font-weight:700;}
+.hs-student-page #listView .student-upcoming-task{display:flex;align-items:center;justify-content:space-between;gap:10px;background:transparent;border:0;box-shadow:none;width:100%;padding:12px 0;text-align:left;color:#294461;border-radius:8px;}
+.hs-student-page #listView .student-upcoming-task+.student-upcoming-task{border-top:1px solid #e8eff6;}
+.hs-student-page #listView .student-upcoming-task:hover{background:#f1f7ff;color:#075bb0;}
+.hs-student-page #listView .student-upcoming-task>span:first-child{min-width:0;}
+.hs-student-page #listView .student-upcoming-task strong{display:block;font-size:13px;font-weight:650;line-height:1.4;overflow-wrap:anywhere;}
+.hs-student-page #listView .student-upcoming-task small{display:block;font-size:11px;margin-top:5px;color:#64768d;overflow-wrap:anywhere;}
+.hs-student-page #listView .student-upcoming-arrow{font-size:23px;color:#6792bd;flex:none;}
+.hs-student-page #listView .student-upcoming-empty{font-size:13px;color:#64768d;margin:12px 0 2px;}
+.hs-student-page #studentShell #notifView,.hs-student-page #studentShell #pwView,.hs-student-page #detailView{max-width:none;width:100%;}
+@container (min-width:940px){.hs-student-page #listView{grid-template-columns:minmax(0,1fr) minmax(290px,24%);gap:clamp(20px,2cqw,30px);}}
+@container (max-width:620px){.hs-student-page #listView .item-row{grid-template-columns:36px minmax(0,1fr);gap:9px 12px;min-height:72px;padding:13px 14px;}.hs-student-page #listView .student-task-actions{grid-column:2;display:flex;justify-content:space-between;gap:6px}.hs-student-page #listView .student-list-head{padding:11px 12px;min-height:55px;}.hs-student-page #listView .student-learning-panel{padding:17px;}.hs-student-page #listView .student-list-order{display:none;}}
+
+@container (max-width:680px){.hs-student-page .student-answer-layout{grid-template-columns:minmax(0,1fr);gap:12px}.hs-student-page .student-question-nav{position:static;padding:12px}.hs-student-page .student-question-links{grid-template-columns:repeat(auto-fit,minmax(34px,1fr))}.hs-student-page .student-answer-content{gap:12px}.hs-student-page .student-answer-content>.student-feedback,.hs-student-page .student-answer-content>.student-submission-history{padding:16px}}

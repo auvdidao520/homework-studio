@@ -10,6 +10,7 @@ import { validateFrozenDraftItems } from './build.mjs';
 import { notifyUsers } from './notifications.mjs';
 import {publishableVariants} from './variants.mjs';
 import {draftScopeIssue} from './criteria.mjs';
+import {restrictDraftRoster} from './draft-recipient-scope.mjs';
 
 const now = () => new Date().toISOString();
 
@@ -58,7 +59,7 @@ function publish(ctx, { draftId, recipients, dueAt }) {
     const validKeys=publishableVariants(items,quotas).map(x=>x.variant);
     if(!validKeys.length) throw new ToolError('invalid_state','没有满足冻结配额的完整卷面');
     const named=variantKeys.some(k=>k!=='base');
-    const members=publicationRoster(db,draft.class_id);
+    const members=restrictDraftRoster(db,draft,publicationRoster(db,draft.class_id));
     const eligible=new Set(members.map(m=>m.user_id));
     if(!eligible.size) throw new ToolError('invalid_params','班级没有有效学生，不能发布空收件人作业');
 
@@ -155,9 +156,19 @@ function status(ctx, { assignmentId }) {
 
 function close(ctx, { assignmentId }) {
   const db = ctx.db;
-  loadOwnedAssignment(ctx, assignmentId);
-  db.prepare("UPDATE assignments SET status = 'closed' WHERE id = ?").run(assignmentId);
-  return { assignmentId, status: 'closed' };
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const assignment = loadOwnedAssignment(ctx, assignmentId);
+    if (assignment.status === 'published') {
+      const result = db.prepare("UPDATE assignments SET status = 'closed' WHERE id = ? AND status = 'published'").run(assignmentId);
+      if (result.changes !== 1) throw new ToolError('invalid_state', '作业状态已变更');
+    }
+    db.exec('COMMIT');
+    return { assignmentId, status: 'closed' };
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
 }
 
 export function assignHandlers() {

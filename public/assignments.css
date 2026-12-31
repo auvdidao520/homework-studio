@@ -1,0 +1,25 @@
+.hs-assignments-page #wrap{max-width:none;width:100%;padding:clamp(14px,2vw,28px);container-type:inline-size;}
+.hs-assignments-page [hidden]{display:none!important;}
+.hs-assignments-page #assignmentListMode .grid{display:grid;grid-template-columns:minmax(0,1fr);gap:9px}
+.hs-assignments-page #assignmentListMode .row-item{min-height:72px;padding:14px 19px;cursor:pointer;min-width:0}
+.hs-assignments-page #assignmentListMode .row-item .title{overflow-wrap:anywhere}
+.hs-assignments-page #assignmentListMode .row-item:focus-visible{outline:2px solid #0874d9;outline-offset:2px}
+.hs-assignments-page .assignment-detail-nav{margin:0 0 12px;display:flex}
+.hs-assignments-page .assignment-detail-nav button{display:flex;gap:7px;align-items:center;color:#225e99}
+.hs-assignments-page .assignment-detail-nav button span{font-size:23px;line-height:1}
+.hs-assignments-page #detail{display:grid;gap:16px}
+.hs-assignments-page #detail>.card{padding:clamp(16px,2cqw,26px);min-width:0}
+.hs-assignments-page .assignment-detail-title{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px}
+.hs-assignments-page .assignment-detail-title h2{font-size:23px;margin:0;overflow-wrap:anywhere}
+.hs-assignments-page .assignment-flex{flex:1}
+.hs-assignments-page .assignment-expired{margin-top:8px}
+.hs-assignments-page .assignment-revision{display:flex;gap:8px;align-items:center;margin-top:10px}
+.hs-assignments-page .assignment-tab-group{display:inline-flex;gap:4px;background:#eaf1f9;padding:4px;border-radius:12px;margin:0 0 18px}
+.hs-assignments-page .assignment-tab-group button{background:transparent;border:0;box-shadow:none;font-size:14px;font-weight:650;padding:9px 16px;color:#536d86;border-radius:9px}
+.hs-assignments-page .assignment-tab-group button[aria-pressed=true]{background:#fff;color:#075bb0;box-shadow:0 1px 5px #315a8919}
+.hs-assignments-page .assignment-table-wrap{overflow:auto}
+.hs-assignments-page #assignmentItemsPanel .tbl td:nth-child(2){min-width:180px;overflow-wrap:anywhere}
+.hs-assignments-page #assignmentItemsPanel .tbl th:not(:nth-child(2)){white-space:nowrap}
+.hs-assignments-page #detail .roster-pager{margin-top:16px}
+.hs-assignments-page #recipientRows td:last-child{width:25%}
+@container (max-width:560px){.hs-assignments-page #assignmentListMode .row-item{flex-wrap:wrap;gap:8px;padding:12px}.hs-assignments-page #assignmentListMode .row-item .grow{flex-basis:calc(100% - 60px)}.hs-assignments-page .assignment-tab-group button{padding:8px 12px}.hs-assignments-page #detail>.card{padding:15px}}
